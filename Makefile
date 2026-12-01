@@ -6,9 +6,15 @@ ifeq ($(UNAME_S),Darwin)
   export PKG_CONFIG_PATH ?= /opt/homebrew/opt/opus/lib/pkgconfig
 endif
 
-.PHONY: all build-rust test-rust build-ts test-ts verify-e2e verify-docs deploy-docs deploy-dashboard dsh-setup run-mock run-mock-dsh run-probe-mock run-ros2-bridge codegen
+.PHONY: all submodules check-submodules build-rust test-rust build-ts test-ts verify-e2e verify-docs deploy-docs deploy-dashboard dsh-setup run-mock run-mock-dsh run-probe-mock run-ros2-bridge codegen
 
 all: build-rust build-ts
+
+submodules:
+	git submodule update --init --recursive
+
+check-submodules:
+	@node -e 'const fs=require("fs"); const cs=JSON.parse(fs.readFileSync("third_party/ClawSpine/package.json","utf8")); const beni=JSON.parse(fs.readFileSync("packages/clawspine-beni/package.json","utf8")); const dsh=cs.devDependencies["@deepseek-ai/dsh"]; if(!dsh||!fs.existsSync("third_party/Beni-SDK/docs/protocol-reference.md")) process.exit(1); console.log("Submodules OK: ClawSpine v"+cs.version+" (DSH "+dsh+"), clawspine-beni peer="+beni.peerDependencies["@deepseek-ai/dsh-base"]+", Beni-SDK docs present");'
 
 codegen:
 	python3 scripts/extract_topics.py

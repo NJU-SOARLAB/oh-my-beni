@@ -1,0 +1,8 @@
+[submodule "third_party/ClawSpine"]
+	path = third_party/ClawSpine
+	url = https://github.com/NJU-SOARLAB/claw-spine.git
+	branch = main
+[submodule "third_party/Beni-SDK"]
+	path = third_party/Beni-SDK
+	url = https://github.com/Mondo-Robotics/Beni-SDK.git
+	branch = main

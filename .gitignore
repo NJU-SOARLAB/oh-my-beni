@@ -1,6 +1,3 @@
-# External third-party reference checkouts (managed separately)
-third_party/
-
 # Credentials, local secrets & private operational records (NEVER commit!)
 secrets/
 *.credentials.json
