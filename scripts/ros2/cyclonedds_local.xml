@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  OhMyBeni ROS 2 CycloneDDS loopback profile for macOS (avoids Clash/Tailscale TUN interference).
+  For cross-machine LAN interop, replace `lo0` with your LAN interface (e.g. `en0`).
+
+  Usage:
+    conda activate ros2
+    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    export CYCLONEDDS_URI="file://$PWD/scripts/ros2/cyclonedds_local.xml"
+    ros2 node list --no-daemon
+    ros2 topic list -t --no-daemon
+-->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="lo0"/>
+      </Interfaces>
+    </General>
+  </Domain>
+</CycloneDDS>

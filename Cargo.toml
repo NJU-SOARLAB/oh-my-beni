@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/beni-aec",
+    "crates/beni-protocol",
+    "crates/beni-odom",
+    "crates/beni-transport",
+    "crates/beni-daemon",
+    "crates/beni-ros2-bridge",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+authors = ["SOARLAB@NJU"]
+
+[workspace.dependencies]
+beni-aec = { path = "crates/beni-aec" }
+realfft = "3.4"
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+base64 = "0.22"
+hex = "0.4"
+bytes = "1.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tokio = { version = "1.44", features = ["full"] }
+uuid = { version = "1.16", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+hkdf = "0.12"
+sha2 = "0.10"
+openssl = "0.10"
+openssl-sys = "0.9"
+tokio-openssl = "0.6"
+str0m = { version = "0.26", default-features = false, features = ["openssl"] }
+zenoh = { version = "1.10", default-features = false, features = ["transport_tcp"] }
+opus = "0.4"
+axum = { version = "0.8", features = ["ws", "json"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+futures-util = "0.3"
+tokio-stream = "0.1"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+ros2-client = { version = "0.12", default-features = false, features = ["dds", "humble", "mio_1", "mio_06"] }
+rustdds = "0.15"
+beni-protocol = { path = "crates/beni-protocol" }
+beni-odom = { path = "crates/beni-odom" }
+beni-transport = { path = "crates/beni-transport" }
+beni-daemon = { path = "crates/beni-daemon" }
+beni-ros2-bridge = { path = "crates/beni-ros2-bridge" }
+
+# Real-time DSP also runs in the development daemon and timing regressions.
+[profile.dev.package.beni-aec]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3

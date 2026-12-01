@@ -1,0 +1,23 @@
+{
+  "name": "@ohmybeni/dsh-theme",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OhMyBeni Ceramic Industrial theme for DeepSeek Harness Web UI with live Dashboard light/dark and session sync",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-theme",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-brand-official"
+      ]
+    }
+  }
+}

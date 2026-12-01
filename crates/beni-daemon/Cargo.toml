@@ -1,0 +1,44 @@
+[package]
+name = "beni-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "beni-daemon"
+path = "src/main.rs"
+
+[features]
+default = ["builtin-odom"]
+builtin-odom = ["dep:beni-odom"]
+
+[dependencies]
+beni-aec.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+beni-odom = { workspace = true, optional = true }
+beni-protocol.workspace = true
+beni-ros2-bridge.workspace = true
+beni-transport.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+openssl.workspace = true
+opus.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-tungstenite.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zenoh.workspace = true
+
+[dev-dependencies]
+ros2-client.workspace = true

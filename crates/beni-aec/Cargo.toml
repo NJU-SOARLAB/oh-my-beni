@@ -1,0 +1,11 @@
+[package]
+name = "beni-aec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+realfft.workspace = true
+
+[dev-dependencies]
+opus.workspace = true

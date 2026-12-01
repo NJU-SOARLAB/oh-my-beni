@@ -1,0 +1,114 @@
+{
+  "guide/quickstart": {
+    "section": "guide",
+    "title_zh": "Day-1 真机 Bring-up 手册（G0–G10）",
+    "title_en": "Day-1 Hardware Bring-Up Runbook (G0–G10)",
+    "translation_revision": 3,
+    "anchors": [
+      "prerequisites",
+      "steps",
+      "g7-audio-matrix",
+      "troubleshooting"
+    ]
+  },
+  "guide/ros2": {
+    "section": "guide",
+    "title_zh": "ROS 2 接入与使用指南",
+    "title_en": "ROS 2 Integration & Usage Guide",
+    "translation_revision": 1,
+    "anchors": [
+      "prerequisites",
+      "connection-modes",
+      "steps",
+      "tuning",
+      "troubleshooting"
+    ]
+  },
+  "reference/architecture": {
+    "section": "reference",
+    "title_zh": "系统架构与设计",
+    "title_en": "System Architecture & Design",
+    "translation_revision": 5,
+    "anchors": [
+      "overview",
+      "clawspine-decision",
+      "dataflow",
+      "safety-and-companion",
+      "ui-and-dsh",
+      "roadmap",
+      "verification"
+    ]
+  },
+  "reference/odometry": {
+    "section": "reference",
+    "title_zh": "轮足里程计与可加载定位（15 维 ESKF）",
+    "title_en": "Wheel-Legged Odometry & Pluggable Localization (15-State ESKF)",
+    "translation_revision": 2,
+    "anchors": [
+      "overview",
+      "geometry",
+      "eskf-model",
+      "dataflow",
+      "parameters-and-code",
+      "simulation-benchmark",
+      "limitations",
+      "audit-notes"
+    ]
+  },
+  "reference/connection-pitfalls": {
+    "section": "reference",
+    "title_zh": "真机建连与视频预览排坑手册（G0–G8）",
+    "title_en": "Hardware Connection & Video Preview Pitfalls (G0–G8)",
+    "translation_revision": 1,
+    "anchors": [
+      "overview",
+      "handshake-flow",
+      "pitfalls",
+      "firmware-facts",
+      "implementation",
+      "verification",
+      "limitations"
+    ]
+  },
+  "reference/ros2-bridge": {
+    "section": "reference",
+    "title_zh": "ROS 2 DDS 桥接架构与实测报告",
+    "title_en": "ROS 2 DDS Bridge Architecture & Verification",
+    "translation_revision": 1,
+    "anchors": [
+      "overview",
+      "architecture",
+      "frames-and-joints",
+      "topics",
+      "parameters-and-code",
+      "verification",
+      "limitations"
+    ]
+  },
+  "spec/clawspine-upgrade-rfc": {
+    "section": "spec",
+    "title_zh": "ClawSpine 通用化升级方案（RFC）",
+    "title_en": "ClawSpine Universal Upgrade RFC",
+    "translation_revision": 2,
+    "anchors": [
+      "overview",
+      "gaps-found",
+      "ownership",
+      "pr-plan",
+      "compatibility-and-gates",
+      "open-checks"
+    ]
+  },
+  "spec/adr-and-protocol": {
+    "section": "spec",
+    "title_zh": "ADR 决策记录与 Beni 协议核查",
+    "title_en": "ADR Register & Beni Protocol Audit",
+    "translation_revision": 4,
+    "anchors": [
+      "adr-register",
+      "audio-asymmetry",
+      "protocol-pitfalls",
+      "mondo-questions"
+    ]
+  }
+}

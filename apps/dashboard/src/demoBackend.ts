@@ -1,0 +1,1192 @@
+import type {
+  DashboardSnapshot,
+  DshConsoleItem,
+  LocalizationModuleInfo,
+  OdomConfig,
+  RegistryData,
+  UiRole,
+} from "./api";
+
+const TRACKING_TOPIC = "device/data/tracking/target_data";
+const SIM_FRAME_W = 1280;
+const SIM_FRAME_H = 720;
+/** Horizontal field of view of the synthetic first-person camera (radians). */
+const SIM_FOV = 1.25;
+/** The simulated armchair sits on the world +X axis, so it is centred in frame at yaw = 0. */
+const SIM_CHAIR = { x: 1.9, y: 0 };
+
+const DEMO_SESSION_PREFIX = "demo-session";
+const DEMO_MODEL = { provider: "demo", id: "deepseek-v4.1-flash" };
+
+function toBase64(text: string): string {
+  // The synthetic frame is pure ASCII, so `btoa` is safe here
+  return window.btoa(text);
+}
+
+const DEMO_MODULES: LocalizationModuleInfo[] = [
+  {
+    id: "wheel_eskf",
+    display_name: "15-State Error-State Kalman Filter (ESKF)",
+    kind: "relative",
+    description:
+      "15-DOF ESKF [dp, dv, dtheta, db_g, db_a] with IMU strapdown prediction, 3D URDF wheel-contact updates, Mahalanobis slip gating, and VIO fusion.",
+    supports_external_fusion: true,
+    uses_covariance_filter: true,
+  },
+  {
+    id: "wheel_kinematic",
+    display_name: "Wheel-Legged Kinematic + SO(3) Complementary",
+    kind: "relative",
+    description: "Lightweight 3D URDF wheel-legged kinematics + SO(3) complementary baseline.",
+    supports_external_fusion: false,
+    uses_covariance_filter: false,
+  },
+  {
+    id: "external",
+    display_name: "External VIO / SLAM Sidecar",
+    kind: "relative",
+    description: "Receives poses pushed from an external VIO / SLAM / MoCap process.",
+    supports_external_fusion: true,
+    uses_covariance_filter: false,
+  },
+  {
+    id: "none",
+    display_name: "Disabled (None)",
+    kind: "none",
+    description: "No localization module loaded; BodyManifest reports localization=none.",
+    supports_external_fusion: false,
+    uses_covariance_filter: false,
+  },
+];
+
+function ledPixelsForPreset(preset: string, phase: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < 14; i++) {
+    const a = phase + (i / 14) * Math.PI * 2;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let w = 0;
+    if (preset === "estop_red") {
+      const on = Math.sin(phase * 3) > 0;
+      r = on ? 255 : 30;
+    } else if (preset === "happy_rainbow") {
+      r = Math.round(127 + 127 * Math.sin(a));
+      g = Math.round(127 + 127 * Math.sin(a + 2.1));
+      b = Math.round(127 + 127 * Math.sin(a + 4.2));
+    } else if (preset === "listening" || preset === "speaking") {
+      const v = 0.55 + 0.45 * Math.sin(a * 1.5);
+      g = Math.round(200 * v);
+      b = Math.round(255 * v);
+      w = Math.round(60 * v);
+    } else if (preset === "thinking") {
+      const v = 0.4 + 0.6 * Math.max(0, Math.sin(a));
+      r = Math.round(180 * v);
+      b = Math.round(255 * v);
+    } else {
+      // idle_breath
+      const v = 0.35 + 0.35 * Math.sin(phase);
+      g = Math.round(160 * v);
+      b = Math.round(255 * v);
+      w = Math.round(45 * v);
+    }
+    out.push(((r & 0xff) << 24) | ((g & 0xff) << 16) | ((b & 0xff) << 8) | (w & 0xff));
+  }
+  return out;
+}
+
+class BrowserDemoEngine {
+  private listeners = new Set<(snap: DashboardSnapshot) => void>();
+  private timer: number | null = null;
+  private phase = 0;
+  private wheelAngleL = 0;
+  private wheelAngleR = 0;
+  private intentForward = 0;
+  private intentTurn = 0;
+  private intentGimbal = 0;
+  private intentUntilMs = 0;
+  private intentBoost = false;
+  private jumpStartMs = 0;
+  private heightAnim = 15;
+  private missionId = 1;
+  private subMode = 0;
+  private manualAutoCruise = true;
+  private registryCache: RegistryData | null = null;
+  private previewMask = 0;
+  private trackingId: number | null = null;
+
+  // Scripted in-browser stand-in for the DSH console bridge (clearly labelled as simulation in every reply)
+  private consoleItems: DshConsoleItem[] = [];
+  private consoleSeq = 0;
+  private consoleSession = 1;
+  private consoleRunning = false;
+  private consoleEffort = "off";
+  private consoleTimers: number[] = [];
+  private consoleWaiters = new Set<() => void>();
+
+  private snap: DashboardSnapshot;
+
+  constructor() {
+    const now = Date.now();
+    this.snap = {
+      instance_id: "beni-online-demo",
+      companion_mode: true,
+      unlocked_t2: true,
+      unlocked_t3: false,
+      body_state: {
+        mode: "READY",
+        link: { connected: true, staleMs: 12 },
+        activeGoals: [],
+        digest: {
+          battery_soc: 87,
+          robot_state: 2,
+          velocity_cms: 0,
+          obstacle_cm: 142,
+          pitch_01deg: 8,
+          gimbal_01deg: 0,
+          mission_mode: 2,
+          is_locked: 0,
+          is_paused: 0,
+          mic_level: 24,
+          speaking: false,
+          audio_call_open: true,
+          led_preset: "idle_breath",
+          localization: "relative",
+        },
+      },
+      connection: {
+        stage: "Connected",
+        robot_addr: "browser-demo (Open-Beni 3D + 15D ESKF)",
+        stages: [
+          { stage: "TLS_1_3_PSK", elapsed_ms: 14, detail: "Simulated RFC 8446 PSK" },
+          { stage: "ZENOH_SIGNAL", elapsed_ms: 28, detail: "Simulated loopback pump" },
+          { stage: "WEBRTC_BENI", elapsed_ms: 62, detail: "Online interactive browser simulator" },
+        ],
+        session_id_hex: "de0015e5cf002026",
+      },
+      audio: {
+        call_open: true,
+        speaking: false,
+        frames_sent: 0,
+        last_rms: 0.04,
+        tts_provider: "browser_speech_synthesis",
+        current_text: "",
+        spoken_text: "",
+      },
+      tx_scheduler: {
+        level: "GREEN",
+        estimated_queue_ms: 6,
+        buffered_bytes: 512,
+        session_stale_ms: 14,
+        last_ping_rtt_ms: 11,
+        dropped_led: 0,
+        dropped_audio: 0,
+        dropped_rpc: 0,
+        neutral_forced_count: 0,
+      },
+      joystick: {
+        tx_armed: true,
+        islock_synced: true,
+        islock: 0,
+        ispause: 0,
+        tx_count: 100,
+        packed_hex: "0x0080808008808080",
+        fields: { roll: 128, pitch: 128, yaw: 128, height: 15, islock: 0, ispause: 0 },
+      },
+      led: {
+        preset: "idle_breath",
+        pixels: ledPixelsForPreset("idle_breath", 0),
+      },
+      video: {
+        main_frames: 0,
+        stereo_frames: 0,
+        last_main_ms: null,
+        last_stereo_ms: null,
+        last_sei: null,
+        last_main_size: 0,
+        last_stereo_size: 0,
+      },
+      odometry: {
+        stamp_ns: now * 1_000_000,
+        module_id: "wheel_eskf",
+        localization_kind: "relative",
+        x: 0,
+        y: 0,
+        z: 0.111,
+        roll: 0,
+        pitch: 0.014,
+        yaw: 0,
+        quat: [0, 0, 0, 1],
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        wx: 0,
+        wy: 0,
+        wz: 0,
+        distance_traveled_m: 0,
+        gyro_bias: [0.001, -0.001, 0.002],
+        accel_bias: [0.012, -0.005, 0.008],
+        stationary: false,
+        grounded: true,
+        slip_detected: false,
+        yaw_rate_residual_rads: 0.01,
+        wheel_vel_discrepancy_ms: 0.003,
+        mahalanobis_sq: 1.4,
+        pose_cov_diag: [0.00018, 0.00018, 0.00002, 0.0003, 0.0003, 0.0004],
+        twist_cov_diag: [0.0004, 0.0006, 0.0006, 0.0002, 0.0002, 0.0002],
+        imu_samples: 0,
+        joint_samples: 0,
+        trail: [{ x: 0, y: 0, z: 0.111, yaw: 0 }],
+      },
+      odom_config: {
+        wheel_radius_m: 0.038,
+        track_width_m: 0.186,
+        l1_thigh_m: 0.07,
+        l2_shank_m: 0.075,
+        joint_signs: [1, 1, 1, 1, 1, 1],
+        use_firmware_roll_pitch: true,
+        enable_zupt: true,
+      },
+      active_odom_module: DEMO_MODULES[0],
+      odom_modules: DEMO_MODULES,
+      hms_faults: [],
+      hms_synced: true,
+      topics: {
+        "device/status/pmu/status": {
+          key: "pmu_status",
+          topic: "device/status/pmu/status",
+          last_rx_ms: now,
+          count: 1,
+          approx_hz: 2,
+          data: { soc: 87, voltage: 11840, temp: 31, charge_status: 0 },
+        },
+        "device/status/robot/status": {
+          key: "robot_status",
+          topic: "device/status/robot/status",
+          last_rx_ms: now,
+          count: 1,
+          approx_hz: 20,
+          data: {
+            robot_state: 2,
+            velocity: 0,
+            obstacle_dis: 142,
+            pitch_angle: 8,
+            roll_angle: 0,
+            gimbal_angle: 0,
+            height: 111,
+          },
+        },
+        "device/status/scheduler/status": {
+          key: "scheduler_status",
+          topic: "device/status/scheduler/status",
+          last_rx_ms: now,
+          count: 1,
+          approx_hz: 5,
+          data: { current_mode: 1, sub_mode: 0, is_locked: 0, is_paused: 0 },
+        },
+        "device/data/robot/sdk_sensor_batch": {
+          key: "sdk_sensor_batch",
+          topic: "device/data/robot/sdk_sensor_batch",
+          last_rx_ms: now,
+          count: 1,
+          approx_hz: 50,
+          data: {
+            body_imu: [{ gyro: [0, 0, 0], accel: [0, 0, 9.81], euler: [0, 0.014, 0] }],
+            joints: [{ position: [0.3, 0.5, 0, 0.3, 0.5, 0, 0], velocity: [0, 0, 0, 0, 0, 0, 0] }],
+          },
+        },
+      },
+      observed_count: 6,
+      total_registry_topics: 89,
+      undocumented_keys: {},
+      transcript: [
+        {
+          id: "welcome-1",
+          ts_ms: now,
+          role: "system",
+          text: "当前运行在浏览器在线交互仿真模式（无需本地 beni-daemon），可直接体验 3D 数字孪生、15 维 ESKF 轨迹与模块热切换；如需连接真机，可在顶栏填写本地或远端 beni-daemon 地址。",
+          status: "spoken",
+        },
+      ],
+      recent_packets: [],
+      capture_active: null,
+    };
+  }
+
+  start() {
+    if (this.timer !== null) return;
+    this.timer = window.setInterval(() => this.tick(0.05), 50);
+  }
+
+  stop() {
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  subscribe(fn: (snap: DashboardSnapshot) => void): () => void {
+    this.listeners.add(fn);
+    this.start();
+    fn(this.cloneSnap());
+    return () => {
+      this.listeners.delete(fn);
+      if (this.listeners.size === 0) this.stop();
+    };
+  }
+
+  private cloneSnap(): DashboardSnapshot {
+    return JSON.parse(JSON.stringify(this.snap)) as DashboardSnapshot;
+  }
+
+  private emit() {
+    const copy = this.cloneSnap();
+    for (const fn of this.listeners) fn(copy);
+  }
+
+  private tick(dt: number) {
+    const now = Date.now();
+    this.phase += dt * 1.4;
+    const isPaused = this.snap.body_state.mode === "PAUSED";
+    const isLocked = this.snap.joystick.islock === 1;
+
+    let fwd = 0;
+    let turn = 0;
+    let gimbal = 0;
+    if (!isPaused && !isLocked) {
+      if (now < this.intentUntilMs) {
+        // Safety lock only gates boost: normal driving stays <= 1 m/s either way
+        fwd = this.intentForward * (this.intentBoost && !this.snap.companion_mode ? 1.8 : 0.8);
+        turn = this.intentTurn * 1.1;
+        gimbal = this.intentGimbal * 0.6;
+      } else if (this.manualAutoCruise) {
+        // Gentle figure-8 showcase path in online preview
+        fwd = 0.22;
+        turn = 0.42 * Math.sin(this.phase * 0.35);
+        gimbal = 0.35 * Math.sin(this.phase * 0.6);
+      }
+    }
+
+    const r = this.snap.odom_config?.wheel_radius_m ?? 0.038;
+    const w = this.snap.odom_config?.track_width_m ?? 0.186;
+    const signs = this.snap.odom_config?.joint_signs ?? [1, 1, 1, 1, 1, 1];
+    const dqL = (-(fwd - (turn * w) / 2) / r) * signs[2];
+    const dqR = (-(fwd + (turn * w) / 2) / r) * signs[5];
+    this.wheelAngleL += dqL * dt;
+    this.wheelAngleR += dqR * dt;
+
+    const pitch = isLocked ? 0.02 : 0.015 + fwd * 0.12 + 0.008 * Math.sin(this.phase * 2.1);
+    const roll = isLocked ? 0 : -turn * 0.03 + 0.005 * Math.cos(this.phase * 1.7);
+    // Ease the body toward the persisted target height (3 = low crouch, 15 = full stance)
+    const targetHeight = Number(this.snap.joystick.fields.height ?? 15);
+    this.heightAnim += (targetHeight - this.heightAnim) * Math.min(1, dt * 7);
+    const stance = Math.max(0, Math.min(1, (this.heightAnim - 3) / 12));
+    const jumpT = (now - this.jumpStartMs) / 420;
+    const hop = !isLocked && jumpT >= 0 && jumpT <= 1 ? 0.06 * 4 * jumpT * (1 - jumpT) : 0;
+    const q1 = isLocked ? 0.85 : 0.62 - 0.32 * stance + 0.03 * Math.sin(this.phase * 0.9);
+    const q2 = isLocked ? 1.05 : 0.86 - 0.36 * stance + 0.05 * Math.sin(this.phase * 0.9);
+    const zBase = isLocked ? 0.072 : 0.086 + 0.025 * stance + 0.004 * Math.sin(this.phase * 0.9) + hop;
+
+    const odom = this.snap.odometry!;
+    const mod = this.snap.active_odom_module?.id ?? "wheel_eskf";
+    odom.stamp_ns = now * 1_000_000;
+    odom.imu_samples += 5;
+    odom.joint_samples += 2;
+    if (mod !== "none" && mod !== "external") {
+      const signFlip = signs[2] < 0 ? -1 : 1;
+      const vxEst = fwd * signFlip;
+      odom.yaw = Math.atan2(Math.sin(odom.yaw + turn * dt), Math.cos(odom.yaw + turn * dt));
+      odom.x += vxEst * Math.cos(odom.yaw) * dt;
+      odom.y += vxEst * Math.sin(odom.yaw) * dt;
+      odom.z = zBase;
+      odom.roll = roll;
+      odom.pitch = pitch;
+      odom.vx = vxEst;
+      odom.wz = turn;
+      odom.distance_traveled_m += Math.abs(vxEst) * dt;
+      odom.stationary = Math.abs(vxEst) < 0.01 && Math.abs(turn) < 0.02;
+      odom.grounded = true;
+      odom.slip_detected = false;
+      odom.mahalanobis_sq = mod === "wheel_eskf" ? 0.8 + 0.9 * Math.abs(Math.sin(this.phase)) : 0;
+      const stdX = mod === "wheel_eskf" ? 0.01 + 0.0025 * Math.sqrt(odom.distance_traveled_m) : 0.03;
+      odom.pose_cov_diag = [stdX * stdX, stdX * stdX, 0.000016, 0.0003, 0.0003, 0.0004];
+
+      const last = odom.trail[odom.trail.length - 1];
+      if (!last || Math.hypot(odom.x - last.x, odom.y - last.y) >= 0.025) {
+        odom.trail.push({ x: odom.x, y: odom.y, z: odom.z, yaw: odom.yaw });
+        if (odom.trail.length > 350) odom.trail.shift();
+      }
+    }
+
+    this.snap.led.pixels = ledPixelsForPreset(this.snap.led.preset, this.phase);
+    this.snap.joystick.tx_count += 2;
+    this.snap.topics["device/status/robot/status"].data = {
+      robot_state: isPaused ? 4 : isLocked ? 1 : 2,
+      velocity: Math.round(fwd * 100),
+      obstacle_dis: 138 + Math.round(8 * Math.sin(this.phase * 0.5)),
+      pitch_angle: Math.round(((pitch * 180) / Math.PI) * 10),
+      roll_angle: Math.round(((roll * 180) / Math.PI) * 10),
+      gimbal_angle: Math.round(((gimbal * 180) / Math.PI) * 10),
+      height: Math.round(zBase * 1000),
+    };
+    this.snap.topics["device/status/robot/status"].last_rx_ms = now;
+    this.snap.topics["device/status/robot/status"].count += 1;
+
+    this.snap.topics["device/status/scheduler/status"].data = {
+      current_mode: this.missionId,
+      sub_mode: this.subMode,
+      is_locked: isLocked ? 1 : 0,
+      is_paused: isPaused ? 1 : 0,
+    };
+    this.snap.topics["device/data/robot/sdk_sensor_batch"].data = {
+      body_imu: [{ gyro: [0, 0, turn], accel: [0, 0, 9.81], euler: [roll, pitch, odom.yaw] }],
+      joints: [
+        {
+          position: [q1, q2, this.wheelAngleL, q1, q2, this.wheelAngleR, gimbal],
+          velocity: [0, 0, dqL, 0, 0, dqR, 0],
+        },
+      ],
+    };
+    this.snap.topics["device/data/robot/sdk_sensor_batch"].last_rx_ms = now;
+    this.snap.topics["device/data/robot/sdk_sensor_batch"].count += 2;
+
+    // Simulated camera: frame counters advance at 20 fps while a preview is requested
+    if (this.previewMask & 1) {
+      this.snap.video.main_frames += 1;
+      this.snap.video.last_main_ms = now;
+    }
+    if (this.previewMask & 2) {
+      this.snap.video.stereo_frames += 1;
+      this.snap.video.last_stereo_ms = now;
+    }
+    const chair = this.chairInView();
+    const targets = chair
+      ? [
+          {
+            id: 1,
+            center_pos_x: chair.cx,
+            center_pos_y: chair.cy,
+            width: Math.round(chair.w),
+            height: Math.round(chair.h),
+            target_state: this.trackingId === 1 ? 1 : 0,
+          },
+        ]
+      : [];
+    const prevTracking = this.snap.topics[TRACKING_TOPIC];
+    this.snap.topics[TRACKING_TOPIC] = {
+      key: "tracking_target_data",
+      topic: TRACKING_TOPIC,
+      last_rx_ms: now,
+      count: (prevTracking?.count ?? 0) + 1,
+      approx_hz: 10,
+      data: { target_count: targets.length, targets },
+    };
+
+    this.emit();
+  }
+
+  /** Projects the simulated armchair into the synthetic camera frame (normalized centre + pixel box). */
+  private chairInView(): { cx: number; cy: number; w: number; h: number; dist: number } | null {
+    const o = this.snap.odometry;
+    if (!o) return null;
+    const dx = SIM_CHAIR.x - o.x;
+    const dy = SIM_CHAIR.y - o.y;
+    const dist = Math.hypot(dx, dy);
+    const bearing = Math.atan2(dy, dx) - o.yaw;
+    const rel = Math.atan2(Math.sin(bearing), Math.cos(bearing));
+    if (dist < 0.45 || dist > 6 || Math.abs(rel) > SIM_FOV * 0.42) return null;
+    const scale = Math.max(0.35, Math.min(2.2, 1.9 / dist));
+    return {
+      cx: 0.5 - rel / SIM_FOV,
+      cy: Math.min(0.78, 0.5 + 0.1 * scale),
+      w: 250 * scale,
+      h: 300 * scale,
+      dist,
+    };
+  }
+
+  /** Synthetic first-person frame (ASCII SVG): warm room, perspective floor, and the armchair target. */
+  private renderSimFrame(camera: string): string {
+    const o = this.snap.odometry;
+    const yaw = o?.yaw ?? 0;
+    const rollDeg = ((o?.roll ?? 0) * 180) / Math.PI;
+    const horizon = SIM_FRAME_H * 0.46 - (o?.pitch ?? 0) * 420;
+    const vx = SIM_FRAME_W / 2;
+    const floor: string[] = [];
+    // Floor boards converge on the vanishing point and slide sideways with heading
+    const slide = ((((yaw / SIM_FOV) * SIM_FRAME_W) % 160) + 160) % 160;
+    for (let i = -8; i <= 16; i++) {
+      const xb = i * 160 + slide * 3 - 640;
+      floor.push(`<line x1="${vx.toFixed(0)}" y1="${horizon.toFixed(0)}" x2="${xb.toFixed(0)}" y2="${SIM_FRAME_H}"/>`);
+    }
+    const travel = (((o?.distance_traveled_m ?? 0) * 1.4) % 1 + 1) % 1;
+    for (let k = 0; k < 7; k++) {
+      const t = (k + travel) / 7;
+      const y = horizon + (SIM_FRAME_H - horizon) * t * t;
+      floor.push(`<line x1="0" y1="${y.toFixed(0)}" x2="${SIM_FRAME_W}" y2="${y.toFixed(0)}"/>`);
+    }
+    const chair = this.chairInView();
+    let chairSvg = "";
+    if (chair) {
+      const w = chair.w;
+      const h = chair.h;
+      const x = chair.cx * SIM_FRAME_W - w / 2;
+      const y = chair.cy * SIM_FRAME_H - h / 2;
+      const n = (v: number) => v.toFixed(0);
+      chairSvg =
+        `<ellipse cx="${n(x + w / 2)}" cy="${n(y + h * 0.98)}" rx="${n(w * 0.62)}" ry="${n(h * 0.07)}" fill="#3b2a1e" opacity="0.28"/>` +
+        `<rect x="${n(x + w * 0.1)}" y="${n(y + h * 0.72)}" width="${n(w * 0.07)}" height="${n(h * 0.26)}" rx="4" fill="#8a5a36"/>` +
+        `<rect x="${n(x + w * 0.83)}" y="${n(y + h * 0.72)}" width="${n(w * 0.07)}" height="${n(h * 0.26)}" rx="4" fill="#8a5a36"/>` +
+        `<rect x="${n(x + w * 0.12)}" y="${n(y)}" width="${n(w * 0.76)}" height="${n(h * 0.58)}" rx="${n(w * 0.1)}" fill="#d9cbb6"/>` +
+        `<rect x="${n(x + w * 0.04)}" y="${n(y + h * 0.5)}" width="${n(w * 0.92)}" height="${n(h * 0.27)}" rx="${n(w * 0.08)}" fill="#e6dac8"/>` +
+        `<rect x="${n(x)}" y="${n(y + h * 0.36)}" width="${n(w * 0.12)}" height="${n(h * 0.42)}" rx="${n(w * 0.05)}" fill="#a06a40"/>` +
+        `<rect x="${n(x + w * 0.88)}" y="${n(y + h * 0.36)}" width="${n(w * 0.12)}" height="${n(h * 0.42)}" rx="${n(w * 0.05)}" fill="#a06a40"/>` +
+        `<rect x="${n(x + w * 0.2)}" y="${n(y + h * 0.3)}" width="${n(w * 0.26)}" height="${n(h * 0.34)}" rx="6" fill="#c9735a" opacity="0.85"/>`;
+    }
+    // Window wall slides with heading so turning feels spatial
+    const winX = ((((-yaw / SIM_FOV) * SIM_FRAME_W + 760) % 2400) + 2400) % 2400 - 600;
+    const n0 = (v: number) => v.toFixed(0);
+    return (
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${SIM_FRAME_W}" height="${SIM_FRAME_H}" viewBox="0 0 ${SIM_FRAME_W} ${SIM_FRAME_H}">` +
+      `<defs>` +
+      `<linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9dfd0"/><stop offset="1" stop-color="#d8c9b4"/></linearGradient>` +
+      `<linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b08a66"/><stop offset="1" stop-color="#7c5a3f"/></linearGradient>` +
+      `<linearGradient id="sun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff6e2"/><stop offset="1" stop-color="#f3dcb8"/></linearGradient>` +
+      `</defs>` +
+      `<g transform="rotate(${(-rollDeg).toFixed(2)} ${vx} ${n0(horizon)})">` +
+      `<rect x="-400" y="-400" width="${SIM_FRAME_W + 800}" height="${n0(horizon + 400)}" fill="url(#wall)"/>` +
+      `<rect x="${n0(winX)}" y="${n0(horizon - 300)}" width="420" height="250" rx="6" fill="url(#sun)" stroke="#8d7358" stroke-width="6"/>` +
+      `<line x1="${n0(winX + 210)}" y1="${n0(horizon - 300)}" x2="${n0(winX + 210)}" y2="${n0(horizon - 50)}" stroke="#8d7358" stroke-width="5"/>` +
+      `<rect x="-400" y="${n0(horizon)}" width="${SIM_FRAME_W + 800}" height="${SIM_FRAME_H + 400}" fill="url(#floor)"/>` +
+      `<rect x="-400" y="${n0(horizon - 9)}" width="${SIM_FRAME_W + 800}" height="12" fill="#c7b499"/>` +
+      `<g stroke="#5d4330" stroke-opacity="0.34" stroke-width="2">${floor.join("")}</g>` +
+      `<text x="${vx}" y="${n0(horizon - 26)}" text-anchor="middle" font-family="monospace" font-size="20" letter-spacing="2" fill="#6b5a45" fill-opacity="0.55">SIM CAMERA / ${camera === "stereo" ? "STEREO" : "MAIN"}</text>` +
+      chairSvg +
+      `</g>` +
+
+      `</svg>`
+    );
+  }
+
+  private consoleSessionId(): string {
+    return `${DEMO_SESSION_PREFIX}-${this.consoleSession}`;
+  }
+
+  private pushConsole(item: Omit<DshConsoleItem, "seq" | "time">): void {
+    this.consoleItems.push({ ...item, seq: ++this.consoleSeq, time: Date.now() });
+    if (this.consoleItems.length > 200) this.consoleItems.shift();
+    this.flushConsoleWaiters();
+  }
+
+  private flushConsoleWaiters(): void {
+    const waiters = [...this.consoleWaiters];
+    this.consoleWaiters.clear();
+    for (const wake of waiters) wake();
+  }
+
+  private clearConsoleScript(): void {
+    for (const t of this.consoleTimers) window.clearTimeout(t);
+    this.consoleTimers = [];
+    this.consoleRunning = false;
+  }
+
+  /** Runs `steps` one after another with their own delays, then marks the scripted turn finished. */
+  private runConsoleScript(steps: Array<{ after: number; run: () => void }>): void {
+    this.consoleRunning = true;
+    let at = 0;
+    steps.forEach((step, idx) => {
+      at += step.after;
+      this.consoleTimers.push(
+        window.setTimeout(() => {
+          if (idx === steps.length - 1) this.consoleRunning = false;
+          step.run();
+          this.flushConsoleWaiters();
+        }, at),
+      );
+    });
+  }
+
+  private scriptConsoleReply(text: string): void {
+    const callId = `demo-call-${this.consoleSeq + 1}`;
+    const say = (t: string) => () => this.pushConsole({ kind: "assistant", text: t });
+
+    if (/看|前面|前方|什么|椅子|look|see/i.test(text)) {
+      // Whatever the frame shows at capture time is what the follow-up sentence describes
+      let seen: ReturnType<BrowserDemoEngine["chairInView"]> = null;
+      this.runConsoleScript([
+        {
+          after: 450,
+          run: () =>
+            this.pushConsole({
+              kind: "assistant",
+              text: "（在线仿真）好的，我用主摄看一眼前方。",
+              calls: [{ id: callId, name: "beni_look", args: JSON.stringify({ camera: "main" }) }],
+            }),
+        },
+        {
+          after: 700,
+          run: () => {
+            seen = this.chairInView();
+            this.pushConsole({
+              kind: "tool",
+              callId,
+              toolName: "beni_look",
+              text: JSON.stringify(
+                { ok: true, camera: "main", width: SIM_FRAME_W, height: SIM_FRAME_H, simulated: true },
+                null,
+                2,
+              ),
+              images: [
+                {
+                  id: callId,
+                  url: `data:image/svg+xml;base64,${toBase64(this.renderSimFrame("main"))}`,
+                  mediaType: "image/svg+xml",
+                  name: "beni_look · main (sim)",
+                },
+              ],
+            });
+          },
+        },
+        {
+          after: 600,
+          run: () =>
+            this.pushConsole({
+              kind: "assistant",
+              text: seen
+                ? `（在线仿真）这是我现在看到的画面：前方约 ${seen.dist.toFixed(1)} 米处有一把浅米色布艺休闲椅，木质扶手，上面搭着一条橘色盖毯。`
+                : "（在线仿真）这是我现在看到的画面：视野里暂时没有明显目标，可以让我转个方向再看看。",
+            }),
+        },
+      ]);
+      return;
+    }
+
+    const wantsStand = /站|起来|起身|stand/i.test(text);
+    const wantsSit = /趴|坐下|蹲|收纳|sit/i.test(text);
+    if (wantsStand || wantsSit) {
+      this.runConsoleScript([
+        {
+          after: 450,
+          run: () =>
+            this.pushConsole({
+              kind: "assistant",
+              text: wantsStand ? "（在线仿真）没问题，我现在切换到站立姿态。" : "（在线仿真）好的，我趴下休息一会儿。",
+              calls: [
+                {
+                  id: callId,
+                  name: "beni_stand_sit",
+                  args: JSON.stringify({ action: wantsStand ? "stand" : "sit" }),
+                },
+              ],
+            }),
+        },
+        {
+          after: 600,
+          run: () => {
+            this.snap.joystick.islock = wantsStand ? 0 : 1;
+            this.snap.joystick.fields.islock = wantsStand ? 0 : 1;
+            if (wantsStand) this.snap.joystick.fields.height = 15;
+            this.pushConsole({
+              kind: "tool",
+              callId,
+              toolName: "beni_stand_sit",
+              text: JSON.stringify({ ok: true, posture: wantsStand ? "stand" : "stowed", simulated: true }, null, 2),
+            });
+          },
+        },
+        {
+          after: 500,
+          run: say(
+            wantsStand
+              ? "（在线仿真）我已经站起来了，当前为正常站立姿态，随时可以继续移动。"
+              : "（在线仿真）我已经趴好了，需要时再叫我起来。",
+          ),
+        },
+      ]);
+      return;
+    }
+
+    this.runConsoleScript([
+      {
+        after: 600,
+        run: say(
+          `（在线仿真）我听到了「${text.slice(0, 60)}」。当前是浏览器仿真回复——连接本机 beni-daemon --dsh 后，这里由 DeepSeek Harness 真实执行。可以试试「看看前面有什么」或「请站起来」。`,
+        ),
+      },
+    ]);
+  }
+
+  private handleConsole<T>(
+    path: string,
+    options: { method?: string; body?: unknown; signal?: AbortSignal },
+  ): Promise<T> {
+    const [route, query = ""] = path.slice("/api/dsh/console".length).split("?");
+    const body = (options.body ?? {}) as Record<string, unknown>;
+    const snapshot = (after: number) => ({
+      sessionId: this.consoleSessionId(),
+      running: this.consoleRunning,
+      items: this.consoleItems.filter((it) => it.seq > after),
+      cursor: this.consoleSeq,
+    });
+
+    if (route === "/events") {
+      const params = new URLSearchParams(query);
+      const afterRaw = params.get("after");
+      if (afterRaw === null) return Promise.resolve(snapshot(0) as T);
+      const after = Number(afterRaw) || 0;
+      const waitMs = Math.min(25, Math.max(0, Number(params.get("wait") ?? 0))) * 1000;
+      if (this.consoleSeq > after || waitMs === 0) return Promise.resolve(snapshot(after) as T);
+      // Long-poll: resolve on the next console event (or running-state change), or when the wait elapses
+      return new Promise<T>((resolve, reject) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          this.consoleWaiters.delete(finish);
+          resolve(snapshot(after) as T);
+        };
+        const timer = window.setTimeout(finish, waitMs);
+        this.consoleWaiters.add(finish);
+        options.signal?.addEventListener("abort", () => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          this.consoleWaiters.delete(finish);
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    }
+    if (route === "/options") {
+      return Promise.resolve({
+        sessionId: this.consoleSessionId(),
+        running: this.consoleRunning,
+        error: null,
+        preset: "beni-companion",
+        defaultPreset: "beni-companion",
+        presets: [{ id: "beni-companion", name: "Beni 语音陪伴", description: "浏览器仿真", failed: false }],
+        models: [
+          {
+            provider: DEMO_MODEL.provider,
+            providerName: "浏览器仿真",
+            id: DEMO_MODEL.id,
+            name: "DeepSeek-V4.1-Flash（仿真）",
+            efforts: [
+              { id: "off", name: "Off" },
+              { id: "low", name: "Low" },
+              { id: "high", name: "High" },
+            ],
+            defaultEffort: "off",
+          },
+        ],
+        defaultModel: { provider: DEMO_MODEL.provider, model: DEMO_MODEL.id, reasoningEffort: "off" },
+        model: { provider: DEMO_MODEL.provider, model: DEMO_MODEL.id, reasoningEffort: this.consoleEffort },
+        modelError: null,
+      } as T);
+    }
+    if (route === "/sessions") {
+      return Promise.resolve({
+        sessionId: this.consoleSessionId(),
+        items: [
+          {
+            sessionId: this.consoleSessionId(),
+            title: `仿真会话 ${this.consoleSession}`,
+            updatedAt: Date.now(),
+            running: this.consoleRunning,
+            preset: "beni-companion",
+          },
+        ],
+      } as T);
+    }
+    if (route === "/prompt") {
+      const text = String(body.text ?? "").trim();
+      if (!text) return Promise.reject(new Error("空指令"));
+      this.clearConsoleScript();
+      this.pushConsole({ kind: "user", text });
+      this.scriptConsoleReply(text);
+      return Promise.resolve({ accepted: true, sessionId: this.consoleSessionId() } as T);
+    }
+    if (route === "/cancel") {
+      const wasRunning = this.consoleRunning;
+      this.clearConsoleScript();
+      if (wasRunning) this.pushConsole({ kind: "assistant", text: "（在线仿真）已停止当前生成。" });
+      else this.flushConsoleWaiters();
+      return Promise.resolve({ ok: true } as T);
+    }
+    if (route === "/new") {
+      this.clearConsoleScript();
+      this.consoleSession += 1;
+      this.consoleItems = [];
+      this.flushConsoleWaiters();
+      return Promise.resolve({ sessionId: this.consoleSessionId(), preset: "beni-companion" } as T);
+    }
+    if (route === "/model") {
+      if (typeof body.reasoningEffort === "string") this.consoleEffort = body.reasoningEffort;
+      return Promise.resolve({ ok: true } as T);
+    }
+    return Promise.resolve({ ok: true } as T);
+  }
+
+  async handleApi<T>(
+    path: string,
+    options: { method?: string; body?: unknown; role?: UiRole; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    const role = options.role ?? "debug";
+    const body = (options.body ?? {}) as Record<string, unknown>;
+
+    if (path.startsWith("/api/dsh/console")) {
+      return this.handleConsole<T>(path, options);
+    }
+    if (path.startsWith("/api/video/snapshot")) {
+      const camera = new URLSearchParams(path.split("?")[1] ?? "").get("camera") ?? "main";
+      return {
+        ok: true,
+        data: { mediaType: "image/svg+xml", dataBase64: toBase64(this.renderSimFrame(camera)), simulated: true },
+      } as T;
+    }
+    if (path === "/api/preview") {
+      this.previewMask = body.enabled ? Number(body.stream_mask ?? 1) : 0;
+      return { ok: true } as T;
+    }
+    if (path === "/api/tracking") {
+      this.trackingId = body.start ? Number(body.selected_id ?? 1) : null;
+      return { ok: true } as T;
+    }
+
+    if (path === "/api/state") {
+      return { ok: true, data: this.cloneSnap() } as T;
+    }
+    if (path === "/api/registry") {
+      if (!this.registryCache) {
+        const res = await fetch(`${import.meta.env.BASE_URL}registry-demo.json`);
+        this.registryCache = (await res.json()) as RegistryData;
+      }
+      return { ok: true, data: this.registryCache } as T;
+    }
+    if (path === "/api/estop") {
+      this.snap.body_state.mode = "PAUSED";
+      this.snap.body_state.pause = {
+        by: String(body.by ?? "dashboard"),
+        reason: String(body.reason ?? "急停"),
+        sinceMs: Date.now(),
+      };
+      this.snap.joystick.ispause = 1;
+      this.snap.led.preset = "estop_red";
+      this.emit();
+      return { ok: true, state: this.snap.body_state } as T;
+    }
+    if (path === "/api/resume") {
+      if (role !== "guardian" && role !== "debug") {
+        throw new Error("非对称恢复策略：仅监护人或调试角色可解除急停");
+      }
+      this.snap.body_state.mode = "READY";
+      this.snap.body_state.pause = undefined;
+      this.snap.joystick.ispause = 0;
+      this.snap.led.preset = "idle_breath";
+      this.emit();
+      return { ok: true, state: this.snap.body_state } as T;
+    }
+    if (path === "/api/safety" || path === "/api/safety/unlock") {
+      if (role !== "debug") throw new Error("Only `debug` role may change T2/T3/companion locks");
+      if (typeof body.companion_mode === "boolean") this.snap.companion_mode = body.companion_mode;
+      if (typeof body.t2 === "boolean") this.snap.unlocked_t2 = body.t2;
+      if (typeof body.t3 === "boolean") this.snap.unlocked_t3 = body.t3;
+      this.emit();
+      return { ok: true } as T;
+    }
+    if (path === "/api/stand") {
+      const stand = Boolean(body.stand);
+      this.snap.joystick.islock = stand ? 0 : 1;
+      this.snap.joystick.fields.islock = stand ? 0 : 1;
+      if (stand) {
+        const h = Number(body.height ?? 15);
+        this.snap.joystick.fields.height = Math.max(0, Math.min(31, Number.isFinite(h) ? Math.round(h) : 15));
+      }
+      this.emit();
+      return { ok: true } as T;
+    }
+    if (path === "/api/mode") {
+      this.missionId = Number(body.mission_id ?? 1);
+      this.subMode = Number(body.sub_mode ?? 0);
+      this.emit();
+      return { ok: true } as T;
+    }
+    if (path === "/api/led/preset") {
+      this.snap.led.preset = String(body.preset ?? "idle_breath");
+      this.emit();
+      return { ok: true } as T;
+    }
+    if (path === "/api/joystick/intent") {
+      this.manualAutoCruise = false;
+      this.intentForward = Number(body.forward ?? 0);
+      this.intentTurn = Number(body.turn ?? 0);
+      this.intentGimbal = Number(body.gimbal_yaw ?? 0);
+      this.intentBoost = body.boost === true;
+      this.intentUntilMs = Date.now() + 350;
+      if (typeof body.height === "number" && Number.isFinite(body.height)) {
+        this.snap.joystick.fields.height = Math.max(0, Math.min(31, Math.round(body.height)));
+      }
+      // Jump pulse: blocked by the safety lock, and only meaningful when not stowed
+      if (body.jump === true && !this.snap.companion_mode && this.snap.joystick.islock !== 1) {
+        this.jumpStartMs = Date.now();
+      }
+      return { ok: true } as T;
+    }
+    if (path === "/api/voice/say" || path === "/api/voice/utterance") {
+      const text = String(body.text ?? "").trim();
+      const now = Date.now();
+      const isStop = /(停下|停止|别动|住手|急停|stop|halt)/i.test(text);
+      this.snap.transcript.push({
+        id: `demo-${now}`,
+        ts_ms: now,
+        role: path === "/api/voice/utterance" ? "child" : "beni",
+        text,
+        status: isStop ? "fast_stop" : "spoken",
+      });
+      if (isStop) {
+        this.snap.body_state.mode = "PAUSED";
+        this.snap.joystick.ispause = 1;
+        this.snap.led.preset = "estop_red";
+      } else {
+        const reply =
+          path === "/api/voice/utterance"
+            ? `（在线仿真回复）你好呀！我听到你说「${text}」，我的 15 维 ESKF 正在实时追踪姿态。`
+            : text;
+        if (path === "/api/voice/utterance") {
+          this.snap.transcript.push({
+            id: `demo-reply-${now + 1}`,
+            ts_ms: now + 1,
+            role: "beni",
+            text: reply,
+            status: "spoken",
+          });
+        }
+        this.snap.audio.frames_sent += 45;
+        this.snap.audio.current_text = reply;
+        this.snap.audio.spoken_text = reply;
+        if ("speechSynthesis" in window && reply) {
+          try {
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(reply);
+            u.lang = "zh-CN";
+            window.speechSynthesis.speak(u);
+          } catch {
+            // ignore headless speechSynthesis restrictions
+          }
+        }
+      }
+      this.emit();
+      return { ok: true, data: { text } } as T;
+    }
+    if (path === "/api/odom/reset") {
+      const o = this.snap.odometry!;
+      o.x = 0;
+      o.y = 0;
+      o.yaw = 0;
+      o.distance_traveled_m = 0;
+      o.trail = [{ x: 0, y: 0, z: o.z, yaw: 0 }];
+      this.emit();
+      return { ok: true, data: o } as T;
+    }
+    if (path === "/api/odom/config") {
+      if (role !== "debug") throw new Error("Only `debug` role may modify odometry calibration parameters");
+      this.snap.odom_config = body as unknown as OdomConfig;
+      this.emit();
+      return { ok: true, data: this.snap.odom_config } as T;
+    }
+    if (path === "/api/odom/module") {
+      if (role !== "debug") throw new Error("Only `debug` role may switch localization modules");
+      const id = String(body.module ?? "wheel_eskf");
+      const found = DEMO_MODULES.find((m) => m.id === id);
+      if (!found) throw new Error(`Unknown localization module: ${id}`);
+      this.snap.active_odom_module = found;
+      const o = this.snap.odometry!;
+      o.module_id = found.id;
+      o.localization_kind = found.kind;
+      o.x = 0;
+      o.y = 0;
+      o.yaw = 0;
+      o.distance_traveled_m = 0;
+      o.trail = [{ x: 0, y: 0, z: o.z, yaw: 0 }];
+      this.emit();
+      return { ok: true, data: found } as T;
+    }
+    if (path === "/api/settings/credentials") {
+      const demoSettings = {
+        credentials_path: "secrets/beni_pairing.json (浏览器仿真只读)",
+        exists: false,
+        has_private_key: false,
+        private_key_len: 0,
+        local_ip: String(body.local_ip ?? "192.168.31.177"),
+        port: Number(body.port ?? 1024),
+        sn: String(body.sn ?? "BENI-DEMO"),
+        pair_id: String(body.pair_id ?? ""),
+        public_key: String(body.public_key ?? ""),
+        device_public_key: String(body.device_public_key ?? ""),
+        enable_stereo: Boolean(body.enable_stereo ?? false),
+        zigzag_robot_status: Boolean(body.zigzag_robot_status ?? true),
+        suppress_onboard_ego: Boolean(body.suppress_onboard_ego ?? true),
+      };
+      if (options.method === "POST") {
+        if (role !== "debug") throw new Error("仅 debug 角色可修改配对凭据与机器人 IP 配置");
+        return {
+          ok: true,
+          saved: false,
+          connected: false,
+          connect_error: "当前处于纯浏览器仿真模式，请先连接本机 Rust beni-daemon (http://127.0.0.1:8765) 后保存并连接真机。",
+          data: demoSettings,
+        } as T;
+      }
+      return { ok: true, data: demoSettings } as T;
+    }
+    if (path === "/api/dsh/status" || path === "/api/dsh/config" || path === "/api/dsh/start" || path === "/api/dsh/stop") {
+      const storageKey = "ohmybeni_demo_dsh_url";
+      let externalUrl = "";
+      try {
+        externalUrl = window.localStorage.getItem(storageKey) ?? "";
+      } catch {
+        // ignore
+      }
+      if (path === "/api/dsh/config" && options.method === "POST") {
+        if (role !== "debug") throw new Error("仅 debug 角色可修改 DeepSeek Harness 配置");
+        const nextUrl = String(body.external_url ?? "").trim();
+        if (nextUrl && !nextUrl.startsWith("http://") && !nextUrl.startsWith("https://")) {
+          throw new Error("DSH 地址必须以 http:// 或 https:// 开头");
+        }
+        externalUrl = nextUrl;
+        try {
+          if (nextUrl) window.localStorage.setItem(storageKey, nextUrl);
+          else window.localStorage.removeItem(storageKey);
+        } catch {
+          // ignore
+        }
+      } else if (path === "/api/dsh/start") {
+        throw new Error("当前处于纯浏览器仿真模式，无法由后端托管拉起本机进程；请先启动本机 beni-daemon，或直接粘贴运行中的 DSH URL 嵌入。");
+      } else if (path === "/api/dsh/stop") {
+        externalUrl = "";
+        try {
+          window.localStorage.removeItem(storageKey);
+        } catch {
+          // ignore
+        }
+      }
+      const cleanUrl = externalUrl ? externalUrl.split("?")[0] : null;
+      return {
+        ok: true,
+        data: {
+          mode: externalUrl ? "external" : "stopped",
+          state: externalUrl ? "running" : "stopped",
+          dsh_bin: null,
+          dsh_version: null,
+          dsh_available: false,
+          profile: "ohmybeni",
+          port: 8890,
+          pid: null,
+          web_url: cleanUrl,
+          embed_url: externalUrl || null,
+          external_url: externalUrl || null,
+          console_ready: false,
+          uds_path: "/tmp/ohmybeni-demo/beni.sock",
+          uds_clients: [],
+          started_at_ms: null,
+          last_error: null,
+          recent_logs: [
+            "[demo] 浏览器仿真模式：可粘贴本机运行中的 DSH Web 地址直接嵌入，或启动本机 Rust beni-daemon --dsh 获得一键托管。",
+          ],
+        },
+      } as T;
+    }
+    if (path === "/api/ros2/status" || path === "/api/ros2/config" || path === "/api/ros2/start" || path === "/api/ros2/stop") {
+      if (path === "/api/ros2/start") {
+        throw new Error("当前处于纯浏览器仿真模式，无法在浏览器内启动原生 RTPS/DDS 节点；请连接本机 Rust beni-daemon。");
+      }
+      return {
+        ok: true,
+        data: {
+          state: "stopped",
+          config_path: "secrets/ros2_config.json",
+          config: {
+            auto_start: false,
+            domain_id: 0,
+            namespace: "/beni",
+            node_name: "beni_ros2_bridge",
+            max_linear_vel_ms: 0.8,
+            max_angular_vel_rads: 1.5,
+            publish_camera: true,
+            publish_stereo_camera: false,
+            camera_max_fps: 10,
+          },
+          started_at_ms: null,
+          last_error: null,
+          monitor: {
+            ws_connected: false,
+            node_fqn: "/beni/beni_ros2_bridge",
+            published_snapshots: 0,
+            published_messages: 0,
+            received_commands: 0,
+            discovered_nodes: [],
+            topics: [
+              { name: "/beni/odom", direction: "pub", msg_type: "nav_msgs/msg/Odometry", description: "融合 3D 里程计位姿与协方差", count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/joint_states", direction: "pub", msg_type: "sensor_msgs/msg/JointState", description: "7 轴轮腿与云台关节状态", count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/camera/main/image_raw/compressed", direction: "pub", msg_type: "sensor_msgs/msg/CompressedImage", description: "主摄实时 JPEG 图像流", count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/cmd_vel", direction: "sub", msg_type: "geometry_msgs/msg/Twist", description: "底盘速度指令 (linear.x / angular.z)", count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/cmd_posture", direction: "sub", msg_type: "std_msgs/msg/String", description: "姿态切换 (stand/crouch/stowed)", count: 0, hz: 0, last_ms: null, last_preview: "" },
+            ],
+            recent_commands: [],
+          },
+        },
+      } as T;
+    }
+    if (path === "/api/omni/config") {
+      return {
+        ok: true,
+        data: {
+          configured: false,
+          provider: "ohmybeni-omni",
+          model: "qwen-audio-3.1-realtime-flash",
+          voice_architecture: "layered",
+          tts_model: "qwen-audio-3.1-tts-flash",
+          tts_voice: "longanwen_v3.1",
+          worker_provider: "deepseek-official",
+          worker_model: "deepseek-flash",
+          worker_reasoning_effort: "off",
+          ws_base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+          voice: "Serena",
+          speak_to_beni: true,
+          speaker_volume: 100,
+          wake_mode: "wake_word",
+          wake_words: ["Beni", "班尼", "Hey Beni", "Hi Beni"],
+          awake_window_secs: 15,
+          wake_reply_text: "在",
+          vad_threshold: 0.012,
+          vad_silence_ms: 500,
+          mute_while_speaking: true,
+          barge_in_mode: "on",
+          api_key_masked: null,
+          secret_path: "secrets/bailian_realtime.json",
+          voices: [
+            { id: "Serena", name: "苏瑶", gender: "female", category: "plain", style: "温柔自然" },
+            { id: "Cici", name: "绵绵", gender: "female", category: "plain", style: "活泼可爱，软糯" },
+            { id: "Tina", name: "甜甜", gender: "female", category: "plain", style: "甜美温暖" },
+          ],
+          tts_voices: [
+            { id: "longanwen_v3.1", name: "龙安温", gender: "female", category: "plain", style: "自然克制、温暖清透（推荐给 Beni）" },
+            { id: "longanli_v3.1", name: "龙安莉", gender: "female", category: "plain", style: "清晰干练" },
+            { id: "longanlang_v3.1", name: "龙安朗", gender: "male", category: "plain", style: "温和清晰男声" },
+          ],
+        },
+      } as T;
+    }
+    if (path === "/api/connect") {
+      this.manualAutoCruise = true;
+      this.emit();
+      return { ok: true, data: { connected: true, demo: true } } as T;
+    }
+    if (path === "/api/topic/send" && role !== "debug") {
+      throw new Error("Only `debug` role may send raw protocol topics");
+    }
+    return { ok: true, data: { demo: true, path } } as T;
+  }
+}
+
+export const demoEngine = new BrowserDemoEngine();

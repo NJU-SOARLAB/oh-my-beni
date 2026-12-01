@@ -1,0 +1,151 @@
+# ClawSpine v2.1 Universal Host-Neutral Bundle Patch for MONDO Beni
+# Strict RFC Rule: insert-only! NEVER disables `llm-deepseek` or touches `standard`/`ptc` presets.
+- insert:
+    - id: ohmybeni-host
+      name: "@ohmybeni/clawspine-beni/host"
+      config:
+        mode: connectOnly
+        udsPath: "/tmp/ohmybeni-${USER}/beni.sock"
+        daemonHttpUrl: "http://127.0.0.1:8765"
+        role: agent
+        autoReconnect: true
+
+    - id: ohmybeni-console
+      name: "@ohmybeni/clawspine-beni/console"
+      config:
+        preset: "beni-companion"
+
+    - id: ohmybeni-theme
+      name: "@ohmybeni/dsh-theme"
+
+    - id: preset-beni-companion
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: beni-companion
+        name: "Beni 语音陪伴"
+        description: "MONDO Beni 语音优先陪伴模式（全量机身视觉/追踪/相机/云台/语音/音色/灯效/手势/运动/遥测/里程计 + 联网检索，屏蔽终端与文件系统）"
+        order: 3
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: "你是 MONDO Beni 轮足陪伴机器人「班尼」，由 {{model}} 驱动。你的第一交互界面是语音，请用自然、信息精炼的口语中文交流：通常用 1～2 句完整的话（约 15～45 字）直接说清重点，去掉废话与冗长铺垫，但也不要生硬地只回三四个字（仅在被明确要求讲故事或详细解释时展开），主动调用视觉、追踪、云台、灯效与安全动作工具。"
+          - id: time-context
+            name: "@deepseek-ai/dsh-time-context"
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: tool-web
+            name: "@deepseek-ai/dsh-tool-web"
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: beni-agent
+            name: "@ohmybeni/clawspine-beni/agent"
+            config:
+              presetId: "beni-companion"
+              displayName: "Beni 语音陪伴机器人"
+              voiceFirst: true
+              companionMode: true
+              allowedToolGroups:
+                - voice
+                - led
+                - gesture
+                - vision
+                - safe_motion
+                - sensing
+                - safety
+                - utility
+              # Child-companion preset MUST NOT mount shell, filesystem, or subagent tools.
+              blockedHostTools:
+                - bash
+                - fs
+                - subagent
+
+    - id: preset-beni-dev
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: beni-dev
+        name: "Beni 工程联调"
+        description: "MONDO Beni 全功能工程联调模式（全量 23 个机身/视觉/追踪/89-Topic 协议工具 + 文件/图像读取/Shell/联网检索）"
+        order: 4
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: "你是 MONDO Beni 机器人工程联调助手，由 {{model}} 驱动。你可以直接调用全量 Beni 机身、视觉图像、目标追踪、相机、云台、里程计、89-Topic 协议以及工程工具。"
+          - id: time-context
+            name: "@deepseek-ai/dsh-time-context"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-fs-search
+            name: "@deepseek-ai/dsh-tool-fs-search"
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: tool-todo
+            name: "@deepseek-ai/dsh-tool-todo"
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: "@deepseek-ai/dsh-tool-web"
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: beni-agent
+            name: "@ohmybeni/clawspine-beni/agent"
+            config:
+              presetId: "beni-dev"
+              displayName: "Beni 工程联调助手"
+              voiceFirst: false
+              autoSpeakReplies: false
+              companionMode: false
+              allowedToolGroups:
+                - voice
+                - led
+                - gesture
+                - vision
+                - safe_motion
+                - sensing
+                - safety
+                - utility
+                - debug_protocol

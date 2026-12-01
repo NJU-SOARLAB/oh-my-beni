@@ -1,0 +1,31 @@
+# External third-party reference checkouts (managed separately)
+third_party/
+
+# Credentials, local secrets & private operational records (NEVER commit!)
+secrets/
+*.credentials.json
+beni-credentials*.json
+.env
+.env.*
+docs/security/
+doc-fetch-resources/
+
+# Internal SOAR DevFlow Feishu tenant / notification bindings (keep docs.json tracked)
+.soar-devflow/tasks.json
+.soar-devflow/task_documents.json
+.soar-devflow/task_documents.json.lock
+.soar-devflow/notifications.json
+
+# Node / VitePress
+node_modules/
+docs/site/.vitepress/cache/
+docs/site/.vitepress/dist/
+
+# Rust / Node / Python / Build outputs & captures
+target/
+dist/
+captures/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

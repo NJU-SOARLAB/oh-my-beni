@@ -1,0 +1,13 @@
+//! OhMyBeni Rust Daemon Library (`beni-daemon`).
+
+pub mod audio;
+pub mod core;
+pub mod dsh;
+pub mod http_api;
+pub mod mock_robot;
+pub mod omni_realtime;
+pub mod ros2;
+pub mod tx_scheduler;
+pub mod uds_server;
+pub mod video;
+pub mod voice_ws;

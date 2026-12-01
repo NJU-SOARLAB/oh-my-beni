@@ -1,0 +1,28 @@
+[package]
+name = "beni-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+beni-protocol.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+foreign-types-shared = "0.1"
+futures-util.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+openssl.workspace = true
+openssl-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+str0m.workspace = true
+tokio.workspace = true
+tokio-openssl.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+x25519-dalek.workspace = true
+zenoh.workspace = true

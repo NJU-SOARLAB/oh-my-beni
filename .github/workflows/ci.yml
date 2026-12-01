@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  docs-and-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate bilingual docs gates
+        run: python3 .agents/skills/soar-devflow-docs/scripts/check_docs.py --check
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install, build & test TypeScript workspace
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          npm run test
+
+      - name: Build VitePress docs site
+        working-directory: docs/site
+        env:
+          DOCS_BASE: /oh-my-beni/
+        run: |
+          npm ci
+          npm run build
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native OpenSSL & Opus dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libopus-dev pkg-config
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test Rust workspace
+        env:
+          TMPDIR: /tmp
+        run: cargo test --workspace

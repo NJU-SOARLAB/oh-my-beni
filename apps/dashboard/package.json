@@ -1,0 +1,28 @@
+{
+  "name": "@ohmybeni/dashboard",
+  "version": "0.1.0",
+  "license": "LGPL-3.0-or-later",
+  "description": "Voice-First Companion Monitor & 89-Topic MONDO Beni SDK Debug Dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "vite build",
+    "preview": "vite preview --port 4173"
+  },
+  "dependencies": {
+    "@ohmybeni/protocol-ts": "0.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.174.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  OhMyBeni ROS 2 FastDDS UDPv4-only profile (macOS / cross-vendor RTPS interop).
+  Disables FastDDS proprietary POSIX SHM transport so FastDDS interoperates cleanly
+  over standard UDPv4 RTPS with OhMyBeni's embedded Pure-Rust RustDDS bridge.
+
+  Usage:
+    conda activate ros2
+    export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/scripts/ros2/fastdds_udp.xml"
+    ros2 node list --no-daemon
+    ros2 topic list -t --no-daemon
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>ohmybeni_udpv4</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="ohmybeni_udpv4_participant" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>ohmybeni_udpv4</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

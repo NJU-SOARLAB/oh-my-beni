@@ -1,0 +1,424 @@
+import React, { useEffect, useRef, useState } from "react";
+import { apiRequest, type DashboardSnapshot, type UiRole } from "../api";
+import { Beni3DViewport } from "./Beni3DViewport";
+import { Icon, Segmented, Sheet, StatusDot, type ColorMode } from "./ui";
+
+interface DriveVideoTabProps {
+  snap: DashboardSnapshot;
+  role: UiRole;
+  colorMode: ColorMode;
+  notify: (msg: string) => void;
+  onOpenSettings?: () => void;
+  onConnectMock?: () => void;
+}
+
+export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
+  snap,
+  role,
+  colorMode,
+  notify,
+  onOpenSettings,
+  onConnectMock,
+}) => {
+  const connected = Boolean(snap.body_state.link?.connected);
+  const [camera, setCamera] = useState<"main" | "stereo">("main");
+  const [snapshotUrl, setSnapshotUrl] = useState<string>("");
+  const [streamNonce, setStreamNonce] = useState<number>(0);
+  const [previewRequested, setPreviewRequested] = useState<boolean>(false);
+  const [driveMode, setDriveMode] = useState<number>(1);
+  const [controlOrientation, setControlOrientation] = useState<number>(2);
+  const [kbdActive, setKbdActive] = useState(false);
+  const keysRef = useRef<Set<string>>(new Set());
+
+  const activeFrames = camera === "main" ? snap.video.main_frames : snap.video.stereo_frames;
+  const liveStreamActive = connected && (activeFrames > 0 || previewRequested);
+
+  const refreshSnapshot = async () => {
+    if (!connected || liveStreamActive) {
+      if (!connected) setSnapshotUrl("");
+      return;
+    }
+    try {
+      const res = await apiRequest<{ data: { mediaType: string; dataBase64: string } }>(
+        `/api/video/snapshot?camera=${camera}`,
+        { role },
+      );
+      setSnapshotUrl(`data:${res.data.mediaType};base64,${res.data.dataBase64}`);
+    } catch {
+      // ignore offline
+    }
+  };
+
+  useEffect(() => {
+    if (!connected) {
+      setSnapshotUrl("");
+      setPreviewRequested(false);
+      setKbdActive(false);
+      return;
+    }
+    if (liveStreamActive) return;
+    void refreshSnapshot();
+    const t = setInterval(() => void refreshSnapshot(), 1500);
+    return () => clearInterval(t);
+  }, [camera, connected, liveStreamActive]);
+
+  // 10 Hz keyboard WASD/IJKL intent loop (backed by daemon 200 ms deadman -> neutral)
+  useEffect(() => {
+    if (!kbdActive) return;
+    const onDown = (e: KeyboardEvent) => {
+      if (["KeyW", "KeyA", "KeyS", "KeyD", "KeyI", "KeyJ", "KeyK", "KeyL"].includes(e.code)) {
+        keysRef.current.add(e.code);
+      }
+    };
+    const onUp = (e: KeyboardEvent) => keysRef.current.delete(e.code);
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+
+    const iv = setInterval(() => {
+      const k = keysRef.current;
+      if (k.size === 0) return;
+      const forward = (k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0);
+      const turn = (k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0);
+      const gimbal_yaw = (k.has("KeyL") ? 1 : 0) - (k.has("KeyJ") ? 1 : 0);
+      const pitch = (k.has("KeyI") ? 1 : 0) - (k.has("KeyK") ? 1 : 0);
+      void apiRequest("/api/joystick/intent", {
+        method: "POST",
+        role,
+        body: { forward, turn, gimbal_yaw, pitch },
+      }).catch(() => {});
+    }, 100);
+
+    return () => {
+      clearInterval(iv);
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      keysRef.current.clear();
+    };
+  }, [kbdActive, role]);
+
+  const pulseIntent = (forward: number, turn: number, gimbal_yaw = 0, pitch = 0) => {
+    apiRequest("/api/joystick/intent", {
+      method: "POST",
+      role,
+      body: { forward, turn, gimbal_yaw, pitch },
+    }).catch((e) => notify(`摇杆被拒: ${(e as Error).message}`));
+  };
+
+  const post = (path: string, body: unknown, ok: string, errPrefix = "") =>
+    apiRequest(path, { method: "POST", role, body })
+      .then(() => notify(ok))
+      .catch((e) => notify(`${errPrefix}${(e as Error).message}`));
+
+  const targets =
+    (snap.topics["device/data/tracking/target_data"]?.data?.targets as Array<Record<string, number>> | undefined) ??
+    [];
+
+  const t2 = connected && snap.unlocked_t2;
+  const canDrive = connected && t2 && role === "debug";
+  const f = snap.joystick.fields;
+
+  return (
+    <div className="layout-grid">
+      {/* Camera Preview & Visual Tracking */}
+      <Sheet
+        className="span-7"
+        title="相机预览与视觉追踪"
+        subtitle={connected ? `主摄 ${snap.video.main_frames} 帧 · 双目 ${snap.video.stereo_frames} 帧` : "尚未连接机器人"}
+        actions={
+          <Segmented<"main" | "stereo">
+            compact
+            ariaLabel="相机视图"
+            value={camera}
+            onChange={setCamera}
+            options={[
+              { value: "main", label: "主摄", disabled: !connected },
+              { value: "stereo", label: "双目", disabled: !connected },
+            ]}
+          />
+        }
+      >
+        <div className="video-stage">
+          {liveStreamActive ? (
+            <img
+              key={`${camera}-${streamNonce}`}
+              src={`/api/video/stream?camera=${camera}&v=${streamNonce}`}
+              alt="Beni live camera stream"
+            />
+          ) : connected && snapshotUrl ? (
+            <img src={snapshotUrl} alt="Beni camera stream preview" />
+          ) : (
+            <span className="text-sm muted">
+              {connected ? "预览默认关闭，点击下方「开启主摄」查看实时画面" : "未连接机器人，暂无视频流"}
+            </span>
+          )}
+        </div>
+
+        <div className="row between">
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={!connected}
+              onClick={() => {
+                void apiRequest("/api/preview", {
+                  method: "POST",
+                  role,
+                  body: { version: 1, enabled: true, stream_mask: 1 },
+                })
+                  .then(() => {
+                    setCamera("main");
+                    setPreviewRequested(true);
+                    setStreamNonce((n) => n + 1);
+                    notify("已开启主摄实时预览");
+                  })
+                  .catch((e) => notify(`开启主摄失败: ${(e as Error).message}`));
+              }}
+            >
+              <Icon name="play" size={13} />
+              开启主摄
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-subtle"
+              disabled={!connected}
+              onClick={() => {
+                void apiRequest("/api/preview", {
+                  method: "POST",
+                  role,
+                  body: { version: 2, enabled: true, stream_mask: 3 },
+                })
+                  .then(() => {
+                    setPreviewRequested(true);
+                    setStreamNonce((n) => n + 1);
+                    notify("已请求主摄与双目预览");
+                  })
+                  .catch((e) => notify(`开启预览失败: ${(e as Error).message}`));
+              }}
+            >
+              主摄 + 双目
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={!connected}
+              onClick={() => {
+                void apiRequest("/api/preview", {
+                  method: "POST",
+                  role,
+                  body: { version: 1, enabled: false, stream_mask: 0 },
+                })
+                  .then(() => {
+                    setPreviewRequested(false);
+                    notify("已关闭视频预览");
+                  })
+                  .catch((e) => notify(`关闭预览失败: ${(e as Error).message}`));
+              }}
+            >
+              关闭预览
+            </button>
+          </div>
+
+          {connected && snap.video.last_sei && (
+            <span className="text-sm muted mono">
+              SEI L{snap.video.last_sei.left_seq} / R{snap.video.last_sei.right_seq}
+            </span>
+          )}
+        </div>
+
+        <div className="sheet-divider" />
+
+        <div className="row between">
+          <div className="row">
+            <span className="field-label">视觉追踪目标（{connected ? targets.length : 0}）</span>
+            {!connected || targets.length === 0 ? (
+              <span className="text-sm muted">{connected ? "暂无检测目标" : "未连接机器人"}</span>
+            ) : (
+              targets.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className="option-pill"
+                  onClick={() =>
+                    void post("/api/tracking", { selected_id: t.id, start: true }, `开始追踪目标 #${t.id}`)
+                  }
+                >
+                  <Icon name="crosshair" size={13} />
+                  目标 #{t.id}
+                </button>
+              ))
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            disabled={!connected}
+            onClick={() => void post("/api/tracking", { selected_id: 255, start: false }, "已停止追踪")}
+          >
+            停止追踪
+          </button>
+        </div>
+      </Sheet>
+
+      {/* Live 3D Kinematic Twin */}
+      <Sheet className="span-5" flush>
+        <Beni3DViewport
+          snap={snap}
+          colorMode={colorMode}
+          height={446}
+          onOpenSettings={onOpenSettings}
+          onConnectMock={onConnectMock}
+        />
+      </Sheet>
+
+      {/* Joystick Controls */}
+      <Sheet
+        className="span-4"
+        title="摇杆驾驶"
+        subtitle="50 Hz 单写者混控，200 ms 死人开关"
+        actions={
+          <span className="hw-item text-sm muted">
+            <StatusDot tone={!connected ? "neutral" : t2 ? "warn" : "neutral"} />
+            {!connected ? "未连接" : t2 ? "T2 已解锁" : "T2 锁定"}
+          </span>
+        }
+      >
+        {!connected ? (
+          <div className="notice">请先连接机器人，再开启「T2 运动解锁」进行摇杆驾驶。</div>
+        ) : !t2 ? (
+          <div className="notice">
+            请在顶部安全栏开启「T2 运动解锁」，并在空旷地面手持实体遥控器后再操作驾驶。
+          </div>
+        ) : null}
+
+        <div className="dpad-grid">
+          <span />
+          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(0.6, 0)} title="前进">
+            <Icon name="arrowUp" size={18} />
+            <span>W</span>
+          </button>
+          <span />
+          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(0, -0.6)} title="左转">
+            <Icon name="arrowLeft" size={18} />
+            <span>A</span>
+          </button>
+          <button type="button" className="dpad-btn center" disabled={!t2} onClick={() => pulseIntent(0, 0)} title="回中">
+            回中
+          </button>
+          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(0, 0.6)} title="右转">
+            <Icon name="arrowRight" size={18} />
+            <span>D</span>
+          </button>
+          <span />
+          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(-0.5, 0)} title="后退">
+            <Icon name="arrowDown" size={18} />
+            <span>S</span>
+          </button>
+          <span />
+        </div>
+
+        <button
+          type="button"
+          className={`btn ${kbdActive ? "btn-ok" : "btn-subtle"}`}
+          disabled={!canDrive}
+          onClick={() => setKbdActive((v) => !v)}
+        >
+          {kbdActive ? "键盘驾驶已激活（WASD 行驶 / IJKL 云台）" : "启用键盘驾驶"}
+        </button>
+      </Sheet>
+
+      {/* Camera / Manual Mode Switch */}
+      <Sheet className="span-4" title="模式切换" subtitle="Camera / Manual 模式参数防错构造">
+        <div className="field">
+          <span className="field-label">驾驶模式 drive_mode</span>
+          <Segmented<number>
+            full
+            ariaLabel="驾驶模式"
+            value={driveMode}
+            onChange={setDriveMode}
+            options={[
+              { value: 0, label: "标准 (0)" },
+              { value: 1, label: "独立云台 (1)" },
+            ]}
+          />
+        </div>
+
+        <div className="field">
+          <span className="field-label">控制方向 control_orientation</span>
+          <Segmented<number>
+            full
+            ariaLabel="控制方向"
+            value={controlOrientation}
+            onChange={setControlOrientation}
+            options={[
+              { value: 2, label: "横屏推荐 (2)" },
+              { value: 1, label: "竖屏校验 (1)" },
+            ]}
+          />
+          {controlOrientation === 1 && (
+            <span className="text-sm" style={{ color: "var(--warn)" }}>
+              竖屏组合会被本地安全校验拦截，用于验证防错规则。
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!connected}
+          onClick={() =>
+            void post(
+              "/api/mode",
+              { mission_id: 1, sub_mode: 0, drive_mode: driveMode, control_orientation: controlOrientation },
+              "模式切换请求已确认",
+              "模式切换被拦截/失败: ",
+            )
+          }
+        >
+          切换到 Camera / Manual
+        </button>
+      </Sheet>
+
+      {/* 64-bit Joystick Bitfield Inspector */}
+      <Sheet
+        className="span-4"
+        title="RcJoystick 64 位打包"
+        subtitle="无 Header 实时帧检视"
+        actions={
+          <span className="hw-item text-sm muted">
+            <StatusDot tone={snap.joystick.tx_armed ? "accent" : "neutral"} />
+            {snap.joystick.tx_armed ? "发送中" : "空闲"}
+          </span>
+        }
+      >
+        <pre className="code-block" style={{ fontSize: 14, letterSpacing: "0.06em" }}>
+          {snap.joystick.packed_hex}
+        </pre>
+
+        <div className="kv-matrix" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
+          <div className="kv-cell">
+            <div className="kv-k">发送帧数</div>
+            <div className="kv-v">{snap.joystick.tx_count}</div>
+          </div>
+          <div className="kv-cell">
+            <div className="kv-k">锁定 / 暂停位</div>
+            <div className="kv-v" style={{ color: snap.joystick.ispause ? "var(--danger)" : undefined }}>
+              {snap.joystick.islock} / {snap.joystick.ispause}
+            </div>
+          </div>
+          <div className="kv-cell">
+            <div className="kv-k">摇杆 ch0 / ch1 / ch2</div>
+            <div className="kv-v">
+              {f.channel0} / {f.channel1} / {f.channel2}
+            </div>
+          </div>
+          <div className="kv-cell">
+            <div className="kv-k">云台 / 横滚 / 高度</div>
+            <div className="kv-v">
+              {f.channel3} / {f.roll} / {f.height}
+            </div>
+          </div>
+        </div>
+      </Sheet>
+    </div>
+  );
+};

@@ -1,0 +1,811 @@
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { CordisLikeContext } from "./host.js";
+
+export interface ConsoleBridgeConfig {
+  readonly port?: number;
+  readonly token?: string;
+  readonly preset?: string;
+}
+
+interface DisplayToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly args: string;
+}
+
+export interface DisplayImageAttachment {
+  readonly id: string;
+  readonly url: string;
+  readonly mediaType: string;
+  readonly name?: string;
+}
+
+export interface ConsoleDisplayItem {
+  readonly seq: number;
+  readonly time?: number;
+  readonly kind: "user" | "assistant" | "tool" | "turn" | "approval" | "job";
+  readonly text?: string;
+  readonly reasoning?: string;
+  readonly calls?: DisplayToolCall[];
+  readonly images?: DisplayImageAttachment[];
+  readonly turn?: number;
+  readonly step?: number;
+  readonly callId?: string | null;
+  readonly error?: boolean | string | null;
+  readonly phase?: string;
+  readonly reason?: string | null;
+  readonly id?: string;
+  readonly toolName?: string | null;
+  readonly outcome?: string | null;
+  readonly label?: string;
+  readonly status?: string | null;
+}
+
+interface SessionControllerLike {
+  create(input: Record<string, unknown>): Promise<{ sessionId: string; agentPreset?: string }>;
+  prompt(input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  cancel(input: { sessionId: string }): void;
+  follow(input: Record<string, unknown>, signal?: AbortSignal): AsyncIterable<{
+    type: string;
+    records?: Array<{ event?: Record<string, unknown> } & Record<string, unknown>>;
+    event?: Record<string, unknown>;
+    hasMore?: boolean;
+  }>;
+  events(
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ records?: Array<{ event?: Record<string, unknown> } & Record<string, unknown>>; hasMore?: boolean }>;
+  projections(
+    input: { sessionId: string },
+    signal?: AbortSignal,
+  ): Promise<{ values?: Record<string, unknown> }>;
+  modelCatalog(): Promise<{
+    groups?: Array<{
+      id: string;
+      name: string;
+      models?: Array<{
+        id: string;
+        name: string;
+        reasoning?: { efforts?: Array<{ id: string; name: string }>; defaultEffort?: string };
+      }>;
+    }>;
+    default?: unknown;
+    failures?: Array<{ name: string; message: string }>;
+    error?: string;
+  }>;
+  selectModel(input: Record<string, unknown>): Promise<{ selected?: unknown }>;
+  list(
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{
+    items?: Array<{
+      sessionId: string;
+      origin?: string;
+      cwd?: string;
+      blank?: boolean;
+      updatedAt?: number;
+      running?: boolean;
+      projections?: { values?: Record<string, unknown> };
+    }>;
+  }>;
+}
+
+interface AgentPresetsLike {
+  defaultId?: string;
+  list(): Promise<Array<{ id: string; name?: string; description?: string; failure?: unknown; error?: unknown; diagnostic?: unknown }>>;
+}
+
+const TEXT_LIMIT = 8000;
+const ARGS_LIMIT = 4000;
+const KEEP_ITEMS = 2500;
+const INITIAL_ITEMS = 300;
+const WAIT_MAX_S = 25;
+const BODY_MAX = 65536;
+const BATCH_MS = 30;
+const SESSIONS_MAX = 40;
+
+function truncate(text: unknown, limit: number): string {
+  const s = String(text ?? "");
+  return s.length > limit ? `${s.slice(0, limit)}\n…（已截断，共 ${s.length} 字符）` : s;
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((p): p is { type: string; text?: string } => Boolean(p && typeof p === "object" && (p as { type?: string }).type === "text"))
+    .map((p) => p.text ?? "")
+    .join("\n");
+}
+
+const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function normalizeAttachmentHex(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^sha256:/i, "").toLowerCase();
+  return SHA256_HEX_RE.test(cleaned) ? cleaned : null;
+}
+
+function safeImageMime(raw: unknown): string {
+  return typeof raw === "string" && ALLOWED_IMAGE_MIME.has(raw) ? raw : "image/jpeg";
+}
+
+function sniffImageMime(buf: Buffer, fallback: string): string {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  if (buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  if (buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a")) {
+    return "image/gif";
+  }
+  return fallback;
+}
+
+function imagesOf(content: unknown): DisplayImageAttachment[] {
+  if (!Array.isArray(content)) return [];
+  const out: DisplayImageAttachment[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const p = part as Record<string, unknown>;
+    if (p.type !== "image") continue;
+    const att = p.attachment && typeof p.attachment === "object" ? (p.attachment as Record<string, unknown>) : null;
+    if (!att) continue;
+    const hex = normalizeAttachmentHex(att.attachmentId ?? att.id);
+    if (!hex) continue;
+    const mediaType = safeImageMime(att.mediaType);
+    const name = typeof att.name === "string" && att.name.trim() ? att.name.trim().slice(0, 120) : undefined;
+    out.push({
+      id: hex,
+      url: `/api/dsh/console/attachment?id=${hex}&type=${encodeURIComponent(mediaType)}`,
+      mediaType,
+      ...(name ? { name } : {}),
+    });
+  }
+  return out;
+}
+
+/** Normalize one durable DSH session event into a compact Dashboard console display item. */
+export function toConsoleDisplayItem(event: Record<string, unknown> | undefined): ConsoleDisplayItem | null {
+  if (!event || typeof event.seq !== "number") return null;
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  const base = { seq: event.seq, time: typeof event.time === "number" ? event.time : undefined };
+  switch (event.type) {
+    case "user/message": {
+      const srcKind = (data.source as { kind?: string } | undefined)?.kind;
+      if (srcKind !== "user" && srcKind !== "beni-child-utterance") return null;
+      const images = imagesOf(data.content);
+      return {
+        ...base,
+        kind: "user",
+        text: truncate(textOf(data.content), TEXT_LIMIT),
+        ...(images.length > 0 ? { images } : {}),
+      };
+    }
+    case "assistant/message": {
+      const msg = (data.message ?? {}) as { content?: Array<Record<string, unknown>> };
+      const blocks = Array.isArray(msg.content) ? msg.content : [];
+      const text = blocks
+        .filter((b) => b.type === "text")
+        .map((b) => String(b.text ?? ""))
+        .join("\n");
+      const reasoning = blocks
+        .filter((b) => b.type === "reasoning")
+        .map((b) => String(b.text ?? ""))
+        .join("\n");
+      const calls: DisplayToolCall[] = blocks
+        .filter((b) => b.type === "tool-call")
+        .map((b) => ({
+          id: String(b.id ?? ""),
+          name: String(b.name ?? ""),
+          args: truncate(b.arguments, ARGS_LIMIT),
+        }));
+      return {
+        ...base,
+        kind: "assistant",
+        turn: typeof data.turn === "number" ? data.turn : undefined,
+        step: typeof data.step === "number" ? data.step : undefined,
+        text: truncate(text, TEXT_LIMIT),
+        reasoning: truncate(reasoning, TEXT_LIMIT),
+        calls,
+      };
+    }
+    case "tool/result": {
+      const msg = (data.message ?? {}) as Record<string, unknown>;
+      const images = imagesOf(msg.content);
+      return {
+        ...base,
+        kind: "tool",
+        callId: String(msg.toolCallId ?? ""),
+        error: Boolean(msg.isError),
+        text: truncate(textOf(msg.content), TEXT_LIMIT),
+        ...(images.length > 0 ? { images } : {}),
+      };
+    }
+    case "turn/start":
+      return {
+        ...base,
+        kind: "turn",
+        phase: "start",
+        turn: typeof data.turn === "number" ? data.turn : undefined,
+      };
+    case "turn/end": {
+      const reason = data.reason as { kind?: string; error?: { message?: string } } | undefined;
+      return {
+        ...base,
+        kind: "turn",
+        phase: "end",
+        turn: typeof data.turn === "number" ? data.turn : undefined,
+        reason: reason?.kind ?? null,
+        error: reason?.error?.message ?? null,
+      };
+    }
+    case "approval/asked":
+      return {
+        ...base,
+        kind: "approval",
+        phase: "asked",
+        id: String(data.id ?? ""),
+        toolName: data.toolName ? String(data.toolName) : null,
+        callId: data.callId ? String(data.callId) : null,
+        reason: truncate(data.reason ?? "", 500),
+      };
+    case "approval/decided": {
+      const outcome = (data.outcome as { kind?: string } | undefined)?.kind ?? data.kind ?? data.decision;
+      return {
+        ...base,
+        kind: "approval",
+        phase: "decided",
+        id: String(data.id ?? ""),
+        outcome: outcome ? String(outcome) : null,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+interface TrackedSession {
+  sessionId: string;
+  items: ConsoleDisplayItem[];
+  seqs: Set<number>;
+  last: number;
+  hasMore: boolean;
+  running: boolean;
+  preset: string | null;
+  abort: AbortController;
+  waiters: Set<() => void>;
+  error: string | null;
+}
+
+export const name = "ohmybeni-console";
+export const inject = ["sessionController"];
+
+/**
+ * Same-Host Console Bridge Plugin (`@ohmybeni/clawspine-beni/console`):
+ * Lets OhMyBeni Dashboard embed a crisp native Agent Console on the main page while sharing
+ * the EXACT same DSH Host and session as the standalone full DSH Agent view!
+ */
+export function apply(
+  ctx: CordisLikeContext & { sessionController?: SessionControllerLike },
+  config: ConsoleBridgeConfig = {},
+): void {
+  const sessionController =
+    (ctx.sessionController ?? ctx.get?.("sessionController")) as SessionControllerLike | undefined;
+  if (!sessionController) return;
+
+  const port = Number(process.env.OHMYBENI_CONSOLE_PORT ?? config.port ?? 0);
+  const token = process.env.OHMYBENI_CONSOLE_TOKEN ?? config.token ?? "";
+  const fallbackPreset = config.preset ?? "beni-companion";
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), ".dsh");
+  const stateFile = path.join(dshHome, "ohmybeni-console.json");
+  const cwd = process.cwd();
+
+  let current: TrackedSession | null = null;
+  let opening: Promise<TrackedSession | null> | null = null;
+  const sessionWaiters = new Set<() => void>();
+
+  const service = <T,>(svcName: string): T | null => {
+    try {
+      return (ctx.get?.(svcName) as T | undefined) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const readSaved = (): { sessions?: Record<string, string> } => {
+    try {
+      return (JSON.parse(readFileSync(stateFile, "utf8")) as { sessions?: Record<string, string> }) ?? {};
+    } catch {
+      return {};
+    }
+  };
+
+  const savedSession = (): string | null => readSaved().sessions?.[cwd] ?? null;
+
+  const saveSession = (id: string) => {
+    const saved = readSaved();
+    const sessions = { ...(saved.sessions ?? {}), [cwd]: id };
+    try {
+      writeFileSync(stateFile, `${JSON.stringify({ sessions }, null, 2)}\n`);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const notify = (state: TrackedSession) => {
+    for (const wake of state.waiters) wake();
+    state.waiters.clear();
+  };
+
+  const notifySession = () => {
+    for (const wake of sessionWaiters) wake();
+    sessionWaiters.clear();
+  };
+
+  const closeState = (state: TrackedSession | null) => {
+    if (!state) return;
+    state.abort.abort();
+    notify(state);
+  };
+
+  const addEvent = (state: TrackedSession, event: Record<string, unknown> | undefined) => {
+    if (!event || typeof event.seq !== "number" || state.seqs.has(event.seq)) return;
+    state.seqs.add(event.seq);
+    state.last = Math.max(state.last, event.seq);
+    const item = toConsoleDisplayItem(event);
+    if (!item) return;
+    if (item.kind === "turn") state.running = item.phase === "start";
+    state.items.push(item);
+    if (state.items.length > KEEP_ITEMS) {
+      state.items.splice(0, state.items.length - KEEP_ITEMS);
+      state.hasMore = true;
+    }
+  };
+
+  const openSessionStream = (sessionId: string): Promise<TrackedSession> => {
+    const state: TrackedSession = {
+      sessionId,
+      items: [],
+      seqs: new Set(),
+      last: 0,
+      hasMore: false,
+      running: false,
+      preset: null,
+      abort: new AbortController(),
+      waiters: new Set(),
+      error: null,
+    };
+    return new Promise((resolve, reject) => {
+      void (async () => {
+        let settled = false;
+        try {
+          const frames = sessionController.follow(
+            {
+              address: { kind: "session", sessionId },
+              maxMessages: 400,
+              turnWindow: { minMessages: 40, minTurns: 2 },
+            },
+            state.abort.signal,
+          );
+          for await (const frame of frames) {
+            if (frame.type === "snapshot") {
+              for (const rec of frame.records ?? []) addEvent(state, rec.event ?? rec);
+              state.hasMore = Boolean(frame.hasMore);
+              if (!settled) {
+                settled = true;
+                resolve(state);
+              }
+            } else if (frame.type === "event") {
+              addEvent(state, frame.event);
+            } else {
+              continue;
+            }
+            notify(state);
+          }
+        } catch (err) {
+          if (state.abort.signal.aborted) return;
+          state.error = String(err instanceof Error ? err.message : err);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+          notify(state);
+        }
+      })();
+    });
+  };
+
+  const readFacts = async (sessionId: string, signal?: AbortSignal) => {
+    try {
+      const read = await sessionController.projections(
+        { sessionId },
+        signal ?? AbortSignal.timeout(10_000),
+      );
+      const values = read?.values ?? {};
+      const sel = (values.modelSelection ?? {}) as { next?: unknown; lastUsed?: unknown };
+      const meta = (values.sessionListMetadata ?? {}) as { blank?: boolean };
+      return {
+        preset: typeof values.agentPreset === "string" ? values.agentPreset : null,
+        model: sel.next ?? sel.lastUsed ?? null,
+        blank: meta.blank !== false,
+      };
+    } catch {
+      return { preset: null, model: null, blank: true };
+    }
+  };
+
+  const selectSession = async (sessionId: string): Promise<TrackedSession> => {
+    const previous = current;
+    const state = await Promise.race([
+      openSessionStream(sessionId),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("follow timeout")), 20_000)),
+    ]);
+    if (previous !== state) closeState(previous);
+    state.preset = (await readFacts(sessionId)).preset ?? state.preset;
+    current = state;
+    saveSession(sessionId);
+    const beniHost = service<{ eventBridge?: { setActiveSession?: (id: string) => void } }>("beniHost");
+    beniHost?.eventBridge?.setActiveSession?.(sessionId);
+    notifySession();
+    return state;
+  };
+
+  const createSession = async (agentPreset?: string): Promise<TrackedSession> => {
+    const reuse =
+      current && !current.error && current.items.length === 0 && (await readFacts(current.sessionId)).blank
+        ? current.sessionId
+        : undefined;
+    const created = await sessionController.create({
+      cwd,
+      ...(agentPreset ? { agentPreset } : {}),
+      ...(reuse ? { sessionId: reuse } : {}),
+    });
+    const state = await selectSession(created.sessionId);
+    if (created.agentPreset) state.preset = created.agentPreset;
+    return state;
+  };
+
+  const ensureSession = async (create: boolean): Promise<TrackedSession | null> => {
+    if (current && !current.error) return current;
+    if (opening) return opening;
+    opening = (async () => {
+      const saved = savedSession();
+      if (saved) {
+        try {
+          return await selectSession(saved);
+        } catch {
+          // stale or deleted session -> create fresh if requested
+        }
+      }
+      return create ? await createSession(fallbackPreset) : null;
+    })();
+    try {
+      return await opening;
+    } finally {
+      opening = null;
+    }
+  };
+
+  const stateOf = (state: TrackedSession | null) => ({
+    sessionId: state?.sessionId ?? null,
+    running: Boolean(state?.running),
+    error: state?.error ?? null,
+    preset: state?.preset ?? null,
+  });
+
+  const getOptions = async (signal?: AbortSignal) => {
+    const presetsSvc = service<AgentPresetsLike>("agentPresets");
+    type CatalogRes = Awaited<ReturnType<SessionControllerLike["modelCatalog"]>>;
+    const [roster, catalog, facts] = await Promise.all([
+      presetsSvc ? presetsSvc.list().catch(() => []) : Promise.resolve([]),
+      sessionController
+        .modelCatalog()
+        .catch((err): CatalogRes => ({ error: String(err instanceof Error ? err.message : err) })),
+      current && !current.error
+        ? readFacts(current.sessionId, signal)
+        : Promise.resolve({ preset: null, model: null, blank: true }),
+    ]);
+
+    const models: Array<{
+      provider: string;
+      providerName: string;
+      id: string;
+      name: string;
+      efforts: Array<{ id: string; name: string }>;
+      defaultEffort: string | null;
+    }> = [];
+    for (const group of catalog.groups ?? []) {
+      for (const m of group.models ?? []) {
+        models.push({
+          provider: group.id,
+          providerName: group.name,
+          id: m.id,
+          name: m.name,
+          efforts: (m.reasoning?.efforts ?? []).map((e) => ({ id: e.id, name: e.name })),
+          defaultEffort: m.reasoning?.defaultEffort ?? null,
+        });
+      }
+    }
+
+    return {
+      ...stateOf(current),
+      presets: (roster ?? []).map((row) => ({
+        id: row.id,
+        name: row.name || row.id,
+        description: row.description || "",
+        failed: Boolean(row.failure || row.error || row.diagnostic),
+      })),
+      defaultPreset: presetsSvc?.defaultId ?? fallbackPreset,
+      preset: facts.preset ?? current?.preset ?? null,
+      models,
+      defaultModel: catalog.default ?? null,
+      model: facts.model ?? catalog.default ?? null,
+      modelError:
+        catalog.error ??
+        (catalog.failures ?? []).map((f) => `${f.name}: ${f.message}`).join("；") ??
+        null,
+    };
+  };
+
+  const getSessions = async (signal?: AbortSignal) => {
+    const listed = await sessionController.list({}, signal);
+    const currentId = current && !current.error ? current.sessionId : null;
+    const items = (listed?.items ?? [])
+      .filter(
+        (item) =>
+          item.origin !== "subagent" &&
+          (!item.cwd || item.cwd === cwd) &&
+          (!item.blank || item.sessionId === currentId),
+      )
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .slice(0, SESSIONS_MAX)
+      .map((item) => {
+        const values = item.projections?.values ?? {};
+        return {
+          sessionId: item.sessionId,
+          title: typeof values.title === "string" ? values.title : null,
+          updatedAt: item.updatedAt ?? null,
+          running: Boolean(item.running),
+          preset: typeof values.agentPreset === "string" ? values.agentPreset : null,
+        };
+      });
+    if (currentId && !items.some((i) => i.sessionId === currentId)) {
+      items.unshift({
+        sessionId: currentId,
+        title: null,
+        updatedAt: null,
+        running: Boolean(current?.running),
+        preset: current?.preset ?? null,
+      });
+    }
+    return { sessionId: currentId, items };
+  };
+
+  const getEvents = async (url: URL, state: TrackedSession, signal: AbortSignal) => {
+    const before = url.searchParams.get("before");
+    if (before !== null) {
+      const page = await sessionController.events(
+        {
+          address: { kind: "session", sessionId: state.sessionId },
+          beforeSeq: Number(before),
+          maxMessages: 200,
+          turnWindow: { minMessages: 30, minTurns: 1 },
+        },
+        signal,
+      );
+      const items = (page.records ?? [])
+        .map((rec) => toConsoleDisplayItem(rec.event ?? rec))
+        .filter((x): x is ConsoleDisplayItem => x !== null);
+      return { ...stateOf(state), items, hasMore: Boolean(page.hasMore), cursor: state.last };
+    }
+
+    const afterText = url.searchParams.get("after");
+    if (afterText === null) {
+      return {
+        ...stateOf(state),
+        items: state.items.slice(-INITIAL_ITEMS),
+        hasMore: state.hasMore || state.items.length > INITIAL_ITEMS,
+        cursor: state.last,
+      };
+    }
+
+    const after = Number(afterText) || 0;
+    const wait = Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), WAIT_MAX_S);
+    const newer = () => state.items.filter((i) => i.seq > after);
+    if (newer().length === 0 && wait > 0 && state.last <= after) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, wait * 1000);
+        const wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        state.waiters.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
+      await new Promise((r) => setTimeout(r, BATCH_MS));
+    }
+    return { ...stateOf(state), items: newer(), cursor: Math.max(state.last, after) };
+  };
+
+  const reply = (res: http.ServerResponse, status: number, value: unknown) => {
+    const data = Buffer.from(JSON.stringify(value));
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": data.length,
+      "Cache-Control": "no-store",
+    });
+    res.end(data);
+  };
+
+  const readBody = (req: http.IncomingMessage): Promise<Record<string, unknown>> =>
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > BODY_MAX) {
+          reject(new Error("body too large"));
+          req.destroy();
+        } else {
+          chunks.push(chunk);
+        }
+      });
+      req.on("end", () => {
+        try {
+          resolve(chunks.length ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {});
+        } catch (err) {
+          reject(err);
+        }
+      });
+      req.on("error", reject);
+    });
+
+  const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (token && req.headers["x-ohmybeni-console-token"] !== token) {
+      return reply(res, 403, { error: "console token required" });
+    }
+    const abort = new AbortController();
+    res.on("close", () => abort.abort());
+    try {
+      if (req.method === "GET" && url.pathname === "/attachment") {
+        const hex = normalizeAttachmentHex(url.searchParams.get("id"));
+        if (!hex) return reply(res, 400, { error: "invalid attachment id" });
+        const objPath = path.join(dshHome, "attachments", "v1", "objects", hex.slice(0, 2), hex);
+        try {
+          const data = readFileSync(objPath);
+          const mime = sniffImageMime(data, safeImageMime(url.searchParams.get("type")));
+          res.writeHead(200, {
+            "Content-Type": mime,
+            "Content-Length": data.length,
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(data);
+          return;
+        } catch {
+          return reply(res, 404, { error: "attachment not found" });
+        }
+      }
+      if (req.method === "GET" && url.pathname === "/state") {
+        return reply(res, 200, stateOf(await ensureSession(false)));
+      }
+      if (req.method === "GET" && url.pathname === "/events") {
+        let state = await ensureSession(false);
+        const wait = Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), WAIT_MAX_S);
+        if (!state && wait > 0 && url.searchParams.has("after")) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, wait * 1000);
+            const wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            sessionWaiters.add(wake);
+            abort.signal.addEventListener("abort", wake, { once: true });
+          });
+          state = await ensureSession(false);
+        }
+        if (!state) return reply(res, 200, { ...stateOf(null), items: [], hasMore: false, cursor: 0 });
+        return reply(res, 200, await getEvents(url, state, abort.signal));
+      }
+      if (req.method === "POST" && url.pathname === "/prompt") {
+        const body = await readBody(req);
+        const text = typeof body.text === "string" ? body.text.trim() : "";
+        if (!text) return reply(res, 400, { error: "消息为空" });
+        const state = await ensureSession(true);
+        if (!state) return reply(res, 503, { error: "无法创建会话" });
+        await sessionController.prompt(
+          {
+            requestId: typeof body.requestId === "string" ? body.requestId : randomUUID(),
+            sessionId: state.sessionId,
+            mode: body.mode === "steer" ? "steer" : "queue",
+            content: [{ type: "text", text }],
+            clientTimeZone: typeof body.timeZone === "string" ? body.timeZone : undefined,
+          },
+          abort.signal,
+        );
+        return reply(res, 200, { accepted: true, sessionId: state.sessionId });
+      }
+      if (req.method === "GET" && url.pathname === "/options") {
+        return reply(res, 200, await getOptions(abort.signal));
+      }
+      if (req.method === "POST" && url.pathname === "/model") {
+        const body = await readBody(req);
+        if (typeof body.provider !== "string" || typeof body.model !== "string") {
+          return reply(res, 400, { error: "需要 provider 与 model" });
+        }
+        const state = await ensureSession(true);
+        if (!state) return reply(res, 503, { error: "会话不可用" });
+        const selected = await sessionController.selectModel({
+          sessionId: state.sessionId,
+          provider: body.provider,
+          model: body.model,
+          ...(typeof body.reasoningEffort === "string" && body.reasoningEffort
+            ? { reasoningEffort: body.reasoningEffort }
+            : {}),
+        });
+        return reply(res, 200, { ...stateOf(state), model: selected.selected });
+      }
+      if (req.method === "POST" && url.pathname === "/cancel") {
+        const state = await ensureSession(false);
+        if (!state) return reply(res, 200, { accepted: false, sessionId: null });
+        sessionController.cancel({ sessionId: state.sessionId });
+        return reply(res, 200, { accepted: true, sessionId: state.sessionId });
+      }
+      if (req.method === "POST" && url.pathname === "/new") {
+        const body = await readBody(req);
+        const state = await createSession(
+          typeof body.preset === "string" && body.preset ? body.preset : fallbackPreset,
+        );
+        return reply(res, 200, stateOf(state));
+      }
+      if (req.method === "GET" && url.pathname === "/sessions") {
+        return reply(res, 200, await getSessions(abort.signal));
+      }
+      if (req.method === "POST" && url.pathname === "/select") {
+        const body = await readBody(req);
+        if (typeof body.sessionId !== "string" || !body.sessionId) {
+          return reply(res, 400, { error: "需要 sessionId" });
+        }
+        const list = await getSessions(abort.signal);
+        if (!list.items.some((item) => item.sessionId === body.sessionId)) {
+          return reply(res, 404, { error: "未找到当前工作区会话" });
+        }
+        return reply(res, 200, stateOf(await selectSession(body.sessionId)));
+      }
+      return reply(res, 404, { error: `unknown console route ${req.method} ${url.pathname}` });
+    } catch (err) {
+      return reply(res, 500, { error: String(err instanceof Error ? err.message : err) });
+    }
+  };
+
+  const startServer = () => {
+    const server = http.createServer((req, res) => {
+      void handle(req, res);
+    });
+    server.listen(port, "127.0.0.1", () => {
+      const addr = server.address();
+      const boundPort = typeof addr === "object" && addr ? addr.port : port;
+      console.log(`ohmybeni-console: http://127.0.0.1:${boundPort}`);
+    });
+    return () => {
+      server.close();
+      notifySession();
+      closeState(current);
+      current = null;
+    };
+  };
+
+  if (typeof ctx.effect === "function") {
+    ctx.effect(startServer, "ohmybeni-console: embedded dashboard console bridge");
+  } else {
+    const stop = startServer();
+    ctx.on?.("dispose", stop);
+  }
+}
