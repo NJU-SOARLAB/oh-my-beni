@@ -37,7 +37,8 @@ jobs:
       - name: Build VitePress docs site
         working-directory: docs/site
         env:
-          DOCS_BASE: /oh-my-beni/
+          SITE_BASE: /oh-my-beni/
+          DOCS_BASE: /oh-my-beni/docs/
         run: |
           npm ci
           npm run build

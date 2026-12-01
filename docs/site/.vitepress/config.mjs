@@ -2,7 +2,8 @@ import { defineConfig } from 'vitepress';
 import { withMermaid } from 'vitepress-plugin-mermaid';
 import fs from 'node:fs';
 
-const BASE = process.env.DOCS_BASE || '/oh-my-beni/';
+const SITE_BASE = process.env.SITE_BASE || '/oh-my-beni/';
+const BASE = process.env.DOCS_BASE || `${SITE_BASE}docs/`;
 const coverage = JSON.parse(fs.readFileSync(new URL('../coverage.json', import.meta.url), 'utf8'));
 
 const figures = base => md => {
@@ -60,6 +61,7 @@ export default withMermaid(defineConfig({
         outline: { label: '本页目录', level: [2, 3] },
         sidebar: sidebarFor('zh', ''),
         nav: [
+          { text: '项目主页', link: `${SITE_BASE}zh/`, target: '_self' },
           { text: '真机 Bring-up', link: '/guide/quickstart' },
           { text: 'ROS 2 指南', link: '/guide/ros2' },
           { text: '系统架构', link: '/reference/architecture' },
@@ -80,6 +82,7 @@ export default withMermaid(defineConfig({
         outline: { label: 'On this page', level: [2, 3] },
         sidebar: sidebarFor('en', '/en'),
         nav: [
+          { text: 'Project Home', link: `${SITE_BASE}`, target: '_self' },
           { text: 'Bring-Up', link: '/en/guide/quickstart' },
           { text: 'ROS 2 Guide', link: '/en/guide/ros2' },
           { text: 'Architecture', link: '/en/reference/architecture' },

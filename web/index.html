@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OhMyBeni | Open-Source Real-Time Robotics Stack for MONDO Beni</title>
+  <meta name="description" content="Cross-platform Rust real-time engine, full-duplex voice companion, 15-state ESKF wheel-legged odometry, 3D digital twin cockpit, embodied agent plugins, and native ROS 2 DDS bridge for MONDO Beni." />
+  <link rel="icon" type="image/png" href="./favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@600;700&display=swap" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-row">
+      <a class="brand" href="./">
+        <img src="./logo.png" alt="OhMyBeni logo" />
+        <span>OhMyBeni</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="nav-hide-sm" href="#architecture">Architecture</a>
+        <a class="nav-hide-sm" href="#cockpit">Cockpit</a>
+        <a class="nav-hide-sm" href="#capabilities">Capabilities</a>
+        <a class="nav-docs" href="./docs/en/">Docs</a>
+        <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-switch" href="./zh/" lang="zh-CN">中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-inner">
+        <h1>Open real-time stack for MONDO Beni</h1>
+        <p class="hero-lead">One cross-platform Rust daemon unlocks full-duplex voice, 15-state ESKF odometry, a 3D digital twin cockpit, embodied agents, and native ROS 2.</p>
+        <div class="hero-cta-wrap">
+          <a class="btn-primary" href="./docs/en/">
+            <span>Read documentation</span>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="hero-stage">
+          <div class="hero-screen">
+            <img src="./shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D digital twin and voice cockpit running on Beni daemon" />
+          </div>
+          <div class="hero-robot">
+            <img src="./assets/beni-robot.png" alt="MONDO Beni wheel-legged companion robot" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-light">
+      <div class="container">
+        <div class="section-head">
+          <h2>One Rust daemon, every interface unlocked</h2>
+          <p>MONDO Beni firmware allows only one LAN SDK session at a time. OhMyBeni places a resident Rust daemon in charge of TLS 1.3 PSK, Zenoh, WebRTC, audio, and safety arbitration so your cockpit, embodied agent, and ROS 2 nodes work concurrently without fighting for the socket.</p>
+        </div>
+
+        <div class="arch-frame" data-zoom-src="./architecture-en.png" data-zoom-alt="OhMyBeni full-stack system architecture diagram">
+          <img src="./architecture-en.png" alt="OhMyBeni full-stack system architecture diagram" />
+        </div>
+        <div class="arch-caption">
+          <span>Click diagram to inspect full resolution (2048 × 1152). Built by SOARLAB at Nanjing University under LGPL-3.0.</span>
+          <a href="./docs/en/reference/architecture.html">Architecture reference →</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="cockpit" class="section section-stone">
+      <div class="container">
+        <div class="section-head">
+          <h2>Inspect, talk, and drive on real hardware</h2>
+          <p>Every view runs directly against the local daemon with zero DeepSeek Harness dependency, covering 3D kinematics, live handshake diagnostics, native ROS 2 DDS traffic, and all 89 SDK topics.</p>
+        </div>
+
+        <div class="segmented-bar" role="tablist" aria-label="Dashboard views">
+          <button class="seg-tab" type="button" role="tab" aria-selected="true" data-shot-tab
+            data-src="./shots/dashboard-cockpit-dark.png"
+            data-alt="OhMyBeni 3D digital twin cockpit in dark theme"
+            data-desc="Live Three.js 3D Beni digital twin with attitude HUD, tactile WASD and IJKL controls, 14-LED eye presets, companion gestures, and voice console.">3D cockpit (dark)</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="./shots/dashboard-cockpit-light.png"
+            data-alt="OhMyBeni 3D digital twin cockpit in light theme"
+            data-desc="High-contrast light workspace sharing the exact same real-time WebSocket stream, safety lock controls, and instant hands-free voice loop.">3D cockpit (light)</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="./shots/telemetry-handshake-eskf.png"
+            data-alt="Live hardware handshake pipeline and 15-state ESKF telemetry monitor"
+            data-desc="Real-robot 375 ms G1 to G5 handshake timeline, runtime-swappable 15-state ESKF odometry telemetry, 49-code HMS diagnostics, and four-tier TxScheduler.">ESKF &amp; handshake</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="./shots/ros2-dds-monitor.png"
+            data-alt="Pure-Rust ROS 2 DDS bridge live topic monitor"
+            data-desc="Native RTPS and DDS monitor showing 36 standard ROS 2 topics, live compressed main camera stream rates, and external peer discovery with zero C++ ROS 2 install.">ROS 2 DDS monitor</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="./shots/protocol-lab-89-topics.png"
+            data-alt="89-topic protocol lab and sanitized sniffer"
+            data-desc="Search all 89 SDK topics by T0 to T3 risk tier, decode live explicit-zero Protobuf payloads into JSON, and capture sanitized wire traffic.">89-topic protocol lab</button>
+        </div>
+
+        <div class="gallery-stage">
+          <img id="gallery-image" src="./shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D digital twin cockpit in dark theme" />
+        </div>
+        <p id="gallery-desc" class="gallery-desc">Live Three.js 3D Beni digital twin with attitude HUD, tactile WASD and IJKL controls, 14-LED eye presets, companion gestures, and voice console.</p>
+      </div>
+    </section>
+
+    <section id="capabilities" class="section section-light">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built for real-time reliability</h2>
+          <p>Designed and verified on macOS arm64 and Linux across both a wire-level M2 simulator and physical MONDO Beni hardware.</p>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar-item">
+            <h3>Full-duplex voice that stops on a word</h3>
+            <p>A pure-Rust 16 kHz dual-mode DSP acoustic echo canceller pairs with 48 kHz Opus downlink pacing and layered dual-brain voice (Qwen Omni and DeepSeek), triggering local stop-word fast pause in under 10 ms.</p>
+            <p class="pillar-meta">crates/beni-aec · packages/clawspine-beni</p>
+          </article>
+
+          <article class="pillar-item">
+            <h3>Slip-resilient wheel-legged odometry</h3>
+            <p>Standalone localization crate fusing 100 Hz body IMU and 50 Hz seven-joint encoders via Open-Beni URDF geometry, 3-DOF chi-square slip gating, and runtime hot-swapping to external VIO or SLAM.</p>
+            <p class="pillar-meta">crates/beni-odom · 2× to 9× lower ATE in MuJoCo 4.0</p>
+          </article>
+
+          <article class="pillar-item">
+            <h3>Native ROS 2 without installing ROS 2</h3>
+            <p>Pure-Rust RTPS/DDS bridge built on ros2-client and rustdds exposes 36 standard topics (17 publish, 19 subscribe) compatible with Humble and Jazzy, verified bidirectionally against CycloneDDS, RViz2, and Nav2.</p>
+            <p class="pillar-meta">crates/beni-ros2-bridge · macOS arm64 &amp; Linux</p>
+          </article>
+
+          <article class="pillar-item">
+            <h3>Hardware-first safety envelope</h3>
+            <p>Server-enforced four-principal token isolation separates debug, guardian, agent, and child surfaces. Companion speed limits and a 200 ms deadman stop run inside the daemon, and voice can never clear an active pause.</p>
+            <p class="pillar-meta">crates/beni-daemon · L1 safety authority</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="get-started" class="section section-dark">
+      <div class="container">
+        <div class="section-head">
+          <h2>Start in five minutes, then dive into the docs</h2>
+          <p>Try the full 3D cockpit, voice pipeline, ESKF odometry, and ROS 2 bridge offline with the built-in wire-level simulator, or connect straight to a physical robot over LAN.</p>
+        </div>
+
+        <div class="start-grid">
+          <div>
+            <div class="segmented-bar" role="tablist" aria-label="Launch mode">
+              <button class="seg-tab" type="button" role="tab" aria-selected="true" data-cmd-tab
+                data-target="tpl-mock" data-label="Zero-hardware M2 simulator">Mock simulator</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
+                data-target="tpl-real" data-label="Physical MONDO Beni over LAN">Real robot</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
+                data-target="tpl-ros2" data-label="Connect from ROS 2 CLI">ROS 2 terminal</button>
+            </div>
+
+            <div class="terminal-box">
+              <div class="terminal-bar">
+                <span id="quickstart-label">Zero-hardware M2 simulator</span>
+                <button id="copy-cmd" class="copy-btn" type="button" data-idle="Copy" data-copied="Copied">Copy</button>
+              </div>
+              <pre class="terminal-code"><code id="quickstart-code">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+cd oh-my-beni
+npm install && make all
+
+# Start built-in M2 wire-level mock robot + 3D Dashboard
+make run-mock
+# Open http://127.0.0.1:8765</code></pre>
+            </div>
+
+            <template id="tpl-mock">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+cd oh-my-beni
+npm install && make all
+
+# Start built-in M2 wire-level mock robot + 3D Dashboard
+make run-mock
+# Open http://127.0.0.1:8765</template>
+
+            <template id="tpl-real"># 1. Verify LAN handshake, telemetry, and voice (non-motion)
+./target/debug/beni-daemon probe \
+  --credentials secrets/beni_pairing.json \
+  --sniff-secs 10 --test-voice
+
+# 2. Launch resident daemon + Dashboard + native ROS 2 DDS
+cargo build --release -p beni-daemon
+./target/release/beni-daemon daemon \
+  --credentials secrets/beni_pairing.json \
+  --host 127.0.0.1 --port 8765 --ros2</template>
+
+            <template id="tpl-ros2">export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_DOMAIN_ID=0
+
+ros2 node list --no-daemon
+ros2 topic list -t --no-daemon
+ros2 topic echo --once --no-daemon /beni/status</template>
+          </div>
+
+          <div>
+            <div class="docs-directory">
+              <a class="doc-row" href="./docs/en/guide/quickstart.html">
+                <div>
+                  <strong>Day-1 hardware bring-up</strong>
+                  <span>G0 to G10 checklist, credentials, probe, and safety checks</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="./docs/en/guide/ros2.html">
+                <div>
+                  <strong>ROS 2 integration guide</strong>
+                  <span>36 standard topics, CycloneDDS setup, RViz2, and Nav2</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="./docs/en/reference/architecture.html">
+                <div>
+                  <strong>System architecture</strong>
+                  <span>Single-client authority, transport stack, and voice loop</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="./docs/en/reference/odometry.html">
+                <div>
+                  <strong>15-state ESKF wheel-legged odometry</strong>
+                  <span>Kinematics, chi-square slip gating, and MuJoCo benchmarks</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="./docs/en/reference/connection-pitfalls.html">
+                <div>
+                  <strong>Connection &amp; H.265 preview pitfalls</strong>
+                  <span>Real-robot TLS PSK, SDP sanitization, and firmware notes</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="./docs/en/spec/adr-and-protocol.html">
+                <div>
+                  <strong>ADR register &amp; 89-topic protocol spec</strong>
+                  <span>ClawSpine v2.1 UDS contract and wire audit</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+            </div>
+
+            <div class="docs-cta-row">
+              <a class="btn-primary" href="./docs/en/">
+                <span>Open full documentation</span>
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <div class="footer-brand">
+        <a href="https://www.soar-lab.org/" target="_blank" rel="noopener">
+          <img src="./institutions.png" alt="Nanjing University and SOARLAB" />
+        </a>
+        <span>Released under GNU LGPL-3.0-or-later by SOARLAB at Nanjing University.</span>
+      </div>
+      <div class="footer-links">
+        <a href="./docs/en/">Documentation</a>
+        <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://www.soar-lab.org/open-source/" target="_blank" rel="noopener">SOARLAB Open Source</a>
+        <a href="./zh/" lang="zh-CN">简体中文</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Full-resolution architecture diagram">
+    <img id="lightbox-img" src="" alt="" />
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

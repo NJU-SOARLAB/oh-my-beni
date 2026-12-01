@@ -1,9 +1,10 @@
-name: Deploy Docs Site
+name: Deploy Project Website & Docs
 
 on:
   push:
     branches: [main]
     paths:
+      - "web/**"
       - "docs/site/**"
       - ".soar-devflow/docs.json"
       - ".agents/skills/soar-devflow-docs/scripts/check_docs.py"
@@ -33,6 +34,19 @@ jobs:
       - name: Validate bilingual docs gates
         run: python3 .agents/skills/soar-devflow-docs/scripts/check_docs.py --check
 
+      - name: Resolve base paths (subpath or custom subdomain)
+        id: paths
+        env:
+          CUSTOM_DOMAIN: ${{ vars.PAGES_CUSTOM_DOMAIN }}
+        run: |
+          if [ -n "$CUSTOM_DOMAIN" ]; then
+            echo "site_base=/" >> "$GITHUB_OUTPUT"
+            echo "docs_base=/docs/" >> "$GITHUB_OUTPUT"
+          else
+            echo "site_base=/oh-my-beni/" >> "$GITHUB_OUTPUT"
+            echo "docs_base=/oh-my-beni/docs/" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -43,18 +57,33 @@ jobs:
       - name: Build VitePress docs site
         working-directory: docs/site
         env:
-          DOCS_BASE: /oh-my-beni/
+          SITE_BASE: ${{ steps.paths.outputs.site_base }}
+          DOCS_BASE: ${{ steps.paths.outputs.docs_base }}
         run: |
           npm ci
           npm run build
 
-      - name: Add .nojekyll
-        run: touch docs/site/.vitepress/dist/.nojekyll
+      - name: Assemble combined project website and docs bundle
+        env:
+          CUSTOM_DOMAIN: ${{ vars.PAGES_CUSTOM_DOMAIN }}
+        run: |
+          rm -rf _pages_dist
+          mkdir -p _pages_dist/docs
+          cp -r web/. _pages_dist/
+          for f in logo.png favicon.png institutions.png architecture-zh.png architecture-en.png; do
+            cp "docs/site/public/$f" "_pages_dist/$f"
+          done
+          cp -r docs/site/public/shots _pages_dist/shots
+          cp -r docs/site/.vitepress/dist/. _pages_dist/docs/
+          touch _pages_dist/.nojekyll
+          if [ -n "$CUSTOM_DOMAIN" ]; then
+            printf '%s\n' "$CUSTOM_DOMAIN" > _pages_dist/CNAME
+          fi
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/site/.vitepress/dist
+          path: _pages_dist
 
   deploy:
     environment:

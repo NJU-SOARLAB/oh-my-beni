@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OhMyBeni | 面向 MONDO Beni 的开源跨平台 Rust 实时机器人工程栈</title>
+  <meta name="description" content="南京大学 SOARLAB 面向 MONDO Beni 轮足陪伴机器人打造的开源跨平台 Rust 实时底座、全双工语音、15 维 ESKF 定位、3D 数字孪生驾驶舱、具身智能体与原生 ROS 2 DDS 桥接。" />
+  <link rel="icon" type="image/png" href="../favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@600;700&display=swap" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-row">
+      <a class="brand" href="./">
+        <img src="../logo.png" alt="OhMyBeni 图标" />
+        <span>OhMyBeni</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a class="nav-hide-sm" href="#architecture">系统架构</a>
+        <a class="nav-hide-sm" href="#cockpit">实时界面</a>
+        <a class="nav-hide-sm" href="#capabilities">核心能力</a>
+        <a class="nav-docs" href="../docs/">文档站</a>
+        <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-switch" href="../" lang="en">EN</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-inner">
+        <h1>面向 MONDO Beni 的开源实时工程栈</h1>
+        <p class="hero-lead">一个跨平台 Rust 守护进程，统一打通全双工语音、15 维 ESKF 轮足定位、3D 数字孪生驾驶舱、具身智能体与原生 ROS 2。</p>
+        <div class="hero-cta-wrap">
+          <a class="btn-primary" href="../docs/">
+            <span>进入工程文档站</span>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="hero-stage">
+          <div class="hero-screen">
+            <img src="../shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D 数字孪生与语音驾驶舱界面" />
+          </div>
+          <div class="hero-robot">
+            <img src="../assets/beni-robot.png" alt="MONDO Beni 轮足陪伴机器人" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-light">
+      <div class="container">
+        <div class="section-head">
+          <h2>一个 Rust 守护进程，打通全栈能力</h2>
+          <p>MONDO Beni 固件同一时刻只接受单个局域网 SDK 会话。OhMyBeni 以常驻 Rust 引擎统一托管 TLS 1.3 PSK、Zenoh、WebRTC、音频与安全仲裁，让 Web 驾驶舱、具身智能体与 ROS 2 节点同时在线且零槽位冲突。</p>
+        </div>
+
+        <div class="arch-frame" data-zoom-src="../architecture-zh.png" data-zoom-alt="OhMyBeni 全栈系统架构图">
+          <img src="../architecture-zh.png" alt="OhMyBeni 全栈系统架构图" />
+        </div>
+        <div class="arch-caption">
+          <span>点击架构图可放大查看高清原图（2048 × 1152）。由南京大学 SOARLAB 以 LGPL-3.0 协议开源。</span>
+          <a href="../docs/reference/architecture.html">阅读架构设计文档 →</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="cockpit" class="section section-stone">
+      <div class="container">
+        <div class="section-head">
+          <h2>面向真机的实时交互、语音与诊断台</h2>
+          <p>所有界面均直连本地 Rust 守护进程，零 DeepSeek Harness 依赖，完整覆盖 3D 运动学数字孪生、握手管线诊断、ROS 2 话题监控与全量 89 项 SDK 协议调试。</p>
+        </div>
+
+        <div class="segmented-bar" role="tablist" aria-label="Dashboard 界面切换">
+          <button class="seg-tab" type="button" role="tab" aria-selected="true" data-shot-tab
+            data-src="../shots/dashboard-cockpit-dark.png"
+            data-alt="OhMyBeni 3D 数字孪生驾驶舱深色主题"
+            data-desc="实时 Three.js 3D Beni 数字孪生、姿态 HUD、WASD 与 IJKL 键帽驾驶、14-LED 眼灯与陪伴动作预设，以及免提语音交互控制台。">3D 驾驶舱（深色）</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="../shots/dashboard-cockpit-light.png"
+            data-alt="OhMyBeni 3D 数字孪生驾驶舱浅色主题"
+            data-desc="高对比浅色工作台，共享同一条实时 WebSocket 状态流、安全锁控制与全双工语音对话回路。">3D 驾驶舱（浅色）</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="../shots/telemetry-handshake-eskf.png"
+            data-alt="真机握手管线与 15 维 ESKF 定位监控"
+            data-desc="真机 375 ms G1 至 G5 建连阶段耗时、可运行期热切换的 15 维 ESKF 轮足里程计、49 条 HMS 健康字典与四级拥塞调度状态。">ESKF 与握手管线</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="../shots/ros2-dds-monitor.png"
+            data-alt="纯 Rust ROS 2 DDS 桥接实时监控"
+            data-desc="纯 Rust 原生 RTPS/DDS 实时监控面板，呈现 36 路标准 ROS 2 话题、主摄压缩图像帧率与外部节点发现，宿主机无需安装 C++ ROS 2。">ROS 2 实时监控</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="../shots/protocol-lab-89-topics.png"
+            data-alt="89 主题协议实验室与脱敏抓包"
+            data-desc="按 T0 至 T3 危险等级检索全部 89 项 SDK 主题，实时解码显式零值 Protobuf 载荷为 JSON，并支持脱敏抓包流分析。">89 主题实验室</button>
+        </div>
+
+        <div class="gallery-stage">
+          <img id="gallery-image" src="../shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D 数字孪生驾驶舱深色主题" />
+        </div>
+        <p id="gallery-desc" class="gallery-desc">实时 Three.js 3D Beni 数字孪生、姿态 HUD、WASD 与 IJKL 键帽驾驶、14-LED 眼灯与陪伴动作预设，以及免提语音交互控制台。</p>
+      </div>
+    </section>
+
+    <section id="capabilities" class="section section-light">
+      <div class="container">
+        <div class="section-head">
+          <h2>为实时可靠性打造的工程底座</h2>
+          <p>在 macOS arm64 与 Linux 上完整验证，覆盖 M2 线级仿真机器人与 MONDO Beni 真机联调。</p>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar-item">
+            <h3>一句话即可打断的全双工语音</h3>
+            <p>内置纯 Rust 16 kHz 双模信号处理回声消除（AEC）、48 kHz Opus 20 ms 音频节拍与分层双脑实时语音（Qwen Omni 与 DeepSeek），本地停止词快停延迟低于 10 ms。</p>
+            <p class="pillar-meta">crates/beni-aec · packages/clawspine-beni</p>
+          </article>
+
+          <article class="pillar-item">
+            <h3>抗打滑轮足里程计与 VIO 热切换</h3>
+            <p>独立定位模块基于 Open-Beni 官方 URDF 几何融合 100 Hz 机身 IMU 与 50 Hz 七关节编码器，结合 3 自由度卡方打滑门控，并支持运行期无缝热切换至外部 VIO 或 SLAM。</p>
+            <p class="pillar-meta">crates/beni-odom · MuJoCo 4.0 轨迹误差降低 2 至 9 倍</p>
+          </article>
+
+          <article class="pillar-item">
+            <h3>无需安装 ROS 2 的原生 DDS 桥接</h3>
+            <p>基于 ros2-client 与 rustdds 的纯 Rust 原生桥接，直接暴露 36 路标准话题（17 发布 / 19 订阅），兼容 Humble 与 Jazzy，实测与 CycloneDDS、RViz2 和 Nav2 双向互通。</p>
+            <p class="pillar-meta">crates/beni-ros2-bridge · macOS arm64 与 Linux</p>
+          </article>
+
+          <article class="pillar-item">
+            <h3>硬件优先的 L1 安全包络</h3>
+            <p>服务端以令牌严格隔离 debug、guardian、agent 与 child-surface 四类主体。陪伴限速与 200 ms Deadman 软停常驻守护进程，语音通道永远无法解除已触发的急停状态。</p>
+            <p class="pillar-meta">crates/beni-daemon · L1 唯一安全权威</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="get-started" class="section section-dark">
+      <div class="container">
+        <div class="section-head">
+          <h2>五分钟离线跑通，深入完整工程文档</h2>
+          <p>无需物理硬件即可通过内置 M2 线级仿真器完整体验 3D 驾驶舱、语音链路、ESKF 定位与 ROS 2 桥接，也可直接连接局域网真机。</p>
+        </div>
+
+        <div class="start-grid">
+          <div>
+            <div class="segmented-bar" role="tablist" aria-label="启动模式">
+              <button class="seg-tab" type="button" role="tab" aria-selected="true" data-cmd-tab
+                data-target="tpl-mock" data-label="无硬件 M2 线级仿真体验">离线仿真</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
+                data-target="tpl-real" data-label="局域网连接 MONDO Beni 真机">连接真机</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
+                data-target="tpl-ros2" data-label="ROS 2 命令行直接观测">ROS 2 终端</button>
+            </div>
+
+            <div class="terminal-box">
+              <div class="terminal-bar">
+                <span id="quickstart-label">无硬件 M2 线级仿真体验</span>
+                <button id="copy-cmd" class="copy-btn" type="button" data-idle="复制" data-copied="已复制">复制</button>
+              </div>
+              <pre class="terminal-code"><code id="quickstart-code">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+cd oh-my-beni
+npm install && make all
+
+# 启动内置 M2 仿真机器人 + 3D 驾驶舱
+make run-mock
+# 浏览器打开 http://127.0.0.1:8765</code></pre>
+            </div>
+
+            <template id="tpl-mock">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+cd oh-my-beni
+npm install && make all
+
+# 启动内置 M2 仿真机器人 + 3D 驾驶舱
+make run-mock
+# 浏览器打开 http://127.0.0.1:8765</template>
+
+            <template id="tpl-real"># 1. 只读探针验证局域网建连、遥测与语音播报（不动底盘）
+./target/debug/beni-daemon probe \
+  --credentials secrets/beni_pairing.json \
+  --sniff-secs 10 --test-voice
+
+# 2. 启动常驻守护进程 + Dashboard + 原生 ROS 2 DDS 桥接
+cargo build --release -p beni-daemon
+./target/release/beni-daemon daemon \
+  --credentials secrets/beni_pairing.json \
+  --host 127.0.0.1 --port 8765 --ros2</template>
+
+            <template id="tpl-ros2">export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_DOMAIN_ID=0
+
+ros2 node list --no-daemon
+ros2 topic list -t --no-daemon
+ros2 topic echo --once --no-daemon /beni/status</template>
+          </div>
+
+          <div>
+            <div class="docs-directory">
+              <a class="doc-row" href="../docs/guide/quickstart.html">
+                <div>
+                  <strong>Day-1 真机 Bring-up 手册</strong>
+                  <span>G0 至 G10 验收清单、配对凭据、只读探针与安全规范</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="../docs/guide/ros2.html">
+                <div>
+                  <strong>ROS 2 接入与使用指南</strong>
+                  <span>36 路标准话题、CycloneDDS 配置、RViz2 与 Nav2 对接</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="../docs/reference/architecture.html">
+                <div>
+                  <strong>系统架构与设计</strong>
+                  <span>单客户端权威、传输栈拆解与全双工语音闭环</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="../docs/reference/odometry.html">
+                <div>
+                  <strong>15 维 ESKF 轮足里程计</strong>
+                  <span>运动学模型、卡方打滑门控与 MuJoCo 4.0 仿真对比</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="../docs/reference/connection-pitfalls.html">
+                <div>
+                  <strong>真机建连与视频预览排坑</strong>
+                  <span>TLS PSK、WebRTC Offer 清理与固件差异实录</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="doc-row" href="../docs/spec/adr-and-protocol.html">
+                <div>
+                  <strong>ADR 决策记录与 89 主题协议规范</strong>
+                  <span>ClawSpine v2.1 UDS 契约与线级核查清单</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
+            </div>
+
+            <div class="docs-cta-row">
+              <a class="btn-primary" href="../docs/">
+                <span>打开完整文档站</span>
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <div class="footer-brand">
+        <a href="https://www.soar-lab.org/" target="_blank" rel="noopener">
+          <img src="../institutions.png" alt="南京大学与 SOARLAB" />
+        </a>
+        <span>南京大学 SOARLAB 基于 GNU LGPL-3.0-or-later 协议开源发布。</span>
+      </div>
+      <div class="footer-links">
+        <a href="../docs/">工程文档站</a>
+        <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://www.soar-lab.org/zh/open-source/" target="_blank" rel="noopener">SOARLAB 开源页</a>
+        <a href="../" lang="en">English</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="系统架构高清大图">
+    <img id="lightbox-img" src="" alt="" />
+  </div>
+
+  <script src="../app.js" defer></script>
+</body>
+</html>

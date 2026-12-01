@@ -21,7 +21,7 @@
     ],
     "allowed_files": [
       "README.md",
-      "README.en.md",
+      "README.zh.md",
       "AGENTS.md",
       "CLAUDE.md",
       "CHANGELOG.md",
@@ -52,7 +52,7 @@
   },
   "deploy": {
     "provider": "github-pages",
-    "base": "/oh-my-beni/",
-    "url": "https://www.soar-lab.org/oh-my-beni/"
+    "base": "/oh-my-beni/docs/",
+    "url": "https://www.soar-lab.org/oh-my-beni/docs/"
   }
 }
