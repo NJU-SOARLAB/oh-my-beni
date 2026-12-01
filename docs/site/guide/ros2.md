@@ -21,7 +21,7 @@ sourceRevision: 1
    - 若尚未完成真机首次配对或想先无硬件演练，可参考 [Day-1 真机 Bring-up 手册](quickstart.md#steps) 或使用 `--mock` 启动线级仿真机器人。
 2. **本机或局域网已有 ROS 2 环境**：
    - **Linux / Ubuntu**：直接 `source /opt/ros/humble/setup.bash`（ROS 2 Humble LTS 对应桥接默认构建；若目标为 Iron / Jazzy / Kilted，编译 Rust 时需开启 `--features beni-ros2-bridge/jazzy`）。
-   - **macOS arm64（Conda / RoboStack）**：本机已完成 Miniforge `ros2` 环境安装（`ros-humble-ros-base 0.10.0`、`python 3.11.18`、`rclpy`、`ros2cli`、`colcon`、`rmw_cyclonedds_cpp 1.3.4`、`rmw_fastrtps_cpp 6.2.7`）。如需在新 macOS 机器重建同名环境，执行：
+   - **macOS arm64（Conda / RoboStack）**：可通过 Miniforge + RoboStack 安装 ROS 2 Humble（`ros-humble-ros-base`、`rclpy`、`ros2cli`、`rmw_cyclonedds_cpp`）。在 macOS 上重建 `ros2` 环境执行：
 
 ```bash
 conda create -n ros2 -c robostack-staging -c conda-forge \

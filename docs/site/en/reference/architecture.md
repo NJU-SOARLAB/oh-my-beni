@@ -5,13 +5,13 @@ sourceRevision: 5
 
 # OhMyBeni System Architecture & Design
 
-This document captures the cross-platform engineering architecture of OhMyBeni for developers working on the Beni SDK core, voice-first companion interaction, Web Debug Cockpit, and DeepSeek Harness (ClawSpine v2.1) integration. Current status: **core full-stack implementation complete and verified via M2 wire-level simulation, cross-language E2E tests, and real-hardware G1–G8a bring-up (remaining physical motion and calibration checks tracked for human field acceptance)**; upstream reference checkouts `Beni-SDK` and `ClawSpine` are isolated under `third_party/`.
+This document explains OhMyBeni's cross-platform architecture across the Rust daemon, voice interaction loop, Web cockpit, and DeepSeek Harness / ClawSpine v2.1 integration. **Full-stack implementation is verified across M2 wire-level simulation, cross-language E2E tests, and real-hardware G1–G8a bring-up**; upstream repositories [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine) (pinned at `v0.2.0` for `DSH 0.2.2-rc.5`) and [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) are managed as HTTPS Git submodules under `third_party/`.
 
 ## Overview & Design Boundaries {#overview}
 
-![OhMyBeni Full-Stack Architecture: Protocol, Realtime Voice, ESKF Odometry, Embodied Agent & Native ROS 2](/architecture-en.png)
+![OhMyBeni System Architecture](/architecture-en.png)
 
-The architecture distills into four engineering decisions: **upgrade ClawSpine upstream into a morphology-agnostic DSH Robot Harness rather than forking a private runtime; use a single resident `beni-daemon` as exclusive owner of the Beni SDK slot and sole pause/mode authority; keep a zero-DSH standalone Dashboard for rock-solid Day-1 bring-up; and pair a single DSH cognitive brain with deterministic fast reflexes for safe child-companion interaction**.
+Four design choices shape the system: **keep one resident Rust daemon (`beni-daemon`) as the sole owner of Beni's LAN SDK socket and safety/pause state; ship a standalone Web Dashboard with zero DeepSeek Harness dependencies for straightforward Day-1 bring-up; pair a single cognitive LLM with deterministic local fast-stop and pure-Rust AEC for responsive, safe voice interaction; and align the universal body protocol with the open-source ClawSpine repository instead of maintaining a private fork**.
 
 Three hard constraints from Beni's hardware and wire protocol drive this structure:
 

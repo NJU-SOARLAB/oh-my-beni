@@ -5,13 +5,13 @@ sourceRevision: 5
 
 # OhMyBeni 系统架构与设计
 
-本页记录 OhMyBeni 的最终跨平台工程实现架构，面向负责 Beni SDK 底座、语音优先陪伴交互、调试 Dashboard 与 DeepSeek Harness（ClawSpine v2.1）集成的研发人员。当前状态为**核心全栈代码已落地并通过 M2 线级仿真与跨语言端到端验证（待真机硬件实测验收）**；上游参考仓库 `Beni-SDK` 与 `ClawSpine` 已隔离至 `third_party/` 目录。
+本页介绍 OhMyBeni 的跨平台架构设计，涵盖 Rust 协议与后台服务、语音交互、Web 驾驶舱，以及 DeepSeek Harness / ClawSpine v2.1 的接入边界。目前 **全栈代码已落地，M2 线级仿真、跨语言端到端测试与真机 G1–G8a 联调均已跑通**；上游依赖仓库 [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine)（锁定 `v0.2.0`，配套 `DSH 0.2.2-rc.5`）与 [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) 通过 `.gitmodules` 作为 HTTPS Git Submodule 挂载在 `third_party/` 下。
 
 ## 概述与设计边界 {#overview}
 
-![OhMyBeni 全栈系统架构：协议底座、全双工语音、轮足定位、具身智能与原生 ROS 2](/architecture-zh.png)
+![OhMyBeni 系统架构图](/architecture-zh.png)
 
-本架构的核心工程结论可以浓缩为四句话：**借 Beni 落地把 ClawSpine 升级为跨形态通用的标准 DSH Robot Harness、以单常驻 `beni-daemon` 独占 Beni SDK 会话并作为状态唯一权威、用零 DSH 依赖的独立 Dashboard 保障首次真机联调、以单一 DSH 认知大脑配合确定性快反射实现安全儿童陪伴**。
+整套设计的核心可以归结为四点：**用单独的常驻 Rust 服务 `beni-daemon` 独占 Beni 的局域网 SDK 连接并统一管安全与急停；保留不依赖 DeepSeek Harness 的独立 Web 驾驶舱，方便首次真机排障；用一个主认知大模型搭配本地确定性快停和语音回声消除，保证交互既流畅又安全；同时把通用的机器人接入协议沉淀到开源仓库 ClawSpine 中，而不是为 Beni 另造私有运行时**。
 
 这套架构受三条来自 Beni 硬件与协议的硬约束驱动：
 

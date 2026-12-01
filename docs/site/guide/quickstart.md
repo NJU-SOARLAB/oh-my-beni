@@ -5,7 +5,7 @@ sourceRevision: 3
 
 # Day-1 真机 Bring-up 手册（G0–G10）
 
-本手册面向首次拿到 MONDO Beni 真机的工程师，按 **G0 到 G10** 十一个可检验闸门，分步完成局域网鉴权、Zenoh/WebRTC 建连、状态解码、**通过 SDK 说人话（G7）**、视频预览（G8）与安全慢速驾驶（G10）。当前状态为**真机到位前预置操作手册**，所有线级假设将在真机实测后第一时间回写勘误。
+本手册面向首次拿到 MONDO Beni 真机的开发者，按 **G0 到 G10** 十一个可检验步骤，依次完成局域网配对鉴权、Zenoh/WebRTC 建连、遥测解码、**通过 SDK 播报语音（G7）**、视频预览（G8）与安全慢速驾驶（G10）。目前 **G1–G8a 已在真机上实测跑通**，建连与视频解码的实测排坑细节另见 [真机建连与视频预览排坑手册](../reference/connection-pitfalls.md)。
 
 ## 你将学会
 
@@ -108,10 +108,12 @@ flowchart LR
 | 10 | 0 dBFS 测试音与 16/24/32/64 kbps 码率测试 | 确定主机侧限幅余量与推荐 Opus 码率 |
 | 11 | 连续 10 分钟播报 | 检查主机与机器人时钟漂移是否引发周期性卡顿 |
 
-### G8 与 G9：视频预览（软目标）与 LED 物理映射
+### G8 与 G9：主摄视频与 HUD 预览、LED 物理映射
 
-1. **G8 视频**：先发送 `vt/sdk_preview_req`（`version=1, operation=1, enabled=1`）验证主摄 H.265 关键帧到达、RFC 7798 解包与浏览器 WebCodecs/MJPEG 显示；再以 `version=2, stream_mask=3` 开启主摄 + 双目拼接（`640×960`），去防竞争字节后解析 `MDSTEREOPAIRV1\0\1` SEI 时间戳并与 `sdk_sensor_batch` 对齐校验。若 `aiortc` 无法在 Day-2 达标，则按 ADR-003 触发 Rust `beni-rtc` sidecar。
-2. **G9 LED**：通过 `app/cmd/led/ctrl_oneway` 逐颗点亮索引 `0..13`，记录 14 颗 RGBW 灯在机身上的真实物理位置图，并验证 `timestamp_us` 时钟基准。
+1. **G8 视频**：先发送 `vt/sdk_preview_req`（`version=1, operation=1, enabled=1`）验证主摄 `960×720 @ 60 fps` H.265 关键帧到达，由 `beni-daemon` 的 `VideoDecoderHub` 解码为 MJPEG 流并在 Dashboard 中叠加飞行姿态 HUD；再按需尝试 `version=2, stream_mask=3` 检查固件是否开放双目拼接与 `MDSTEREOPAIRV1\0\1` SEI。
+2. **G9 LED**：通过 `app/cmd/led/ctrl_oneway` 逐颗点亮索引 `0..13`，核对 14 颗 RGBW 眼灯的物理位置映射与 `timestamp_us` 时钟基准。
+
+![Dashboard 主摄实景叠加飞行姿态 HUD 与 3D 数字孪生小窗（校园实景演示流）](/shots/dashboard-video-hud.png)
 
 ### G10：慢速运动与安全保护（最后执行）
 

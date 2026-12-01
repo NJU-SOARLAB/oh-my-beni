@@ -108,10 +108,12 @@ During G7, complete the following **11 audio characterization checks** to lock A
 | 10 | 0 dBFS test tone and 16/24/32/64 kbps bitrates | Determine host limiter headroom and optimal Opus bitrate |
 | 11 | Continuous 10-minute playback | Check host-vs-robot clock drift for periodic underruns/glitches |
 
-### G8 & G9: Video Preview (Soft Goal) & 14-LED Physical Mapping
+### G8 & G9: Main Camera + Attitude HUD Preview & 14-LED Mapping
 
-1. **G8 Video**: Send `vt/sdk_preview_req` (`version=1, operation=1, enabled=1`, including the 16-byte `session_id`) to confirm main camera H.265 keyframes, RFC 7798 depacketization, and live MJPEG display; then probe `version=2, stream_mask=3` for main + binocular stacked (`640×960`) SEI timestamp alignment with `sdk_sensor_batch`.
+1. **G8 Video**: Send `vt/sdk_preview_req` (`version=1, operation=1, enabled=1`, including the 16-byte `session_id`) to confirm `960×720 @ 60 fps` main camera H.265 keyframes, `VideoDecoderHub` MJPEG streaming, and the Dashboard Attitude HUD overlay; then probe `version=2, stream_mask=3` to test binocular stereo SEI availability on your firmware.
 2. **G9 LEDs**: Illuminate LED indices `0..13` one by one via `app/cmd/led/ctrl_oneway`, map each index to its physical eye/ring location, and confirm the `timestamp_us` clock reference.
+
+![Dashboard Main Camera with Attitude HUD and Mini 3D Twin (scenic campus demo feed)](/shots/dashboard-video-hud.png)
 
 ### G10: Slow-Speed Motion & Safety Protection (Execute Last)
 

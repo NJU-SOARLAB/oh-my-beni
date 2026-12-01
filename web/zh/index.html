@@ -32,8 +32,8 @@
   <main>
     <section class="hero">
       <div class="container hero-inner">
-        <h1>面向 MONDO Beni 的开源实时工程栈</h1>
-        <p class="hero-lead">一个跨平台 Rust 守护进程，统一打通全双工语音、15 维 ESKF 轮足定位、3D 数字孪生驾驶舱、具身智能体与原生 ROS 2。</p>
+        <h1>面向 MONDO Beni 的开源实时开发套件</h1>
+        <p class="hero-lead">一个跨平台 Rust 后台服务，把实景 HUD 与 3D 驾驶舱、全双工语音、15 维 ESKF 定位、具身智能体和原生 ROS 2 全部接通。</p>
         <div class="hero-cta-wrap">
           <a class="btn-primary" href="../docs/">
             <span>进入工程文档站</span>
@@ -45,7 +45,7 @@
 
         <div class="hero-stage">
           <div class="hero-screen">
-            <img src="../shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D 数字孪生与语音驾驶舱界面" />
+            <img src="../shots/dashboard-video-hud.png" alt="OhMyBeni 主摄实景画面叠加飞行姿态 HUD 与 3D 数字孪生小窗" />
           </div>
           <div class="hero-robot">
             <img src="../assets/beni-robot.png" alt="MONDO Beni 轮足陪伴机器人" />
@@ -57,8 +57,8 @@
     <section id="architecture" class="section section-light">
       <div class="container">
         <div class="section-head">
-          <h2>一个 Rust 守护进程，打通全栈能力</h2>
-          <p>MONDO Beni 固件同一时刻只接受单个局域网 SDK 会话。OhMyBeni 以常驻 Rust 引擎统一托管 TLS 1.3 PSK、Zenoh、WebRTC、音频与安全仲裁，让 Web 驾驶舱、具身智能体与 ROS 2 节点同时在线且零槽位冲突。</p>
+          <h2>一个后台服务，解决单连接互抢</h2>
+          <p>MONDO Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。OhMyBeni 用一个 Rust 后台服务统一管好加密建连、音视频、里程计与安全保护，让浏览器驾驶舱、AI 智能体和 ROS 2 节点可以同时在线。</p>
         </div>
 
         <div class="arch-frame" data-zoom-src="../architecture-zh.png" data-zoom-alt="OhMyBeni 全栈系统架构图">
@@ -74,70 +74,74 @@
     <section id="cockpit" class="section section-stone">
       <div class="container">
         <div class="section-head">
-          <h2>面向真机的实时交互、语音与诊断台</h2>
-          <p>所有界面均直连本地 Rust 守护进程，零 DeepSeek Harness 依赖，完整覆盖 3D 运动学数字孪生、握手管线诊断、ROS 2 话题监控与全量 89 项 SDK 协议调试。</p>
+          <h2>浏览器里看实景、聊语音、查协议</h2>
+          <p>所有页面都直接连本地 Rust 后台，不需要先装 DeepSeek Harness。开箱支持主摄实景 HUD、3D 数字孪生、握手诊断、ROS 2 话题监控以及全部 89 项 SDK 协议调试。</p>
         </div>
 
         <div class="segmented-bar" role="tablist" aria-label="Dashboard 界面切换">
           <button class="seg-tab" type="button" role="tab" aria-selected="true" data-shot-tab
+            data-src="../shots/dashboard-video-hud.png"
+            data-alt="主摄实景画面叠加飞行姿态 HUD 与 3D 小窗"
+            data-desc="主摄实景叠加航空式姿态地平线 HUD、障碍距离、键帽状态、驾驶面板与左下角 3D 数字孪生小窗（为保护隐私，画面为校园实景演示流）。">实景视频 + HUD</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/dashboard-cockpit-dark.png"
             data-alt="OhMyBeni 3D 数字孪生驾驶舱深色主题"
-            data-desc="实时 Three.js 3D Beni 数字孪生、姿态 HUD、WASD 与 IJKL 键帽驾驶、14-LED 眼灯与陪伴动作预设，以及免提语音交互控制台。">3D 驾驶舱（深色）</button>
+            data-desc="实时关节驱动的 Three.js 3D Beni 数字孪生、WASD 与 IJKL 键帽驾驶、14-LED 眼灯与陪伴动作预设，以及免提语音控制台。">3D 驾驶舱（深色）</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/dashboard-cockpit-light.png"
             data-alt="OhMyBeni 3D 数字孪生驾驶舱浅色主题"
-            data-desc="高对比浅色工作台，共享同一条实时 WebSocket 状态流、安全锁控制与全双工语音对话回路。">3D 驾驶舱（浅色）</button>
+            data-desc="高对比浅色界面，共享同一条实时 WebSocket 状态流、安全锁控制与全双工语音对话回路。">3D 驾驶舱（浅色）</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/telemetry-handshake-eskf.png"
             data-alt="真机握手管线与 15 维 ESKF 定位监控"
-            data-desc="真机 375 ms G1 至 G5 建连阶段耗时、可运行期热切换的 15 维 ESKF 轮足里程计、49 条 HMS 健康字典与四级拥塞调度状态。">ESKF 与握手管线</button>
+            data-desc="真机 375 ms G1 至 G5 建连各阶段耗时、可运行期热切换的 15 维 ESKF 轮足里程计、49 条 HMS 故障字典与发送队列监控。">ESKF 与握手管线</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/ros2-dds-monitor.png"
             data-alt="纯 Rust ROS 2 DDS 桥接实时监控"
-            data-desc="纯 Rust 原生 RTPS/DDS 实时监控面板，呈现 36 路标准 ROS 2 话题、主摄压缩图像帧率与外部节点发现，宿主机无需安装 C++ ROS 2。">ROS 2 实时监控</button>
+            data-desc="纯 Rust 原生 RTPS/DDS 监控面板，实时展示 36 路标准 ROS 2 话题、主摄压缩图像帧率与外部节点发现，宿主机无需安装 C++ ROS 2。">ROS 2 实时监控</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/protocol-lab-89-topics.png"
             data-alt="89 主题协议实验室与脱敏抓包"
-            data-desc="按 T0 至 T3 危险等级检索全部 89 项 SDK 主题，实时解码显式零值 Protobuf 载荷为 JSON，并支持脱敏抓包流分析。">89 主题实验室</button>
+            data-desc="按 T0 至 T3 风险等级检索全部 89 项 SDK 主题，实时把 Protobuf 载荷解码为 JSON，并支持脱敏抓包分析。">89 主题实验室</button>
         </div>
 
         <div class="gallery-stage">
-          <img id="gallery-image" src="../shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D 数字孪生驾驶舱深色主题" />
+          <img id="gallery-image" src="../shots/dashboard-video-hud.png" alt="主摄实景画面叠加飞行姿态 HUD 与 3D 小窗" />
         </div>
-        <p id="gallery-desc" class="gallery-desc">实时 Three.js 3D Beni 数字孪生、姿态 HUD、WASD 与 IJKL 键帽驾驶、14-LED 眼灯与陪伴动作预设，以及免提语音交互控制台。</p>
+        <p id="gallery-desc" class="gallery-desc">主摄实景叠加航空式姿态地平线 HUD、障碍距离、键帽状态、驾驶面板与左下角 3D 数字孪生小窗（为保护隐私，画面为校园实景演示流）。</p>
       </div>
     </section>
 
     <section id="capabilities" class="section section-light">
       <div class="container">
         <div class="section-head">
-          <h2>为实时可靠性打造的工程底座</h2>
-          <p>在 macOS arm64 与 Linux 上完整验证，覆盖 M2 线级仿真机器人与 MONDO Beni 真机联调。</p>
+          <h2>面向真实机器人的工程设计</h2>
+          <p>在 macOS arm64 与 Linux 上完整验证，覆盖内置线级仿真器与 MONDO Beni 真机联调。</p>
         </div>
 
         <div class="pillars-grid">
           <article class="pillar-item">
-            <h3>一句话即可打断的全双工语音</h3>
-            <p>内置纯 Rust 16 kHz 双模信号处理回声消除（AEC）、48 kHz Opus 20 ms 音频节拍与分层双脑实时语音（Qwen Omni 与 DeepSeek），本地停止词快停延迟低于 10 ms。</p>
+            <h3>一句话就能打断的全双工语音</h3>
+            <p>内置纯 Rust 16 kHz 声学回声消除（AEC）、48 kHz Opus 音频播报与分层实时语音接入（Qwen Omni 与 DeepSeek），喊停后 10 ms 内触发本地快停。</p>
             <p class="pillar-meta">crates/beni-aec · packages/clawspine-beni</p>
           </article>
 
           <article class="pillar-item">
             <h3>抗打滑轮足里程计与 VIO 热切换</h3>
-            <p>独立定位模块基于 Open-Beni 官方 URDF 几何融合 100 Hz 机身 IMU 与 50 Hz 七关节编码器，结合 3 自由度卡方打滑门控，并支持运行期无缝热切换至外部 VIO 或 SLAM。</p>
+            <p>独立定位模块基于 Open-Beni 官方几何尺寸融合 100 Hz IMU 与 50 Hz 七关节编码器，带卡方打滑剔除，运行中可直接切换接入外部 VIO 或 SLAM。</p>
             <p class="pillar-meta">crates/beni-odom · MuJoCo 4.0 轨迹误差降低 2 至 9 倍</p>
           </article>
 
           <article class="pillar-item">
-            <h3>无需安装 ROS 2 的原生 DDS 桥接</h3>
-            <p>基于 ros2-client 与 rustdds 的纯 Rust 原生桥接，直接暴露 36 路标准话题（17 发布 / 19 订阅），兼容 Humble 与 Jazzy，实测与 CycloneDDS、RViz2 和 Nav2 双向互通。</p>
+            <h3>不装 ROS 2 也能接 ROS 2 生态</h3>
+            <p>基于 ros2-client 与 rustdds 的纯 Rust 桥接，直接提供 36 路标准话题（17 发布 / 19 订阅），兼容 Humble 与 Jazzy，实测与 CycloneDDS、RViz2 和 Nav2 双向互通。</p>
             <p class="pillar-meta">crates/beni-ros2-bridge · macOS arm64 与 Linux</p>
           </article>
 
           <article class="pillar-item">
-            <h3>硬件优先的 L1 安全包络</h3>
-            <p>服务端以令牌严格隔离 debug、guardian、agent 与 child-surface 四类主体。陪伴限速与 200 ms Deadman 软停常驻守护进程，语音通道永远无法解除已触发的急停状态。</p>
-            <p class="pillar-meta">crates/beni-daemon · L1 唯一安全权威</p>
+            <h3>面向家庭场景的硬件级安全保护</h3>
+            <p>服务端按令牌隔离调试、监护人、智能体与儿童四种角色。限速与 200 ms 断联软停常驻后台，任何人都能立刻急停，而语音永远无法解除暂停状态。</p>
+            <p class="pillar-meta">crates/beni-daemon · 配套 ClawSpine v0.2.0</p>
           </article>
         </div>
       </div>
@@ -147,7 +151,7 @@
       <div class="container">
         <div class="section-head">
           <h2>五分钟离线跑通，深入完整工程文档</h2>
-          <p>无需物理硬件即可通过内置 M2 线级仿真器完整体验 3D 驾驶舱、语音链路、ESKF 定位与 ROS 2 桥接，也可直接连接局域网真机。</p>
+          <p>不需要物理硬件就能用内置仿真器体验实景 HUD、3D 驾驶舱、语音链路、ESKF 定位与 ROS 2 桥接，也可以直接连接局域网真机。</p>
         </div>
 
         <div class="start-grid">
@@ -166,20 +170,20 @@
                 <span id="quickstart-label">无硬件 M2 线级仿真体验</span>
                 <button id="copy-cmd" class="copy-btn" type="button" data-idle="复制" data-copied="已复制">复制</button>
               </div>
-              <pre class="terminal-code"><code id="quickstart-code">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+              <pre class="terminal-code"><code id="quickstart-code">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
 cd oh-my-beni
 npm install && make all
 
-# 启动内置 M2 仿真机器人 + 3D 驾驶舱
+# 启动内置 M2 仿真机器人 + Web 驾驶舱
 make run-mock
 # 浏览器打开 http://127.0.0.1:8765</code></pre>
             </div>
 
-            <template id="tpl-mock">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+            <template id="tpl-mock">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
 cd oh-my-beni
 npm install && make all
 
-# 启动内置 M2 仿真机器人 + 3D 驾驶舱
+# 启动内置 M2 仿真机器人 + Web 驾驶舱
 make run-mock
 # 浏览器打开 http://127.0.0.1:8765</template>
 

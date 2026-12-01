@@ -91,7 +91,7 @@ $$
 ### 五类观测更新与打滑门控
 
 1. **$S^2$ 重力倾斜矢量更新（100 Hz）**：以 $\mathbf{h}_g(\mathbf{x}) = \mathbf{R}_{wb}^T \mathbf{e}_z$ 为预测，雅可比 $\mathbf{H}_\theta = [\mathbf{h}_g]_\times$，严格正交于世界航向轴（不扰动 `yaw`），且在全 3D 翻滚/倒置姿态下无欧拉角万向节锁。默认融合固件 AHRS `roll/pitch`（$\sigma = 0.015$）；关闭 AHRS 时自动回退为归一化加速度计重力方向（高动态加速期自适应放大噪声）。
-2. **3D 轮腿接触速度更新与 $\chi^2$ 打滑门控（50 Hz）**：以 $\mathbf{h}_v(\mathbf{x}) = \mathbf{R}_{wb}^T \mathbf{v}_w$ 拟合轮腿速度观测 $\mathbf{z}_v$。关键设计是**将姿态雅可比 $\mathbf{H}_\theta = [\mathbf{h}_v]_\times$ 投影到世界 $+Z$ 轴（$\mathbf{g}_{\text{est}}$）的正交补空间**，避免在无绝对航向观测时本体轮速残差向不可观的 `yaw` 状态泄漏虚假增益（FEJ / Invariant-EKF 观测一致性原则）。更新前先计算 3 自由度马氏距离平方 $d^2 = \mathbf{y}^T \mathbf{S}^{-1} \mathbf{y}$：
+2. **3D 轮腿接触速度更新与 $\chi^2$ 打滑门控（50 Hz）**：以 $\mathbf{h}_v(\mathbf{x}) = \mathbf{R}_{wb}^T \mathbf{v}_w$ 拟合轮腿速度观测 $\mathbf{z}_v$。关键设计是将姿态雅可比 $\mathbf{H}_\theta = [\mathbf{h}_v]_\times$ **投影到世界 $+Z$ 轴的正交补空间**（即估计重力方向 $\mathbf{g}_{\text{est}}$ 的正交补），避免在无绝对航向观测时本体轮速残差向不可观的 `yaw` 状态泄漏虚假增益（FEJ / Invariant-EKF 观测一致性原则）。更新前先计算 3 自由度马氏距离平方 $d^2 = \mathbf{y}^T \mathbf{S}^{-1} \mathbf{y}$：
    - 正常接地（$d^2 \le 11.345$ 且左右轮一致）：全权重更新；
    - 中度打滑（$11.345 < d^2 \le 36.0$ 或双轮速度差超限）：置位 `slip_detected`，按 $(d^2/9)^2$ 自适应放大观测噪声 $R_v$；非对称单轮打滑时优先采用更接近 IMU 预测速度的抓地轮；
    - 极端空转（$d^2 > 36.0$）：直接拒止本帧轮速更新，由 IMU 预测平滑渡过；

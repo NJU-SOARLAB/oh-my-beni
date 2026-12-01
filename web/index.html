@@ -45,7 +45,7 @@
 
         <div class="hero-stage">
           <div class="hero-screen">
-            <img src="./shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D digital twin and voice cockpit running on Beni daemon" />
+            <img src="./shots/dashboard-video-hud.png" alt="OhMyBeni main camera view with attitude HUD and mini 3D digital twin" />
           </div>
           <div class="hero-robot">
             <img src="./assets/beni-robot.png" alt="MONDO Beni wheel-legged companion robot" />
@@ -80,6 +80,10 @@
 
         <div class="segmented-bar" role="tablist" aria-label="Dashboard views">
           <button class="seg-tab" type="button" role="tab" aria-selected="true" data-shot-tab
+            data-src="./shots/dashboard-video-hud.png"
+            data-alt="OhMyBeni main camera feed with attitude HUD and mini 3D digital twin"
+            data-desc="Live main camera feed overlaid with an aviation-style attitude HUD, obstacle clearance, keyboard driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).">Camera + HUD</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="./shots/dashboard-cockpit-dark.png"
             data-alt="OhMyBeni 3D digital twin cockpit in dark theme"
             data-desc="Live Three.js 3D Beni digital twin with attitude HUD, tactile WASD and IJKL controls, 14-LED eye presets, companion gestures, and voice console.">3D cockpit (dark)</button>
@@ -102,9 +106,9 @@
         </div>
 
         <div class="gallery-stage">
-          <img id="gallery-image" src="./shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D digital twin cockpit in dark theme" />
+          <img id="gallery-image" src="./shots/dashboard-video-hud.png" alt="OhMyBeni main camera feed with attitude HUD and mini 3D digital twin" />
         </div>
-        <p id="gallery-desc" class="gallery-desc">Live Three.js 3D Beni digital twin with attitude HUD, tactile WASD and IJKL controls, 14-LED eye presets, companion gestures, and voice console.</p>
+        <p id="gallery-desc" class="gallery-desc">Live main camera feed overlaid with an aviation-style attitude HUD, obstacle clearance, keyboard driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).</p>
       </div>
     </section>
 
@@ -166,20 +170,20 @@
                 <span id="quickstart-label">Zero-hardware M2 simulator</span>
                 <button id="copy-cmd" class="copy-btn" type="button" data-idle="Copy" data-copied="Copied">Copy</button>
               </div>
-              <pre class="terminal-code"><code id="quickstart-code">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+              <pre class="terminal-code"><code id="quickstart-code">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
 cd oh-my-beni
 npm install && make all
 
-# Start built-in M2 wire-level mock robot + 3D Dashboard
+# Start built-in M2 mock robot + 3D &amp; HUD Dashboard
 make run-mock
 # Open http://127.0.0.1:8765</code></pre>
             </div>
 
-            <template id="tpl-mock">git clone https://github.com/NJU-SOARLAB/oh-my-beni.git
+            <template id="tpl-mock">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
 cd oh-my-beni
 npm install && make all
 
-# Start built-in M2 wire-level mock robot + 3D Dashboard
+# Start built-in M2 mock robot + 3D &amp; HUD Dashboard
 make run-mock
 # Open http://127.0.0.1:8765</template>
 
