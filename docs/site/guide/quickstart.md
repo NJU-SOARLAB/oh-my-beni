@@ -5,7 +5,7 @@ sourceRevision: 3
 
 # Day-1 真机 Bring-up 手册（G0–G10）
 
-本手册面向首次拿到 MONDO Beni 真机的开发者，按 **G0 到 G10** 十一个可检验步骤，依次完成局域网配对鉴权、Zenoh/WebRTC 建连、遥测解码、**通过 SDK 播报语音（G7）**、视频预览（G8）与安全慢速驾驶（G10）。目前 **G1–G8a 已在真机上实测跑通**，建连与视频解码的实测排坑细节另见 [真机建连与视频预览排坑手册](../reference/connection-pitfalls.md)。
+本手册面向首次拿到 Mondo Beni 真机的开发者，按 **G0 到 G10** 十一个可检验步骤，依次完成局域网配对鉴权、Zenoh/WebRTC 建连、遥测解码、**通过 SDK 播报语音（G7）**、视频预览（G8）与安全慢速驾驶（G10）。目前 **G1–G8a 已在真机上实测跑通**，建连与视频解码的实测排坑细节另见 [真机建连与视频预览排坑手册](../reference/connection-pitfalls.md)。
 
 ## 你将学会
 

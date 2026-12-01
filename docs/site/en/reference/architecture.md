@@ -5,7 +5,7 @@ sourceRevision: 5
 
 # OhMyBeni System Architecture & Design
 
-This document explains OhMyBeni's cross-platform architecture across the Rust daemon, voice interaction loop, Web cockpit, and DeepSeek Harness / ClawSpine v2.1 integration. **Full-stack implementation is verified across M2 wire-level simulation, cross-language E2E tests, and real-hardware G1–G8a bring-up**; upstream repositories [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine) (pinned at `v0.2.0` for `DSH 0.2.2-rc.5`) and [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) are managed as HTTPS Git submodules under `third_party/`.
+This document explains OhMyBeni's cross-platform architecture across the Rust daemon, voice interaction loop, Web cockpit, and DeepSeek Harness / ClawSpine v2.1 integration. **Full-stack implementation is verified across M2 wire-level simulation, cross-language E2E tests, and real-hardware G1–G8a bring-up**; upstream repositories [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine) (pinned at `v0.2.0` for `DSH 0.2.2-rc.5`) and [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) are managed as HTTPS Git submodules under `third_party/`.
 
 ## Overview & Design Boundaries {#overview}
 
@@ -48,7 +48,7 @@ The system centers on one resident `beni-daemon` exposing crisp seams to concurr
 
 ```mermaid
 flowchart TB
-  subgraph Robot["MONDO Beni Robot (L0 Firmware)"]
+  subgraph Robot["Mondo Beni Robot (L0 Firmware)"]
     TLS["TCP 1024: TLS 1.3 External PSK + Signaling Zenoh"]
     RTC["UDP 1024: WebRTC (DataChannel 'beni' + H.265 Main/Stereo)"]
   end

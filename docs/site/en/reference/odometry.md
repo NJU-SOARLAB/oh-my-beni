@@ -9,7 +9,7 @@ This page describes OhMyBeni's pluggable localization architecture and default e
 
 ## Overview & Design Boundaries {#overview}
 
-MONDO Beni firmware does not expose onboard VIO or global pose, but publishes body IMU measurements at `100 Hz` (`body_imu`) and all 7 joint encoder positions and velocities at `50 Hz` (`joints`). The localization stack follows two core rules:
+Mondo Beni firmware does not expose onboard VIO or global pose, but publishes body IMU measurements at `100 Hz` (`body_imu`) and all 7 joint encoder positions and velocities at `50 Hz` (`joints`). The localization stack follows two core rules:
 
 1. **Localization Is a Pluggable Module, Not Baked into Protocol or Core**: `crates/beni-protocol` defines only pure data types and the `LocalizationModule` trait with zero filter math. All estimators live in `crates/beni-odom`, mounted into `beni-daemon` via the optional `builtin-odom` Cargo feature and `LocalizationHost` for runtime loading, hot-swapping, or complete unloading.
 2. **15-State ESKF (`wheel_eskf`) Ships as Default; Kinematic Complementary Baseline (`wheel_kinematic`) Stays for Comparison**: The ESKF propagates with IMU mechanics and updates with 3D wheel-leg contact velocity, jointly estimating 3-axis gyro and accelerometer biases, gating wheel slip with Mahalanobis $\chi^2$ thresholds, propagating genuine covariance $P$, and providing a native external VIO/SLAM pose fusion port.

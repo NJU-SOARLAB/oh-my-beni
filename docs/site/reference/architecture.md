@@ -5,7 +5,7 @@ sourceRevision: 5
 
 # OhMyBeni 系统架构与设计
 
-本页介绍 OhMyBeni 的跨平台架构设计，涵盖 Rust 协议与后台服务、语音交互、Web 驾驶舱，以及 DeepSeek Harness / ClawSpine v2.1 的接入边界。目前 **全栈代码已落地，M2 线级仿真、跨语言端到端测试与真机 G1–G8a 联调均已跑通**；上游依赖仓库 [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine)（锁定 `v0.2.0`，配套 `DSH 0.2.2-rc.5`）与 [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) 通过 `.gitmodules` 作为 HTTPS Git Submodule 挂载在 `third_party/` 下。
+本页介绍 OhMyBeni 的跨平台架构设计，涵盖 Rust 协议与后台服务、语音交互、Web 驾驶舱，以及 DeepSeek Harness / ClawSpine v2.1 的接入边界。目前 **全栈代码已落地，M2 线级仿真、跨语言端到端测试与真机 G1–G8a 联调均已跑通**；上游依赖仓库 [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine)（锁定 `v0.2.0`，配套 `DSH 0.2.2-rc.5`）与 [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) 通过 `.gitmodules` 作为 HTTPS Git Submodule 挂载在 `third_party/` 下。
 
 ## 概述与设计边界 {#overview}
 
@@ -48,7 +48,7 @@ sourceRevision: 5
 
 ```mermaid
 flowchart TB
-  subgraph Robot["MONDO Beni 机器人 (L0 固件)"]
+  subgraph Robot["Mondo Beni 机器人 (L0 固件)"]
     TLS["TCP 1024: TLS 1.3 外部 PSK + 信令 Zenoh"]
     RTC["UDP 1024: WebRTC (DataChannel 'beni' + H.265 主摄/双目)"]
   end

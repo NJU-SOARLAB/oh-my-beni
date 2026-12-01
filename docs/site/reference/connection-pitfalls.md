@@ -5,11 +5,11 @@ sourceRevision: 1
 
 # 真机建连与视频预览排坑手册（G0–G8）
 
-本页汇总 OhMyBeni 首次对接 MONDO Beni 真机（固件协议 `major=1, minor=0`，版本 `0x1a0b1502`，局域网 IP `192.168.31.177`）过程中实际复现、定位并修复的全部连接、信令、业务 RPC 与主摄 H.265 视频预览坑点，面向负责传输栈维护、真机联调与二次接入的研发人员。当前状态：**G1–G6 建连与 16 路遥测、G8a 主摄 960×720 60 fps 实时出图已完成真机人工验收；双目拼接流（`version=2`）与运动控制（G10）待后续固件开放及现场验证**。
+本页汇总 OhMyBeni 首次对接 Mondo Beni 真机（固件协议 `major=1, minor=0`，版本 `0x1a0b1502`，局域网 IP `192.168.31.177`）过程中实际复现、定位并修复的全部连接、信令、业务 RPC 与主摄 H.265 视频预览坑点，面向负责传输栈维护、真机联调与二次接入的研发人员。当前状态：**G1–G6 建连与 16 路遥测、G8a 主摄 960×720 60 fps 实时出图已完成真机人工验收；双目拼接流（`version=2`）与运动控制（G10）待后续固件开放及现场验证**。
 
 ## 概述与故障全貌 {#overview}
 
-MONDO Beni 局域网 SDK 的通信链路横跨两层传输与四段握手：**TCP 1024 上的 TLS 1.3 外部 PSK 鉴权 + 信令 Zenoh + WebRTC SDP 交换**，以及 **UDP 1024 上的 WebRTC ICE/DTLS + `beni` DataChannel 业务 Zenoh + H.265 视频媒体轨**。因为机器人同一时间仅允许一个 SDK 客户端接入，且业务遥测与控制指令全部跑在 WebRTC `beni` DataChannel 内部（即使不需要看画面，也必须完成 SDP Offer/Answer 协商），链路中任意一环的协议偏差或观测盲区都会导致整条通道卡死，甚至触发机器人侧 SDK 监听服务异常退出。
+Mondo Beni 局域网 SDK 的通信链路横跨两层传输与四段握手：**TCP 1024 上的 TLS 1.3 外部 PSK 鉴权 + 信令 Zenoh + WebRTC SDP 交换**，以及 **UDP 1024 上的 WebRTC ICE/DTLS + `beni` DataChannel 业务 Zenoh + H.265 视频媒体轨**。因为机器人同一时间仅允许一个 SDK 客户端接入，且业务遥测与控制指令全部跑在 WebRTC `beni` DataChannel 内部（即使不需要看画面，也必须完成 SDP Offer/Answer 协商），链路中任意一环的协议偏差或观测盲区都会导致整条通道卡死，甚至触发机器人侧 SDK 监听服务异常退出。
 
 **文档边界**：本页聚焦实测复现的传输与视频排坑、固件行为边界、源码修复位置及快速排查判据，**不**替代首次开箱的分步操作教程（操作步骤见 [Day-1 真机 Bring-up 手册](../guide/quickstart.md#steps)），也**不**重复全部 85 项业务协议字段定义（协议清单见 [ADR 决策记录与 Beni 协议核查](../spec/adr-and-protocol.md#protocol-pitfalls)）。
 
@@ -20,7 +20,7 @@ MONDO Beni 局域网 SDK 的通信链路横跨两层传输与四段握手：**TC
 ```mermaid
 sequenceDiagram
     participant C as OhMyBeni 客户端 (Rust)
-    participant R as MONDO Beni 真机 (1024)
+    participant R as Mondo Beni 真机 (1024)
     Note over C,R: 坑1: macOS 本地网络权限异常会导致 TCP 1024 报 os error 65
     C->>R: G1 TCP 1024 TLS 1.3 External PSK (Beni-SDK-v1)
     R-->>C: TLS_AES_128_GCM_SHA256 (18-24 ms)
@@ -82,7 +82,7 @@ flowchart TD
 
 **现象**：通过对照实验把问题精确隔离到了 SDP Offer 内容：只执行 TLS 1.3 PSK + 信令 Zenoh 握手并主动断开时，可连续多次成功重连（TLS 耗时 115 ms、26 ms）；一旦向 `app/sdk/webrtc/offer` 发送未清理的 Offer（无论 2 条视频轨还是仅 1 条主摄轨），客户端等满 20 秒收不到 `device/sdk/webrtc/answer`，并且**紧接着 TCP 1024 变为 `Connection refused`、UDP 1024 返回 ICMP Port Unreachable（`ECONNREFUSED`）**。等待超过 5 分钟（远超协议 30 秒信令超时与 30 秒 DataChannel 回收超时）依然无法恢复，只能重启机器人。
 
-**根因**：MONDO Beni 工程师确认“SDK 只外发媒体流，不会接收”。按 RFC 8829，`a=recvonly` 媒体段不应携带本地发送源声明；但查看 `str0m 0.26.0` 源码（`src/change/sdp.rs` 的 `add_media`）发现，即便方向为 `Direction::RecvOnly` 且不传 `stream_id`/`track_id`，`str0m` 仍会无条件生成 `a=msid-semantic: WMS ...`、`a=msid:...`、`a=ssrc:...` 与 `a=ssrc-group:FID ...`（此前使用 Python `aiortc` 也遇到过完全相同的行为）。机器人固件解析 `recvonly` Offer 时遇到本地发送源声明会异常中断，且 SDK 监听服务未能自行重启恢复。
+**根因**：Mondo Beni 工程师确认“SDK 只外发媒体流，不会接收”。按 RFC 8829，`a=recvonly` 媒体段不应携带本地发送源声明；但查看 `str0m 0.26.0` 源码（`src/change/sdp.rs` 的 `add_media`）发现，即便方向为 `Direction::RecvOnly` 且不传 `stream_id`/`track_id`，`str0m` 仍会无条件生成 `a=msid-semantic: WMS ...`、`a=msid:...`、`a=ssrc:...` 与 `a=ssrc-group:FID ...`（此前使用 Python `aiortc` 也遇到过完全相同的行为）。机器人固件解析 `recvonly` Offer 时遇到本地发送源声明会异常中断，且 SDK 监听服务未能自行重启恢复。
 
 **解法**：在 `crates/beni-transport/src/rtc.rs` 实现 `sanitize_beni_offer_sdp()`，发出 Offer 前逐行剔除 `a=msid-semantic:`、`a=msid:`、`a=ssrc:`、`a=ssrc-group:`，严格保留 `\r\n` 行尾以及 `a=group:BUNDLE`、`a=recvonly`、`H265/90000`、`a=rtcp-mux`、局域网 `a=candidate`、DTLS 指纹和 `m=application 9 UDP/DTLS/SCTP webrtc-datachannel`。修复后首次连接即在 **254–299 ms** 内收到真机 `1672–1677 B` 的 `a=sendonly` Answer（内含机器人侧 `a=msid:beni ...`），随后连续 3 次无重启断开与重连全部在 **415–966 ms** 内完整通过 G1–G5。
 

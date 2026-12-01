@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: OhMyBeni
-  text: Open-Source Docs for MONDO Beni
-  tagline: One cross-platform Rust daemon that lets you drive MONDO Beni with a live camera HUD, 3D digital twin, full-duplex voice agents, and native ROS 2 on macOS and Linux.
+  text: Open-Source Docs for Mondo Beni
+  tagline: One cross-platform Rust daemon that lets you drive Mondo Beni with a live camera HUD, 3D digital twin, full-duplex voice agents, and native ROS 2 on macOS and Linux.
   image:
     src: /logo.png
     alt: OhMyBeni Logo
@@ -30,7 +30,7 @@ features:
   - title: Slip-Resilient ESKF & Native ROS 2
     details: crates/beni-odom fuses 100 Hz IMU and 7 joint encoders with hot-swappable VIO; crates/beni-ros2-bridge exposes 36 standard ROS 2 DDS topics without installing C++ ROS 2.
   - title: Camera HUD Cockpit & ClawSpine v0.2.0
-    details: apps/dashboard runs without DSH and pairs a live camera HUD, 3D twin, and 89-topic inspector; ships pinned to NJU-SOARLAB/claw-spine v0.2.0 (DSH 0.2.2-rc.5).
+    details: apps/dashboard runs without DSH and pairs a live camera HUD, 3D twin, and 89-topic inspector; ships pinned to NJU-SOARLAB/ClawSpine v0.2.0 (DSH 0.2.2-rc.5).
 ---
 
 <div class="sd-home-section">

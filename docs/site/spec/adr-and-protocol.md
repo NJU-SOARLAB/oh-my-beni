@@ -5,7 +5,7 @@ sourceRevision: 4
 
 # ADR 决策记录与 Beni 协议核查
 
-本页汇总 OhMyBeni 与 ClawSpine 联动演进的 **16 条架构决策记录（ADR）**、对 `Beni-SDK` 全部 85 项协议的逐项核查结论、必须规避的线级坑点，以及面向 MONDO 官方的待澄清问题清单。
+本页汇总 OhMyBeni 与 ClawSpine 联动演进的 **16 条架构决策记录（ADR）**、对 `Beni-SDK` 全部 85 项协议的逐项核查结论、必须规避的线级坑点，以及面向 Mondo 官方的待澄清问题清单。
 
 ## ADR 架构决策清单 {#adr-register}
 
@@ -47,7 +47,7 @@ sourceRevision: 4
 
 1. **第 1–2 周主力方案**：主机侧外置会议麦/桌面麦接入 VAD 与流式 ASR；无回声消除前按半双工运行（播报期间仅保留停止词打断），AEC 验证通过后再放开全双工打断。
 2. **Day-1 只读探测**：在开启通话期间通配订阅 `device/**`，确认固件是否存在未写入文档的音频上行 key。
-3. **生态推动**：向 MONDO 团队提交 SDK 音频上行轨（WebRTC audio track 或 Zenoh topic）需求——`op_req` 沿用 `START_RECORD` 命名，说明 App 侧大概率已有双向对讲链路。
+3. **生态推动**：向 Mondo 团队提交 SDK 音频上行轨（WebRTC audio track 或 Zenoh topic）需求——`op_req` 沿用 `START_RECORD` 命名，说明 App 侧大概率已有双向对讲链路。
 4. **中期备选（谨慎评估）**：头顶配件口取电挂载自带 Wi-Fi 的独立拾音模块（注意 HMS `0xF0031006` 惯量异常阈值以及 I²C 透传带宽不足以承载音频）。
 
 ## 协议线级坑点与危险分级 {#protocol-pitfalls}
@@ -77,9 +77,9 @@ sourceRevision: 4
 | **T2 · 运动与持久化配置** | `mission/request`、`rc/joystick`、`tracking/ctrl_cmd`、录像启停、`/cmd/parameter/update_req`（持久化且最大速度可达 8 m/s）、`time/correction_req` | 需显式“解锁”开关 |
 | **T3 · 高危与破坏性** | 14 项 `nm/wifi_*` 配网（`commit` 会关热点与蓝牙导致失联）、`payload/i2c_transfer_req`、`payload_power_req`、摇杆校准、跳跃与四向空翻位 | 专家开关 + 二次确认；Day-1 不上真机，仅做编码单测 |
 
-## 待向 MONDO 官方确认的问题清单 {#mondo-questions}
+## 待向 Mondo 官方确认的问题清单 {#mondo-questions}
 
-以下问题建议在 Day-1 真机实测同步记录并在 MONDO Discord 社群确认：
+以下问题建议在 Day-1 真机实测同步记录并在 Mondo Discord 社群确认：
 
 1. **SDK 音频上行路线图**：是否计划开放机器人麦克风实时上行流（WebRTC 音频接收轨或 Zenoh topic）及音量控制、播放完成回执？
 2. **摇杆未注明字段**：`roll`（bit 39–44）与 `height`（bit 45–49）的精确中位值是多少？停止发送摇杆前是否有优雅交还控制权的方式（避免触发 HMS `0xF0030402`）？

@@ -5,7 +5,7 @@ sourceRevision: 4
 
 # ADR Register & Beni Protocol Audit
 
-This specification records the **16 Architecture Decision Records (ADRs)** guiding OhMyBeni and ClawSpine co-evolution, a wire-level audit of all 85+ `Beni-SDK` topics, mandatory protocol pitfalls, and open questions for MONDO Robotics.
+This specification records the **16 Architecture Decision Records (ADRs)** guiding OhMyBeni and ClawSpine co-evolution, a wire-level audit of all 85+ `Beni-SDK` topics, mandatory protocol pitfalls, and open questions for Mondo Robotics.
 
 ## Architecture Decision Register {#adr-register}
 
@@ -46,7 +46,7 @@ Auditing all 85 documented topics in `Beni-SDK/docs/protocol-reference.md` estab
 **Engineering Path**:
 1. **Primary Architecture**: Host microphone feeding VAD + streaming ASR + pure-Rust cross-device DSP AEC (`crates/beni-aec`) with `< 10 ms` local stop-word fast pause.
 2. **Hardware Wildcard Sniff**: Monitor `device/**` during active audio calls to detect any undocumented uplink keys.
-3. **Ecosystem Request**: Request an official WebRTC audio uplink track or Zenoh audio topic from MONDO Robotics (`op_req` retains `START_RECORD` naming).
+3. **Ecosystem Request**: Request an official WebRTC audio uplink track or Zenoh audio topic from Mondo Robotics (`op_req` retains `START_RECORD` naming).
 4. **Optional Accessory Path**: Evaluate a top-port Wi-Fi microphone module with caution (respecting HMS `0xF0031006` inertia limits; I²C bandwidth cannot carry audio).
 
 ## Wire-Level Protocol Pitfalls & Risk Tiers {#protocol-pitfalls}
@@ -74,7 +74,7 @@ Because `Beni-SDK` does not ship `.proto` source files, all encoding is driven f
 | **T2 · Motion & Persistent Params** | `mission/request`, `rc/joystick`, `tracking/ctrl_cmd`, video recording, `/cmd/parameter/update_req` (persists across disconnects, up to 8 m/s), `time/correction_req` | Requires explicit unlock |
 | **T3 · High-Risk / Destructive** | 14 `nm/wifi_*` provisioning commands (`commit` kills hotspot/BLE), `payload/i2c_transfer_req`, `payload_power_req`, joystick calibration, jump & 4-way flips | Expert toggle + confirmation; offline unit-tested only on Day-1 |
 
-## Open Questions for MONDO Robotics {#mondo-questions}
+## Open Questions for Mondo Robotics {#mondo-questions}
 
 1. **SDK Audio Uplink Roadmap**: Plans to expose onboard microphone streaming (WebRTC audio track or Zenoh topic), speaker volume control, and playback-complete notifications?
 2. **Undocumented Joystick Neutral & Release**: Exact neutral values for `roll` (bits 39–44) and `height` (bits 45–49), and whether a graceful hand-back command avoids HMS `0xF0030402` on release.

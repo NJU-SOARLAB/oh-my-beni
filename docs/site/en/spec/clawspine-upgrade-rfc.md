@@ -9,7 +9,7 @@ This specification defines how to evolve upstream **ClawSpine** from a lab-speci
 
 ## Motivation & Goals {#overview}
 
-ClawSpine v2 (`6051ecc`, `c0697f0`) established sound core abstractions (`BodyProtocol`, bounded waits, `RobotEventBridge`, resident body daemons), validated initially on dual arms (PiPER) and a simulated humanoid with world pose (G1/RoboDojo). Onboarding MONDO Beni—no world pose, wheel-legged chassis + gimbal + 14 RGBW LEDs + speaker, single exclusive SDK slot, and child-companion multi-principal safety—exposed six structural generality gaps.
+ClawSpine v2 (`6051ecc`, `c0697f0`) established sound core abstractions (`BodyProtocol`, bounded waits, `RobotEventBridge`, resident body daemons), validated initially on dual arms (PiPER) and a simulated humanoid with world pose (G1/RoboDojo). Onboarding Mondo Beni—no world pose, wheel-legged chassis + gimbal + 14 RGBW LEDs + speaker, single exclusive SDK slot, and child-companion multi-principal safety—exposed six structural generality gaps.
 
 Upgrading ClawSpine upstream across six incremental PRs lets manipulators, SLAM mobile bases, and pose-free companion robots share one standard DSH plugin base without forking runtimes.
 

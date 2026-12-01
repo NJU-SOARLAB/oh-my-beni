@@ -27,7 +27,7 @@ OhMyBeni 的 ROS 2 兼容层采用 **纯 Rust 原生 RTPS/DDS（`ros2-client 0.1
 
 ```mermaid
 flowchart TB
-    subgraph Robot["MONDO Beni 机器人 (TCP/UDP 1024)"]
+    subgraph Robot["Mondo Beni 机器人 (TCP/UDP 1024)"]
         FW["L0 固件控制器 (平衡/避障/电机/扬声器/H.265)"]
     end
 
@@ -191,7 +191,7 @@ flowchart LR
 
 ![真机在线状态下 Dashboard 的 ROS 2 DDS 桥接实时监控界面](/shots/ros2-dds-monitor.png)
 
-以下全部结果均为 2026-12-02 在 macOS arm64 宿主机上的真实命令输出（测试环境：Rust workspace + Miniforge `~/miniforge3/envs/ros2` ROS 2 Humble `ros-humble-ros-base 0.10.0` + MONDO Beni 真机局域网接入）。
+以下全部结果均为 2026-12-02 在 macOS arm64 宿主机上的真实命令输出（测试环境：Rust workspace + Miniforge `~/miniforge3/envs/ros2` ROS 2 Humble `ros-humble-ros-base 0.10.0` + Mondo Beni 真机局域网接入）。
 
 ### 1. 自动化构建与回归测试汇总
 

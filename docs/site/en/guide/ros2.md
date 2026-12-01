@@ -5,7 +5,7 @@ sourceRevision: 1
 
 # ROS 2 Integration & Usage Guide
 
-This guide is for robotics developers connecting standard ROS 2 tooling (`ros2cli`, `rclpy`, `rclcpp`, `rviz2`, Nav2) to **MONDO Beni**. It covers **all 3 bridge launch modes**, **macOS `conda activate ros2` and cross-host Linux/Ubuntu discovery**, **the live Dashboard DDS monitor**, and **ready-to-run telemetry and control examples**. Current status: **the pure-Rust built-in DDS bridge and 36 standard topics are implemented and verified bidirectionally against ROS 2 Humble (full M2 mock bidirectional + real-robot read-only); real-robot physical motion commands and live camera viewing in `rviz2` await human field acceptance**.
+This guide is for robotics developers connecting standard ROS 2 tooling (`ros2cli`, `rclpy`, `rclcpp`, `rviz2`, Nav2) to **Mondo Beni**. It covers **all 3 bridge launch modes**, **macOS `conda activate ros2` and cross-host Linux/Ubuntu discovery**, **the live Dashboard DDS monitor**, and **ready-to-run telemetry and control examples**. Current status: **the pure-Rust built-in DDS bridge and 36 standard topics are implemented and verified bidirectionally against ROS 2 Humble (full M2 mock bidirectional + real-robot read-only); real-robot physical motion commands and live camera viewing in `rviz2` await human field acceptance**.
 
 ## What You Will Learn
 
@@ -17,7 +17,7 @@ This guide is for robotics developers connecting standard ROS 2 tooling (`ros2cl
 ## Before You Start {#prerequisites}
 
 1. **A Running `beni-daemon`**:
-   - MONDO Beni firmware accepts only **1** SDK client at a time, so the ROS 2 bridge always attaches to `beni-daemon` (`http://127.0.0.1:8765` by default) over local WebSocket/REST and **never** dials TCP/UDP 1024 directly.
+   - Mondo Beni firmware accepts only **1** SDK client at a time, so the ROS 2 bridge always attaches to `beni-daemon` (`http://127.0.0.1:8765` by default) over local WebSocket/REST and **never** dials TCP/UDP 1024 directly.
    - If you have not paired a physical robot yet, follow the [Day-1 Hardware Bring-Up Runbook](quickstart.md#steps) or practice offline with `--mock`.
 2. **A Local or LAN ROS 2 Environment**:
    - **Linux / Ubuntu**: `source /opt/ros/humble/setup.bash` (ROS 2 Humble LTS matches the default Rust build; for Iron / Jazzy / Kilted, build with `--features beni-ros2-bridge/jazzy`).
@@ -38,7 +38,7 @@ All three launch modes share the same pure-Rust RTPS/DDS stack (`ros2-client` + 
 
 ```mermaid
 flowchart LR
-    Beni["MONDO Beni Hardware or M2 Mock"] <-->|"Single SDK Slot (TLS+Zenoh+WebRTC)"| Daemon["beni-daemon (HTTP/WS :8765)"]
+    Beni["Mondo Beni Hardware or M2 Mock"] <-->|"Single SDK Slot (TLS+Zenoh+WebRTC)"| Daemon["beni-daemon (HTTP/WS :8765)"]
     subgraph Embedded["Mode A / B: Embedded Managed Bridge (Recommended)"]
         Daemon <-->|"localhost WS + REST"| Mgr["Ros2Manager + beni-ros2-bridge"]
     end

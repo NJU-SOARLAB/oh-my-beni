@@ -9,7 +9,7 @@ sourceRevision: 2
 
 ## 升级目标与背景 {#overview}
 
-ClawSpine v2（提交 `6051ecc`、`c0697f0`）已确立了正确的核心抽象（`BodyProtocol`、有界等待、`RobotEventBridge`、常驻 Body Daemon），但目前仅围绕双臂（PiPER）与带世界坐标的仿真人形（G1/RoboDojo）做了最小验证。引入 MONDO Beni（无全局位姿、轮足+云台+14 颗 RGBW 灯+扬声器、单 SDK 连接独占、儿童陪伴多主体）暴露出 6 类必须从根上解决的通用性缺口。
+ClawSpine v2（提交 `6051ecc`、`c0697f0`）已确立了正确的核心抽象（`BodyProtocol`、有界等待、`RobotEventBridge`、常驻 Body Daemon），但目前仅围绕双臂（PiPER）与带世界坐标的仿真人形（G1/RoboDojo）做了最小验证。引入 Mondo Beni（无全局位姿、轮足+云台+14 颗 RGBW 灯+扬声器、单 SDK 连接独占、儿童陪伴多主体）暴露出 6 类必须从根上解决的通用性缺口。
 
 通过升级 ClawSpine 上游仓库（分为 6 个增量 PR），所有机器人形态（机械臂、带 SLAM 移动底盘、无位姿陪伴/轮足机器人）将共享同一套标准 DSH 插件底座，无需为 Beni 另起炉灶复制运行时。
 

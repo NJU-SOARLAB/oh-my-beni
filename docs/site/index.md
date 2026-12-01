@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: OhMyBeni
-  text: MONDO Beni 开源开发文档
-  tagline: 一个跨平台 Rust 后台服务，让你在 macOS 和 Linux 上同时用实景 HUD、3D 驾驶舱、全双工语音智能体和原生 ROS 2 控制 MONDO Beni。
+  text: Mondo Beni 开源开发文档
+  tagline: 一个跨平台 Rust 后台服务，让你在 macOS 和 Linux 上同时用实景 HUD、3D 驾驶舱、全双工语音智能体和原生 ROS 2 控制 Mondo Beni。
   image:
     src: /logo.png
     alt: OhMyBeni Logo
@@ -30,7 +30,7 @@ features:
   - title: 抗打滑 ESKF 里程计与纯 Rust ROS 2
     details: crates/beni-odom 融合 IMU 和 7 个关节编码器，支持热切外部 VIO；crates/beni-ros2-bridge 不用安装 C++ ROS 2 就能收发 36 路标准 DDS 话题。
   - title: 实景 HUD 驾驶舱与 ClawSpine 配套
-    details: apps/dashboard 自带实景姿态 HUD、3D 数字孪生和 89 主题抓包实验室；配套开源的 NJU-SOARLAB/claw-spine v0.2.0 与 DeepSeek Harness 0.2.2-rc.5。
+    details: apps/dashboard 自带实景姿态 HUD、3D 数字孪生和 89 主题抓包实验室；配套开源的 NJU-SOARLAB/ClawSpine v0.2.0 与 DeepSeek Harness 0.2.2-rc.5。
 ---
 
 <div class="sd-home-section">

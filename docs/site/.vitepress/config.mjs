@@ -45,7 +45,7 @@ const sidebarFor = (lang, prefix) =>
 
 export default withMermaid(defineConfig({
   title: 'OhMyBeni',
-  description: 'Cross-Platform Rust Stack, Voice Companion, 3D Digital Twin, Embodied Agent & Native ROS 2 Bridge for MONDO Beni',
+  description: 'Cross-Platform Rust Stack, Voice Companion, 3D Digital Twin, Embodied Agent & Native ROS 2 Bridge for Mondo Beni',
   base: BASE,
   lang: 'zh-CN',
   lastUpdated: false,

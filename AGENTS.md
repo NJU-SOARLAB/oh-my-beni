@@ -1,10 +1,10 @@
 # OhMyBeni
 
-OhMyBeni is the workspace for MONDO Beni robot SDK verification, real-time monitoring/debugging dashboard, DeepSeek Harness (DSH) embodied agent integration, and child-companion interaction.
+OhMyBeni is the workspace for Mondo Beni robot SDK verification, real-time monitoring/debugging dashboard, DeepSeek Harness (DSH) embodied agent integration, and child-companion interaction.
 
 Reference checkouts under `third_party/` (managed as HTTPS Git submodules in `.gitmodules`; do not mix project code into external repositories):
-- `third_party/Beni-SDK/`: Upstream MONDO Beni SDK documentation and protocol reference (`Mondo-Robotics/Beni-SDK`).
-- `third_party/ClawSpine/`: Upstream public ClawSpine v2 DSH robotics harness (`NJU-SOARLAB/claw-spine`, pinned to verified `DSH 0.2.2-rc.5` release tag `v0.2.0`).
+- `third_party/Beni-SDK/`: Upstream Mondo Beni SDK documentation and protocol reference (`Mondo-Robotics/Beni-SDK`).
+- `third_party/ClawSpine/`: Upstream public ClawSpine v2 DSH robotics harness (`NJU-SOARLAB/ClawSpine`, pinned to verified `DSH 0.2.2-rc.5` release tag `v0.2.0`).
 
 ## Engineering Workflow (SOAR DevFlow)
 

@@ -9,7 +9,7 @@ sourceRevision: 2
 
 ## 概述与设计边界 {#overview}
 
-MONDO Beni 固件当前不提供内置 VIO 或全局定位输出，但以 `100 Hz` 持续上报机身 IMU（`body_imu`）并以 `50 Hz` 上报全部 7 个关节编码器位置与速度（`joints`）。定位层按以下两条工程原则设计：
+Mondo Beni 固件当前不提供内置 VIO 或全局定位输出，但以 `100 Hz` 持续上报机身 IMU（`body_imu`）并以 `50 Hz` 上报全部 7 个关节编码器位置与速度（`joints`）。定位层按以下两条工程原则设计：
 
 1. **定位不是协议或守护进程核心的一部分，而是独立可加载模块**：`crates/beni-protocol` 仅定义纯数据结构与抽象 `LocalizationModule` 接口，不含任何滤波算法；所有估计器独立实现于 `crates/beni-odom`，由 `beni-daemon` 通过可选 Cargo feature（`builtin-odom`）与运行期宿主 `LocalizationHost` 加载、热切换或完全卸载。
 2. **以 15 维 ESKF（`wheel_eskf`）作为默认交付版本，先前实现的运动学互补滤波（`wheel_kinematic`）仅保留作轻量 baseline 对照**：ESKF 用 IMU 力学做预测、以 3D 轮腿接触速度做观测更新，能够联合估计陀螺与加速度计零偏、利用马氏距离 $\chi^2$ 门控拒止打滑野值、输出严格传播的协方差矩阵 $P$，并原生预留外部 VIO / SLAM 位姿融合入口。

@@ -5,7 +5,7 @@ sourceRevision: 3
 
 # Day-1 Hardware Bring-Up Runbook (G0–G10)
 
-This runbook walks engineers through bringing up a physical **MONDO Beni** robot for the first time across eleven verifiable gates (**G0 to G10**)—covering LAN pairing and authentication, Zenoh/WebRTC session establishment, telemetry decoding, **speaking via the SDK (G7)**, camera preview (G8), and gated slow-speed driving (G10). Current status: **pre-provisioned hardware bring-up procedure**; empirical protocol observations and workarounds verified on real hardware are documented in [Hardware Connection & Video Preview Pitfalls](../reference/connection-pitfalls.md#overview).
+This runbook walks engineers through bringing up a physical **Mondo Beni** robot for the first time across eleven verifiable gates (**G0 to G10**)—covering LAN pairing and authentication, Zenoh/WebRTC session establishment, telemetry decoding, **speaking via the SDK (G7)**, camera preview (G8), and gated slow-speed driving (G10). Current status: **pre-provisioned hardware bring-up procedure**; empirical protocol observations and workarounds verified on real hardware are documented in [Hardware Connection & Video Preview Pitfalls](../reference/connection-pitfalls.md#overview).
 
 ## What You Will Learn
 

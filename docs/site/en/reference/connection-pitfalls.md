@@ -5,11 +5,11 @@ sourceRevision: 1
 
 # Hardware Connection & Video Preview Pitfalls (G0–G8)
 
-This reference compiles every connection, signaling, business RPC, and main-camera H.265 video decoding pitfall reproduced, root-caused, and fixed during OhMyBeni's initial bring-up against a physical **MONDO Beni** robot (firmware protocol `major=1, minor=0`, version `0x1a0b1502`). Current status: **G1–G6 LAN handshake with 16 live telemetry topics and G8a main camera `960×720 @ 60 fps` real-time decoding are hardware-verified; binocular stacked video (`version=2`) and open-floor motion control (G10) remain pending firmware support and field acceptance**.
+This reference compiles every connection, signaling, business RPC, and main-camera H.265 video decoding pitfall reproduced, root-caused, and fixed during OhMyBeni's initial bring-up against a physical **Mondo Beni** robot (firmware protocol `major=1, minor=0`, version `0x1a0b1502`). Current status: **G1–G6 LAN handshake with 16 live telemetry topics and G8a main camera `960×720 @ 60 fps` real-time decoding are hardware-verified; binocular stacked video (`version=2`) and open-floor motion control (G10) remain pending firmware support and field acceptance**.
 
 ## Overview & Failure Surface {#overview}
 
-MONDO Beni's LAN SDK traverses two transport planes and four sequential handshakes: **TCP 1024 for TLS 1.3 external PSK + signaling Zenoh + WebRTC SDP exchange**, followed by **UDP 1024 for WebRTC ICE/DTLS + `beni` DataChannel business Zenoh + H.265 video media tracks**. Because Beni allows only a single SDK client and funnels all telemetry and control through the `beni` DataChannel (requiring full SDP Offer/Answer even for headless telemetry), any protocol deviation can stall the session or crash the robot's onboard SDK listener.
+Mondo Beni's LAN SDK traverses two transport planes and four sequential handshakes: **TCP 1024 for TLS 1.3 external PSK + signaling Zenoh + WebRTC SDP exchange**, followed by **UDP 1024 for WebRTC ICE/DTLS + `beni` DataChannel business Zenoh + H.265 video media tracks**. Because Beni allows only a single SDK client and funnels all telemetry and control through the `beni` DataChannel (requiring full SDP Offer/Answer even for headless telemetry), any protocol deviation can stall the session or crash the robot's onboard SDK listener.
 
 **Scope Boundary**: This document covers field-reproduced transport and video pitfalls, verified firmware behaviors, and exact source fixes. For step-by-step bring-up instructions see [Day-1 Hardware Bring-Up Runbook](../guide/quickstart.md#steps); for the complete 85+ topic risk table see [ADR Register & Beni Protocol Audit](../spec/adr-and-protocol.md#protocol-pitfalls).
 
@@ -20,7 +20,7 @@ The sequence diagram below maps the full G1–G8 exchange alongside the 6 field 
 ```mermaid
 sequenceDiagram
     participant C as OhMyBeni Client (Rust)
-    participant R as MONDO Beni Hardware (1024)
+    participant R as Mondo Beni Hardware (1024)
     Note over C,R: Pitfall 1: macOS Local Network Privacy triggers os error 65 on TCP 1024
     C->>R: G1 TCP 1024 TLS 1.3 External PSK (Beni-SDK-v1)
     R-->>C: TLS_AES_128_GCM_SHA256 (18-24 ms)

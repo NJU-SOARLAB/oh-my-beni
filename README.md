@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">OhMyBeni</h1>
-<h3 align="center">Open-Source Cross-Platform Rust Stack for the MONDO Beni Wheel-Legged Robot</h3>
+<h3 align="center">Open-Source Cross-Platform Rust Stack for the Mondo Beni Wheel-Legged Robot</h3>
 
 <p align="center">
   <a href="https://www.soar-lab.org/">
@@ -17,7 +17,7 @@
   <a href="https://www.soar-lab.org/oh-my-beni/docs/en/"><img src="https://img.shields.io/badge/Docs-VitePress-2563eb?style=flat-square" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20TypeScript-ea580c?style=flat-square" alt="Rust + TypeScript">
   <img src="https://img.shields.io/badge/ROS%202-Pure--Rust%20DDS-047857?style=flat-square" alt="Pure-Rust ROS 2 DDS">
-  <a href="https://github.com/NJU-SOARLAB/claw-spine"><img src="https://img.shields.io/badge/ClawSpine-v0.2.0%20(DSH%200.2.2--rc.5)-6d28d9?style=flat-square" alt="ClawSpine v0.2.0"></a>
+  <a href="https://github.com/NJU-SOARLAB/ClawSpine"><img src="https://img.shields.io/badge/ClawSpine-v0.2.0%20(DSH%200.2.2--rc.5)-6d28d9?style=flat-square" alt="ClawSpine v0.2.0"></a>
   <a href="https://github.com/NJU-SOARLAB/oh-my-beni/actions/workflows/ci.yml"><img src="https://github.com/NJU-SOARLAB/oh-my-beni/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
@@ -32,7 +32,7 @@
 
 ---
 
-**OhMyBeni** (`oh-my-beni`) is an open-source macOS and Linux toolkit for the **MONDO Beni** wheel-legged robot, built by **SOARLAB at Nanjing University**.
+**OhMyBeni** (`oh-my-beni`) is an open-source macOS and Linux toolkit for the **Mondo Beni** wheel-legged robot, built by **SOARLAB at Nanjing University**.
 
 Beni's stock firmware only allows one LAN SDK client at a time. OhMyBeni puts a single Rust background service (`beni-daemon`) in charge of the robot connection—handling TLS 1.3 PSK auth, Zenoh, WebRTC H.265 video, audio, odometry, and safety limits—so you can run a **3D web cockpit**, a **DeepSeek Harness / ClawSpine voice agent**, and **standard ROS 2 tools** side by side without fighting over the robot socket.
 
@@ -112,7 +112,7 @@ Beni's stock firmware only allows one LAN SDK client at a time. OhMyBeni puts a 
 | [`apps/dashboard`](apps/dashboard) | TypeScript / React | 3D cockpit, camera + attitude HUD, live ROS 2 monitor, and 89-topic Protocol Lab |
 | [`web`](web) | HTML / CSS / JS | Dedicated bilingual project website ([soar-lab.org/oh-my-beni](https://www.soar-lab.org/oh-my-beni/)) |
 | [`docs/site`](docs/site) | VitePress | Bilingual documentation site ([soar-lab.org/oh-my-beni/docs/en/](https://www.soar-lab.org/oh-my-beni/docs/en/)) |
-| [`third_party/ClawSpine`](third_party/ClawSpine) | Git Submodule | Public [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine) pinned to verified **`v0.2.0`** (`DSH 0.2.2-rc.5` ABI) |
+| [`third_party/ClawSpine`](third_party/ClawSpine) | Git Submodule | Public [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine) pinned to verified **`v0.2.0`** (`DSH 0.2.2-rc.5` ABI) |
 | [`third_party/Beni-SDK`](third_party/Beni-SDK) | Git Submodule | Upstream [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) protocol docs used by `scripts/extract_topics.py` |
 
 ---
@@ -151,7 +151,7 @@ make run-mock
 ./target/debug/beni-daemon daemon --mock --ros2 --ros2-domain-id 77 --host 127.0.0.1 --port 8765
 ```
 
-### 4. Connect to a Real MONDO Beni
+### 4. Connect to a Real Mondo Beni
 
 1. Turn on LAN SDK mode in the Mondo App, export the pairing JSON, and save it to the gitignored path `secrets/beni_pairing.json` (**private keys are shown once—never commit them**).
 2. Run the non-motion hardware probe first to verify handshake, telemetry, and speaker TTS:
@@ -196,7 +196,7 @@ TMPDIR=/tmp make verify
 
 ## Hardware Verification Status
 
-| Area | Automated / Sim | Real MONDO Beni Hardware |
+| Area | Automated / Sim | Real Mondo Beni Hardware |
 | --- | --- | --- |
 | G1–G6 LAN Handshake (TLS 1.3 PSK / Zenoh / WebRTC / Telemetry) | Passing | **Verified** (375–495 ms total, 8–11 ms RTT) |
 | G8a Main Camera H.265 Decode & Live MJPEG | Passing | **Verified** (`960×720 @ 60 fps`) |
@@ -228,5 +228,5 @@ Browse the **[OhMyBeni Project Website](https://www.soar-lab.org/oh-my-beni/)** 
 
 - 3D Beni digital twin geometry and 14-LED diffuser shader are adapted from [`vinaybothra/beni-3d-web`](https://github.com/vinaybothra/beni-3d-web) (MIT).
 - Link geometry constants follow [`Mondo-Robotics/Open-Beni`](https://github.com/Mondo-Robotics/Open-Beni) (MIT); wire definitions derive from [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK).
-- Embodied agent integration pairs with [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine) (`v0.2.0`, LGPL-3.0) and DeepSeek Harness `0.2.2-rc.5`; docs workflow uses [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- Embodied agent integration pairs with [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine) (`v0.2.0`, LGPL-3.0) and DeepSeek Harness `0.2.2-rc.5`; docs workflow uses [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - Licensed under **[GNU LGPL-3.0-or-later](LICENSE)** (with incorporated GPLv3 terms in [`COPYING`](COPYING)).

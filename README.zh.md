@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">OhMyBeni</h1>
-<h3 align="center">面向 MONDO Beni 轮足机器人的开源跨平台 Rust 开发套件</h3>
+<h3 align="center">面向 Mondo Beni 轮足机器人的开源跨平台 Rust 开发套件</h3>
 
 <p align="center">
   <a href="https://www.soar-lab.org/">
@@ -17,7 +17,7 @@
   <a href="https://www.soar-lab.org/oh-my-beni/docs/"><img src="https://img.shields.io/badge/Docs-VitePress-2563eb?style=flat-square" alt="工程文档站"></a>
   <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20TypeScript-ea580c?style=flat-square" alt="Rust + TypeScript">
   <img src="https://img.shields.io/badge/ROS%202-Pure--Rust%20DDS-047857?style=flat-square" alt="Pure-Rust ROS 2 DDS">
-  <a href="https://github.com/NJU-SOARLAB/claw-spine"><img src="https://img.shields.io/badge/ClawSpine-v0.2.0%20(DSH%200.2.2--rc.5)-6d28d9?style=flat-square" alt="ClawSpine v0.2.0"></a>
+  <a href="https://github.com/NJU-SOARLAB/ClawSpine"><img src="https://img.shields.io/badge/ClawSpine-v0.2.0%20(DSH%200.2.2--rc.5)-6d28d9?style=flat-square" alt="ClawSpine v0.2.0"></a>
   <a href="https://github.com/NJU-SOARLAB/oh-my-beni/actions/workflows/ci.yml"><img src="https://github.com/NJU-SOARLAB/oh-my-beni/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
@@ -32,7 +32,7 @@
 
 ---
 
-**OhMyBeni**（仓库名 `oh-my-beni`）是南京大学 **SOARLAB** 为 **MONDO Beni** 轮足机器人做的一套开源跨平台开发套件，原生支持 macOS 和 Linux。
+**OhMyBeni**（仓库名 `oh-my-beni`）是南京大学 **SOARLAB** 为 **Mondo Beni** 轮足机器人做的一套开源跨平台开发套件，原生支持 macOS 和 Linux。
 
 Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。我们把底层通信（TLS 1.3 PSK、Zenoh、WebRTC H.265）、音视频、里程计和安全保护统一收进了一个 Rust 后台服务 `beni-daemon` 里——只要把它跑起来，你就能同时在浏览器里看实景 HUD 和 3D 驾驶舱、接入 DeepSeek Harness / ClawSpine 做语音交互和具身智能体，还能直接用 ROS 2 收发话题，彼此不会互抢连接。
 
@@ -112,7 +112,7 @@ Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。我们�
 | [`apps/dashboard`](apps/dashboard) | TypeScript / React | Web 驾驶舱（主摄 HUD + 3D 数字孪生）、ROS 2 实时监控与 89 主题协议实验室 |
 | [`web`](web) | HTML / CSS / JS | 中英双语独立项目主页（[soar-lab.org/oh-my-beni/zh/](https://www.soar-lab.org/oh-my-beni/zh/)） |
 | [`docs/site`](docs/site) | VitePress | 中英双语工程文档站（[soar-lab.org/oh-my-beni/docs/](https://www.soar-lab.org/oh-my-beni/docs/)） |
-| [`third_party/ClawSpine`](third_party/ClawSpine) | Git Submodule | 开源仓库 [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine)，锁定已测通的 **`v0.2.0`**（配套 `DSH 0.2.2-rc.5`） |
+| [`third_party/ClawSpine`](third_party/ClawSpine) | Git Submodule | 开源仓库 [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine)，锁定已测通的 **`v0.2.0`**（配套 `DSH 0.2.2-rc.5`） |
 | [`third_party/Beni-SDK`](third_party/Beni-SDK) | Git Submodule | 官方 [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) 协议文档，供 `scripts/extract_topics.py` 生成主题表 |
 
 ---
@@ -151,7 +151,7 @@ make run-mock
 ./target/debug/beni-daemon daemon --mock --ros2 --ros2-domain-id 77 --host 127.0.0.1 --port 8765
 ```
 
-### 4. 连接 MONDO Beni 真机
+### 4. 连接 Mondo Beni 真机
 
 1. 在 Mondo App 打开局域网 SDK 模式，导出配对 JSON 并保存到被 `.gitignore` 忽略的 `secrets/beni_pairing.json`（**私钥只显示一次，千万不要提交到 Git**）。
 2. 先跑只读探针验证握手、遥测和扬声器播报（不会动底盘）：
@@ -228,5 +228,5 @@ TMPDIR=/tmp make verify
 
 - 3D Beni 数字孪生模型与 14-LED 眼灯着色器改编自 MIT 开源项目 [`vinaybothra/beni-3d-web`](https://github.com/vinaybothra/beni-3d-web)。
 - 轮足尺寸常量参考 [`Mondo-Robotics/Open-Beni`](https://github.com/Mondo-Robotics/Open-Beni)（MIT），通信协议参考 [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK)。
-- 具身智能体底座配套开源项目 [`NJU-SOARLAB/claw-spine`](https://github.com/NJU-SOARLAB/claw-spine)（`v0.2.0`，LGPL-3.0）与 DeepSeek Harness `0.2.2-rc.5`；文档工作流采用 [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow)。完整第三方声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- 具身智能体底座配套开源项目 [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine)（`v0.2.0`，LGPL-3.0）与 DeepSeek Harness `0.2.2-rc.5`；文档工作流采用 [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow)。完整第三方声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 - 本项目基于 **[GNU LGPL-3.0-or-later](LICENSE)** 协议开源（补充 GPLv3 条款见 [`COPYING`](COPYING)）。

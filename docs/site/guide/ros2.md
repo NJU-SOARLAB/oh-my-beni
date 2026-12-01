@@ -5,7 +5,7 @@ sourceRevision: 1
 
 # ROS 2 接入与使用指南
 
-本手册面向希望用标准 ROS 2 工具链（`ros2cli`、`rclpy`、`rclcpp`、`rviz2`、Nav2 等）连接并控制 MONDO Beni 的研发人员，完整覆盖 **3 种桥接启动方式**、**macOS `conda activate ros2` 与跨机 Linux/Ubuntu 连接方式**、**Dashboard 实时监控入口** 以及 **常用遥测订阅与指令下发示例**。当前状态：**纯 Rust 内置 DDS 桥接与 36 路标准话题已联调可用，已在 ROS 2 Humble 实测完成 Mock 全量双向验证与真机只读遥测验证；真机物理运动下行控制与相机图像流在 `rviz2` 中的现场验收待人工确认**。
+本手册面向希望用标准 ROS 2 工具链（`ros2cli`、`rclpy`、`rclcpp`、`rviz2`、Nav2 等）连接并控制 Mondo Beni 的研发人员，完整覆盖 **3 种桥接启动方式**、**macOS `conda activate ros2` 与跨机 Linux/Ubuntu 连接方式**、**Dashboard 实时监控入口** 以及 **常用遥测订阅与指令下发示例**。当前状态：**纯 Rust 内置 DDS 桥接与 36 路标准话题已联调可用，已在 ROS 2 Humble 实测完成 Mock 全量双向验证与真机只读遥测验证；真机物理运动下行控制与相机图像流在 `rviz2` 中的现场验收待人工确认**。
 
 ## 你将学会
 
@@ -17,7 +17,7 @@ sourceRevision: 1
 ## 开始之前 {#prerequisites}
 
 1. **已运行 `beni-daemon`**：
-   - MONDO Beni 固件同一时刻只接受 **1 个** SDK 客户端，因此 ROS 2 桥接始终通过本地 WebSocket/REST 挂载在 `beni-daemon`（默认 `http://127.0.0.1:8765`）之上，**不会**直连机器人的 TCP/UDP 1024。
+   - Mondo Beni 固件同一时刻只接受 **1 个** SDK 客户端，因此 ROS 2 桥接始终通过本地 WebSocket/REST 挂载在 `beni-daemon`（默认 `http://127.0.0.1:8765`）之上，**不会**直连机器人的 TCP/UDP 1024。
    - 若尚未完成真机首次配对或想先无硬件演练，可参考 [Day-1 真机 Bring-up 手册](quickstart.md#steps) 或使用 `--mock` 启动线级仿真机器人。
 2. **本机或局域网已有 ROS 2 环境**：
    - **Linux / Ubuntu**：直接 `source /opt/ros/humble/setup.bash`（ROS 2 Humble LTS 对应桥接默认构建；若目标为 Iron / Jazzy / Kilted，编译 Rust 时需开启 `--features beni-ros2-bridge/jazzy`）。
@@ -38,7 +38,7 @@ OhMyBeni 提供三种 ROS 2 桥接启动与接入方式，均接入同一套纯 
 
 ```mermaid
 flowchart LR
-    Beni["MONDO Beni 真机或 M2 Mock"] <-->|"唯一 SDK 槽位 (TLS+Zenoh+WebRTC)"| Daemon["beni-daemon (HTTP/WS :8765)"]
+    Beni["Mondo Beni 真机或 M2 Mock"] <-->|"唯一 SDK 槽位 (TLS+Zenoh+WebRTC)"| Daemon["beni-daemon (HTTP/WS :8765)"]
     subgraph Embedded["方式 A / B: 内置托管桥接 (推荐)"]
         Daemon <-->|"localhost WS + REST"| Mgr["Ros2Manager + beni-ros2-bridge"]
     end

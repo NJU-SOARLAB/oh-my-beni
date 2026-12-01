@@ -25,7 +25,7 @@ Three invariants govern the bridge:
 
 ```mermaid
 flowchart TB
-    subgraph Robot["MONDO Beni Robot (TCP/UDP 1024)"]
+    subgraph Robot["Mondo Beni Robot (TCP/UDP 1024)"]
         FW["L0 Firmware Controller (Balance / Obstacle / Motors / Speaker / H.265)"]
     end
 
@@ -174,9 +174,9 @@ The namespace prefix `` `<ns>` `` defaults to `/beni` (configurable in Settings 
 
 ## Verification Results {#verification}
 
-![Live ROS 2 DDS Bridge Monitor running against real MONDO Beni hardware](/shots/ros2-dds-monitor.png)
+![Live ROS 2 DDS Bridge Monitor running against real Mondo Beni hardware](/shots/ros2-dds-monitor.png)
 
-All results below were measured on macOS arm64 (`Rust workspace` + Miniforge `~/miniforge3/envs/ros2` ROS 2 Humble `ros-humble-ros-base 0.10.0` + physical MONDO Beni over LAN):
+All results below were measured on macOS arm64 (`Rust workspace` + Miniforge `~/miniforge3/envs/ros2` ROS 2 Humble `ros-humble-ros-base 0.10.0` + physical Mondo Beni over LAN):
 
 ### 1. Automated Build & Regression Suite
 
@@ -199,7 +199,7 @@ All results below were measured on macOS arm64 (`Rust workspace` + Miniforge `~/
 
 ### 3. Real-Hardware Read-Only Interop (Domain 0)
 
-With real MONDO Beni online (RTT `10 ms`, battery `100%`), `ros2cli` discovered `/beni/beni_ros2_bridge` and **38 topics**, decoding live `/beni/status`, `/beni/battery_state` (`percentage: 1.0`), and `/beni/diagnostics` (`READY · TX GREEN`, `rtt_ms: 10`).
+With real Mondo Beni online (RTT `10 ms`, battery `100%`), `ros2cli` discovered `/beni/beni_ros2_bridge` and **38 topics**, decoding live `/beni/status`, `/beni/battery_state` (`percentage: 1.0`), and `/beni/diagnostics` (`READY · TX GREEN`, `rtt_ms: 10`).
 
 ### 4. CycloneDDS vs. FastDDS on macOS
 
