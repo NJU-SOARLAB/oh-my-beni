@@ -266,6 +266,52 @@ a {
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: #0b1120;
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  transition: transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out), border-color 200ms var(--ease-out);
+}
+
+.hero-screen.is-zoomable:hover {
+  transform: translateY(-2px);
+  border-color: rgba(34, 211, 238, 0.45);
+  box-shadow: 0 34px 86px rgba(0, 0, 0, 0.68);
+}
+
+.is-zoomable {
+  cursor: zoom-in;
+}
+
+.is-zoomable:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 3px;
+}
+
+.zoom-pill {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(7, 13, 25, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  opacity: 0;
+  transform: translateY(-2px);
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+
+.is-zoomable:hover .zoom-pill,
+.is-zoomable:focus-visible .zoom-pill {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .hero-screen img {
@@ -428,11 +474,18 @@ a {
 }
 
 .gallery-stage {
+  position: relative;
   border-radius: 16px;
   overflow: hidden;
   border: 1px solid #cbd5e1;
   background: #0f172a;
   box-shadow: 0 22px 54px -18px rgba(15, 23, 42, 0.22);
+  transition: transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out);
+}
+
+.gallery-stage.is-zoomable:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 28px 64px -18px rgba(15, 23, 42, 0.3);
 }
 
 .gallery-stage img {
@@ -447,11 +500,26 @@ a {
   opacity: 0.25;
 }
 
-.gallery-desc {
+.gallery-meta {
   margin-top: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+
+.gallery-desc {
   font-size: var(--fs-body);
   color: var(--ink-muted);
   max-width: 68ch;
+}
+
+.gallery-hint {
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
 }
 
 /* Editorial Hairline Capabilities Grid (No Nested Card Cages) */
@@ -638,16 +706,17 @@ a {
 }
 
 /* Lightbox Modal */
+body.lightbox-open {
+  overflow: hidden;
+}
+
 .lightbox {
   position: fixed;
   inset: 0;
   z-index: 80;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(7, 13, 25, 0.86);
-  backdrop-filter: blur(8px);
+  background: rgba(7, 13, 25, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 180ms var(--ease-out);
@@ -658,12 +727,155 @@ a {
   pointer-events: auto;
 }
 
-.lightbox img {
-  max-width: min(1400px, 95vw);
-  max-height: 90vh;
+.lightbox-toolbar {
+  position: fixed;
+  top: 16px;
+  right: 18px;
+  z-index: 85;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.84);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.lightbox-btn {
+  appearance: none;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #f8fafc;
+  font-family: var(--font-body);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.lightbox-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.lightbox-zoom-label {
+  min-width: 54px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-on-dark-muted);
+}
+
+.lightbox-nav {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 85;
+  appearance: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(15, 23, 42, 0.82);
+  color: #ffffff;
+  font-size: 1.7rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.lightbox-nav[hidden] {
+  display: none;
+}
+
+.lightbox-nav:hover {
+  background: rgba(30, 41, 59, 0.96);
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+.lightbox-prev {
+  left: 18px;
+}
+
+.lightbox-next {
+  right: 18px;
+}
+
+.lightbox-stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 66px 76px 84px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.lightbox-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
   border-radius: 12px;
+  background: #0b1120;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+  cursor: zoom-in;
+  transform-origin: center center;
+  transition: transform 140ms var(--ease-out);
+  will-change: transform;
+}
+
+.lightbox-stage img[data-surface="light"] {
   background: #ffffff;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.6);
+}
+
+.lightbox-stage img.is-zoomed {
+  cursor: grab;
+}
+
+.lightbox-stage img.is-dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.lightbox-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 84;
+  padding: 14px 24px 18px;
+  text-align: center;
+  background: linear-gradient(180deg, transparent 0%, rgba(7, 13, 25, 0.86) 55%);
+  pointer-events: none;
+}
+
+.lightbox-caption {
+  font-size: 0.92rem;
+  font-weight: 500;
+  color: #f8fafc;
+  max-width: 78ch;
+  margin-inline: auto;
+}
+
+.lightbox-hint {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--ink-on-dark-muted);
 }
 
 /* Responsive */
@@ -737,9 +949,28 @@ a {
     border-left: none;
   }
 
-  .arch-caption {
+  .arch-caption,
+  .gallery-meta {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .lightbox-stage {
+    padding: 60px 14px 86px;
+  }
+
+  .lightbox-nav {
+    width: 38px;
+    height: 38px;
+    font-size: 1.45rem;
+  }
+
+  .lightbox-prev {
+    left: 10px;
+  }
+
+  .lightbox-next {
+    right: 10px;
   }
 }
 

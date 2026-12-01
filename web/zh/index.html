@@ -44,8 +44,13 @@
         </div>
 
         <div class="hero-stage">
-          <div class="hero-screen">
+          <div class="hero-screen is-zoomable" role="button" tabindex="0"
+            data-zoom-src="../shots/dashboard-video-hud.png"
+            data-zoom-alt="OhMyBeni 主摄实景画面叠加飞行姿态 HUD 与 3D 数字孪生小窗"
+            data-zoom-caption="主摄实景叠加航空式姿态 HUD、在线 Agent 控制台与左下角 3D 数字孪生小窗"
+            aria-label="放大查看首页主摄实景与 HUD 截图">
             <img src="../shots/dashboard-video-hud.png" alt="OhMyBeni 主摄实景画面叠加飞行姿态 HUD 与 3D 数字孪生小窗" />
+            <span class="zoom-pill" aria-hidden="true">点击放大</span>
           </div>
           <div class="hero-robot">
             <img src="../assets/beni-robot.png" alt="Mondo Beni 轮足陪伴机器人" />
@@ -61,8 +66,14 @@
           <p>Mondo Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。OhMyBeni 用一个 Rust 后台服务统一管好加密建连、音视频、里程计与安全保护，让浏览器驾驶舱、AI 智能体和 ROS 2 节点可以同时在线。</p>
         </div>
 
-        <div class="arch-frame" data-zoom-src="../architecture-zh.png" data-zoom-alt="OhMyBeni 全栈系统架构图">
+        <div class="arch-frame is-zoomable" role="button" tabindex="0"
+          data-zoom-src="../architecture-zh.png"
+          data-zoom-alt="OhMyBeni 全栈系统架构图"
+          data-zoom-caption="OhMyBeni 全栈系统架构图（2048 × 1152）"
+          data-zoom-surface="light"
+          aria-label="放大查看系统架构高清大图">
           <img src="../architecture-zh.png" alt="OhMyBeni 全栈系统架构图" />
+          <span class="zoom-pill" aria-hidden="true">点击放大</span>
         </div>
         <div class="arch-caption">
           <span>点击架构图可放大查看高清原图（2048 × 1152）。由南京大学 SOARLAB 以 LGPL-3.0 协议开源。</span>
@@ -105,10 +116,16 @@
             data-desc="按 T0 至 T3 风险等级检索全部 89 项 SDK 主题，实时把 Protobuf 载荷解码为 JSON，并支持脱敏抓包分析。">89 主题实验室</button>
         </div>
 
-        <div class="gallery-stage">
+        <div class="gallery-stage is-zoomable" id="gallery-zoom" role="button" tabindex="0"
+          data-zoom-gallery="true"
+          aria-label="放大查看当前 Dashboard 界面截图">
           <img id="gallery-image" src="../shots/dashboard-video-hud.png" alt="主摄实景画面叠加飞行姿态 HUD 与 3D 小窗" />
+          <span class="zoom-pill" aria-hidden="true">点击放大</span>
         </div>
-        <p id="gallery-desc" class="gallery-desc">主摄实景叠加航空式姿态地平线 HUD、障碍距离、键帽状态、驾驶面板与左下角 3D 数字孪生小窗（为保护隐私，画面为校园实景演示流）。</p>
+        <div class="gallery-meta">
+          <p id="gallery-desc" class="gallery-desc">主摄实景叠加航空式姿态地平线 HUD、障碍距离、键帽状态、驾驶面板与左下角 3D 数字孪生小窗（为保护隐私，画面为校园实景演示流）。</p>
+          <span class="gallery-hint">点击截图放大查看 · 方向键切换</span>
+        </div>
       </div>
     </section>
 
@@ -283,8 +300,25 @@ ros2 topic echo --once --no-daemon /beni/status</template>
     </div>
   </footer>
 
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="系统架构高清大图">
-    <img id="lightbox-img" src="" alt="" />
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="高清大图预览">
+    <div class="lightbox-toolbar">
+      <button type="button" class="lightbox-btn" data-lb-act="out" aria-label="缩小">−</button>
+      <button type="button" class="lightbox-btn lightbox-zoom-label" data-lb-act="fit" aria-label="重置缩放">100%</button>
+      <button type="button" class="lightbox-btn" data-lb-act="in" aria-label="放大">+</button>
+      <a id="lightbox-open" class="lightbox-btn" href="#" target="_blank" rel="noopener" aria-label="新标签页打开原图">↗</a>
+      <button type="button" class="lightbox-btn" data-lb-act="close" aria-label="关闭预览">×</button>
+    </div>
+    <button type="button" class="lightbox-nav lightbox-prev" data-lb-act="prev" aria-label="上一张截图" hidden>‹</button>
+    <div class="lightbox-stage" id="lightbox-stage">
+      <img id="lightbox-img" src="" alt="" draggable="false" />
+    </div>
+    <button type="button" class="lightbox-nav lightbox-next" data-lb-act="next" aria-label="下一张截图" hidden>›</button>
+    <div class="lightbox-footer">
+      <p id="lightbox-caption" class="lightbox-caption"></p>
+      <p id="lightbox-hint" class="lightbox-hint"
+        data-hint-single="双击或滚轮缩放 · 放大后可拖拽查看 · 按 Esc 关闭"
+        data-hint-gallery="← / → 切换截图 · 双击或滚轮缩放 · 按 Esc 关闭"></p>
+    </div>
   </div>
 
   <script src="../app.js" defer></script>

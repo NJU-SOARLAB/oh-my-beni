@@ -44,8 +44,13 @@
         </div>
 
         <div class="hero-stage">
-          <div class="hero-screen">
+          <div class="hero-screen is-zoomable" role="button" tabindex="0"
+            data-zoom-src="./shots/dashboard-video-hud.png"
+            data-zoom-alt="OhMyBeni main camera view with attitude HUD and mini 3D digital twin"
+            data-zoom-caption="Live main camera view overlaid with attitude HUD, active Agent console, and mini 3D digital twin"
+            aria-label="Inspect hero dashboard screenshot in full resolution">
             <img src="./shots/dashboard-video-hud.png" alt="OhMyBeni main camera view with attitude HUD and mini 3D digital twin" />
+            <span class="zoom-pill" aria-hidden="true">Click to zoom</span>
           </div>
           <div class="hero-robot">
             <img src="./assets/beni-robot.png" alt="Mondo Beni wheel-legged companion robot" />
@@ -61,8 +66,14 @@
           <p>Mondo Beni firmware allows only one LAN SDK session at a time. OhMyBeni places a resident Rust daemon in charge of TLS 1.3 PSK, Zenoh, WebRTC, audio, and safety arbitration so your cockpit, embodied agent, and ROS 2 nodes work concurrently without fighting for the socket.</p>
         </div>
 
-        <div class="arch-frame" data-zoom-src="./architecture-en.png" data-zoom-alt="OhMyBeni full-stack system architecture diagram">
+        <div class="arch-frame is-zoomable" role="button" tabindex="0"
+          data-zoom-src="./architecture-en.png"
+          data-zoom-alt="OhMyBeni full-stack system architecture diagram"
+          data-zoom-caption="OhMyBeni full-stack system architecture (2048 × 1152)"
+          data-zoom-surface="light"
+          aria-label="Inspect full-resolution architecture diagram">
           <img src="./architecture-en.png" alt="OhMyBeni full-stack system architecture diagram" />
+          <span class="zoom-pill" aria-hidden="true">Click to zoom</span>
         </div>
         <div class="arch-caption">
           <span>Click diagram to inspect full resolution (2048 × 1152). Built by SOARLAB at Nanjing University under LGPL-3.0.</span>
@@ -105,10 +116,16 @@
             data-desc="Search all 89 SDK topics by T0 to T3 risk tier, decode live explicit-zero Protobuf payloads into JSON, and capture sanitized wire traffic.">89-topic protocol lab</button>
         </div>
 
-        <div class="gallery-stage">
+        <div class="gallery-stage is-zoomable" id="gallery-zoom" role="button" tabindex="0"
+          data-zoom-gallery="true"
+          aria-label="Inspect current dashboard screenshot in full resolution">
           <img id="gallery-image" src="./shots/dashboard-video-hud.png" alt="OhMyBeni main camera feed with attitude HUD and mini 3D digital twin" />
+          <span class="zoom-pill" aria-hidden="true">Click to zoom</span>
         </div>
-        <p id="gallery-desc" class="gallery-desc">Live main camera feed overlaid with an aviation-style attitude HUD, obstacle clearance, keyboard driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).</p>
+        <div class="gallery-meta">
+          <p id="gallery-desc" class="gallery-desc">Live main camera feed overlaid with an aviation-style attitude HUD, obstacle clearance, keyboard driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).</p>
+          <span class="gallery-hint">Click screenshot to zoom · ← / → to browse</span>
+        </div>
       </div>
     </section>
 
@@ -283,8 +300,25 @@ ros2 topic echo --once --no-daemon /beni/status</template>
     </div>
   </footer>
 
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Full-resolution architecture diagram">
-    <img id="lightbox-img" src="" alt="" />
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Full-resolution image preview">
+    <div class="lightbox-toolbar">
+      <button type="button" class="lightbox-btn" data-lb-act="out" aria-label="Zoom out">−</button>
+      <button type="button" class="lightbox-btn lightbox-zoom-label" data-lb-act="fit" aria-label="Reset zoom">100%</button>
+      <button type="button" class="lightbox-btn" data-lb-act="in" aria-label="Zoom in">+</button>
+      <a id="lightbox-open" class="lightbox-btn" href="#" target="_blank" rel="noopener" aria-label="Open original image in new tab">↗</a>
+      <button type="button" class="lightbox-btn" data-lb-act="close" aria-label="Close preview">×</button>
+    </div>
+    <button type="button" class="lightbox-nav lightbox-prev" data-lb-act="prev" aria-label="Previous screenshot" hidden>‹</button>
+    <div class="lightbox-stage" id="lightbox-stage">
+      <img id="lightbox-img" src="" alt="" draggable="false" />
+    </div>
+    <button type="button" class="lightbox-nav lightbox-next" data-lb-act="next" aria-label="Next screenshot" hidden>›</button>
+    <div class="lightbox-footer">
+      <p id="lightbox-caption" class="lightbox-caption"></p>
+      <p id="lightbox-hint" class="lightbox-hint"
+        data-hint-single="Double-click or scroll to zoom · Drag when zoomed · Esc to close"
+        data-hint-gallery="← / → to switch screenshots · Double-click or scroll to zoom · Esc to close"></p>
+    </div>
   </div>
 
   <script src="./app.js" defer></script>

@@ -25,7 +25,23 @@ function build() {
     else if (act === 'fit') fitView();
     else if (act === 'in' || act === 'out') zoom(act === 'in' ? 1.4 : 1 / 1.4);
   });
-  stage.addEventListener('click', ev => { if (!content.contains(ev.target)) dialog.close(); });
+  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, moved = false;
+  stage.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0 || !content.contains(ev.target)) return;
+    dragging = true; moved = false; sx = ev.clientX; sy = ev.clientY; ox = x; oy = y;
+    stage.style.cursor = 'grabbing';
+    if (stage.setPointerCapture) stage.setPointerCapture(ev.pointerId);
+  });
+  stage.addEventListener('pointermove', ev => {
+    if (!dragging) return;
+    const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    x = ox + dx; y = oy + dy; apply();
+  });
+  const endDrag = () => { if (!dragging) return; dragging = false; stage.style.cursor = ''; };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('click', ev => { if (moved) { moved = false; return; } if (!content.contains(ev.target)) dialog.close(); });
   stage.addEventListener('dblclick', () => { s = s > fit * 1.05 ? fit : fit * 2; center(); apply(); });
   stage.addEventListener('wheel', ev => { ev.preventDefault(); zoom(Math.exp(-ev.deltaY * 0.002)); }, { passive: false });
 }
@@ -78,9 +94,11 @@ export function installLightbox() {
     }
     const fig = ev.target.closest('figure.sd-figure');
     const img = fig ? fig.querySelector('img') : ev.target.closest('img');
-    if (!img) return;
+    if (!img || img.closest('a')) return;
     ev.preventDefault();
     const src = img.currentSrc || img.src;
-    openItem({ kind: /\.svg($|[?#])/i.test(src) ? 'svg' : 'raster', src, alt: img.alt, caption: fig?.querySelector('figcaption')?.textContent || img.alt });
+    const shotCard = img.closest('.sd-shot-card');
+    const shotCaption = shotCard ? shotCard.querySelector('p')?.textContent?.trim() : '';
+    openItem({ kind: /\.svg($|[?#])/i.test(src) ? 'svg' : 'raster', src, alt: img.alt, caption: fig?.querySelector('figcaption')?.textContent || shotCaption || img.alt });
   });
 }
