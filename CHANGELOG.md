@@ -5,11 +5,11 @@ OhMyBeni uses lightweight Semantic Versioning (`v<major>.<minor>.<patch>`): each
 
 ## [v0.1.0] - 2026-12-03
 
-Tagged at commit `7d9a963`.
+Tagged at commit `0024933`.
 
 ### Release Artifacts
 - **macOS (Apple Silicon, macOS 15.0+)**: `OhMyBeni-0.1.0-macOS-arm64.dmg` (ad-hoc signed, zero Homebrew/local dylib dependencies) + `OhMyBeni-0.1.0-macOS-arm64.dmg.sha256`.
-  - SHA-256: `7532a1807de0ff9b0d95bf6b3cf229b351e9fea575fa8253c4afe3e188f6b2ca`
+  - SHA-256: `90b5edb65716f5193ee7fdca2e6a7a3e44e46b96bb8446442438280be3bdaca2`
   - Download: [GitHub Release v0.1.0](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)
 
 ### Included in v0.1.0
