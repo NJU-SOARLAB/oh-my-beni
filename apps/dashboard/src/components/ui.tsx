@@ -135,6 +135,25 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
       <path d="M10.7 7.2 6.3 15.8M13.3 7.2l4.4 8.6M7.5 18h9" />
     </>
   ),
+  smartphone: (
+    <>
+      <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+      <path d="M11 18h2" />
+    </>
+  ),
+  joystick: (
+    <>
+      <circle cx="12" cy="8.5" r="3.5" />
+      <path d="M12 12v4.5M6 19.5h12M8 16.5h8l1.5 3h-11l1.5-3Z" />
+    </>
+  ),
+  activity: <path d="M22 12h-4l-3 7-6-14-3 7H2" />,
+  compass: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof ICON_PATHS;

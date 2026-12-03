@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { apiRequest, type DashboardSnapshot, type UiRole } from "../api";
 import { Beni3DViewport } from "./Beni3DViewport";
+import { LiveCameraView } from "./LiveCameraView";
 import { Icon, Segmented, Sheet, StatusDot, type ColorMode } from "./ui";
 
 interface DriveVideoTabProps {
@@ -9,7 +10,6 @@ interface DriveVideoTabProps {
   colorMode: ColorMode;
   notify: (msg: string) => void;
   onOpenSettings?: () => void;
-  onConnectMock?: () => void;
 }
 
 export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
@@ -18,7 +18,6 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
   colorMode,
   notify,
   onOpenSettings,
-  onConnectMock,
 }) => {
   const connected = Boolean(snap.body_state.link?.connected);
   const [camera, setCamera] = useState<"main" | "stereo">("main");
@@ -138,14 +137,15 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
         }
       >
         <div className="video-stage">
-          {liveStreamActive ? (
-            <img
-              key={`${camera}-${streamNonce}`}
-              src={`/api/video/stream?camera=${camera}&v=${streamNonce}`}
+          {liveStreamActive || (connected && snapshotUrl) ? (
+            <LiveCameraView
+              camera={camera}
+              streamNonce={streamNonce}
+              useStream={liveStreamActive}
+              snapshotUrl={connected ? snapshotUrl : ""}
               alt="Beni live camera stream"
+              fit="contain"
             />
-          ) : connected && snapshotUrl ? (
-            <img src={snapshotUrl} alt="Beni camera stream preview" />
           ) : (
             <span className="text-sm muted">
               {connected ? "预览默认关闭，点击下方「开启主摄」查看实时画面" : "未连接机器人，暂无视频流"}
@@ -266,7 +266,6 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
           colorMode={colorMode}
           height={446}
           onOpenSettings={onOpenSettings}
-          onConnectMock={onConnectMock}
         />
       </Sheet>
 
@@ -292,24 +291,68 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
 
         <div className="dpad-grid">
           <span />
-          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(0.6, 0)} title="前进">
+          <button
+            type="button"
+            className="dpad-btn"
+            disabled={!t2}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              pulseIntent(0.6, 0);
+            }}
+            onPointerUp={() => pulseIntent(0, 0)}
+            onPointerCancel={() => pulseIntent(0, 0)}
+            title="前进"
+          >
             <Icon name="arrowUp" size={18} />
             <span>W</span>
           </button>
           <span />
-          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(0, -0.6)} title="左转">
+          <button
+            type="button"
+            className="dpad-btn"
+            disabled={!t2}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              pulseIntent(0, -0.6);
+            }}
+            onPointerUp={() => pulseIntent(0, 0)}
+            onPointerCancel={() => pulseIntent(0, 0)}
+            title="左转"
+          >
             <Icon name="arrowLeft" size={18} />
             <span>A</span>
           </button>
           <button type="button" className="dpad-btn center" disabled={!t2} onClick={() => pulseIntent(0, 0)} title="回中">
             回中
           </button>
-          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(0, 0.6)} title="右转">
+          <button
+            type="button"
+            className="dpad-btn"
+            disabled={!t2}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              pulseIntent(0, 0.6);
+            }}
+            onPointerUp={() => pulseIntent(0, 0)}
+            onPointerCancel={() => pulseIntent(0, 0)}
+            title="右转"
+          >
             <Icon name="arrowRight" size={18} />
             <span>D</span>
           </button>
           <span />
-          <button type="button" className="dpad-btn" disabled={!t2} onMouseDown={() => pulseIntent(-0.5, 0)} title="后退">
+          <button
+            type="button"
+            className="dpad-btn"
+            disabled={!t2}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              pulseIntent(-0.5, 0);
+            }}
+            onPointerUp={() => pulseIntent(0, 0)}
+            onPointerCancel={() => pulseIntent(0, 0)}
+            title="后退"
+          >
             <Icon name="arrowDown" size={18} />
             <span>S</span>
           </button>

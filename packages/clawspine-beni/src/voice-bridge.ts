@@ -12,11 +12,28 @@ export interface VoiceBridgeCallbacks {
  * - On barge-in interruption, calls `body.speech.cancel()` and appends a non-mutating
  *   `[spoken-truncation]` notice so the LLM knows exact `spokenText` heard by the child!
  */
+const SILENT_DIRECTIVE_TOKENS = [
+  "[CONTINUE]",
+  "[[CONTINUE]]",
+  "[SILENT]",
+  "[[SILENT]]",
+] as const;
+
+function isSilentTokenPrefix(upper: string): boolean {
+  return SILENT_DIRECTIVE_TOKENS.some((tok) => tok.startsWith(upper) || upper === tok);
+}
+
+function isExactSilentToken(upper: string): boolean {
+  return (SILENT_DIRECTIVE_TOKENS as readonly string[]).includes(upper);
+}
+
 export class BeniVoiceBridge {
   private activeStreamId: string | null = null;
   private toolSilenceTimer: ReturnType<typeof setTimeout> | null = null;
   private hasSpokenInTurn = false;
   private lastSpokenText = "";
+  private pendingDirectiveBuf = "";
+  private decidedDirectSpeech = false;
   private opChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -36,6 +53,8 @@ export class BeniVoiceBridge {
   /** Called when an agent turn starts (e.g. after child utterance wakes the turn). */
   public onTurnStart(): void {
     this.hasSpokenInTurn = false;
+    this.pendingDirectiveBuf = "";
+    this.decidedDirectSpeech = false;
     this.clearAntiSilenceTimer();
     this.toolSilenceTimer = setTimeout(() => {
       if (!this.hasSpokenInTurn && !this.activeStreamId) {
@@ -50,15 +69,33 @@ export class BeniVoiceBridge {
     if (!this.body.speech) return;
     const run = this.opChain.then(async () => {
       if (!this.body.speech) return;
-      this.hasSpokenInTurn = true;
       this.clearAntiSilenceTimer();
 
+      // Hold back ONLY if the reply begins with `[` so an Agent `[CONTINUE]` decision
+      // never calls `body.speech.begin()` and never interrupts ongoing story playback!
+      let toPush = delta;
+      if (!this.decidedDirectSpeech) {
+        this.pendingDirectiveBuf += delta;
+        const trimmedStart = this.pendingDirectiveBuf.trimStart();
+        if (trimmedStart.length === 0) {
+          return;
+        }
+        const upper = trimmedStart.toUpperCase();
+        if (isSilentTokenPrefix(upper)) {
+          return;
+        }
+        this.decidedDirectSpeech = true;
+        toPush = this.pendingDirectiveBuf;
+        this.pendingDirectiveBuf = "";
+      }
+
+      this.hasSpokenInTurn = true;
       if (!this.activeStreamId) {
         const { streamId } = await this.body.speech.begin({ turnId });
         this.activeStreamId = streamId;
         this.callbacks.onSpeakingChanged?.(true);
       }
-      await this.body.speech.push(this.activeStreamId, delta);
+      await this.body.speech.push(this.activeStreamId, toPush);
     });
     this.opChain = run.catch(() => {});
     return run;
@@ -69,6 +106,20 @@ export class BeniVoiceBridge {
     let spoken = "";
     const run = this.opChain.then(async () => {
       this.clearAntiSilenceTimer();
+      // If buffered directive turned out NOT to be `[CONTINUE]`, flush it now; if it IS `[CONTINUE]`, stay silent!
+      if (!this.decidedDirectSpeech && this.pendingDirectiveBuf.trim()) {
+        const residual = this.pendingDirectiveBuf;
+        this.pendingDirectiveBuf = "";
+        this.decidedDirectSpeech = true;
+        if (!isExactSilentToken(residual.trim().toUpperCase()) && this.body.speech) {
+          this.hasSpokenInTurn = true;
+          const { streamId } = await this.body.speech.begin({});
+          this.activeStreamId = streamId;
+          this.callbacks.onSpeakingChanged?.(true);
+          await this.body.speech.push(this.activeStreamId, residual);
+        }
+      }
+      this.pendingDirectiveBuf = "";
       if (!this.activeStreamId || !this.body.speech) {
         return;
       }

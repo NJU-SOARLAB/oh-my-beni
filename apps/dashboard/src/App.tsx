@@ -16,27 +16,37 @@ import {
 } from "./api";
 import { demoEngine } from "./demoBackend";
 import { useHandsFreeVoice } from "./hooks/useHandsFreeVoice";
+import { useVoiceQuickMic } from "./hooks/useVoiceQuickMic";
+import {
+  getNativeCapabilities,
+  getRuntimePlatform,
+  isNativeApp,
+  triggerHaptic,
+  useViewportProfile,
+} from "./platformBridge";
 import { VoiceTab } from "./components/VoiceTab";
 import { DshTab, resolveSameSiteIframeUrl } from "./components/DshTab";
 import { TelemetryHmsTab } from "./components/TelemetryHmsTab";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { OnboardingWizard, shouldShowOnboarding } from "./components/OnboardingWizard";
 import {
   Icon,
   Segmented,
   StatusDot,
   toneForMode,
   type ColorMode,
+  type IconName,
   type Tone,
 } from "./components/ui";
 
 type TabId = "voice" | "telemetry" | "dsh" | "explorer";
 
-const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
-  { id: "voice", label: "互动与驾驶" },
-  { id: "telemetry", label: "遥测与健康" },
-  { id: "dsh", label: "Agent" },
-  { id: "explorer", label: "协议实验室" },
+const NAV_ITEMS: Array<{ id: TabId; label: string; mobileLabel: string; icon: IconName }> = [
+  { id: "voice", label: "互动与驾驶", mobileLabel: "互动驾驶", icon: "joystick" },
+  { id: "telemetry", label: "遥测与健康", mobileLabel: "遥测", icon: "activity" },
+  { id: "dsh", label: "Agent", mobileLabel: "Agent", icon: "sparkle" },
+  { id: "explorer", label: "协议实验室", mobileLabel: "协议", icon: "compass" },
 ];
 
 interface ToastItem {
@@ -82,6 +92,7 @@ const LockGlyph: React.FC<{ open: boolean }> = ({ open }) => (
 );
 
 export const App: React.FC = () => {
+  const viewport = useViewportProfile();
   const [theme, setTheme] = useState<ColorMode>(loadInitialTheme);
   const [tab, setTabState] = useState<TabId>(() => {
     const raw = window.location.hash.replace("#", "");
@@ -89,6 +100,7 @@ export const App: React.FC = () => {
     const h = raw as TabId;
     return NAV_ITEMS.some((i) => i.id === h) ? h : "voice";
   });
+  const [phonePane, setPhonePane] = useState<"drive" | "agent">("drive");
   const [role, setRole] = useState<UiRole>("debug");
   const [snap, setSnap] = useState<DashboardSnapshot | null>(null);
   const [registry, setRegistry] = useState<RegistryData | null>(null);
@@ -97,6 +109,7 @@ export const App: React.FC = () => {
   const [connNonce, setConnNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("robot");
+  const [onboardingOpen, setOnboardingOpen] = useState(shouldShowOnboarding);
   const [safetyBusy, setSafetyBusy] = useState(false);
   const [dshStatus, setDshStatus] = useState<DshStatusSnapshot | null>(null);
   const [ros2Status, setRos2Status] = useState<Ros2StatusSnapshot | null>(null);
@@ -159,6 +172,8 @@ export const App: React.FC = () => {
     let ws: WebSocket | null = null;
     let closed = false;
     let liveReady = false;
+    let stateRetryTimer: number | null = null;
+    const nativeShell = isNativeApp();
 
     void apiRequest<{ data: RegistryData }>("/api/registry")
       .then((r) => {
@@ -166,21 +181,37 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
 
-    void apiRequest<{ data: DashboardSnapshot }>("/api/state")
-      .then((r) => {
-        if (!closed) {
-          liveReady = true;
-          setSnap(r.data);
-        }
-      })
-      .catch(() => {});
+    const fetchInitialState = () => {
+      if (closed || liveReady) return;
+      void apiRequest<{ data: DashboardSnapshot }>("/api/state")
+        .then((r) => {
+          if (!closed) {
+            liveReady = true;
+            if (stateRetryTimer !== null) {
+              window.clearTimeout(stateRetryTimer);
+              stateRetryTimer = null;
+            }
+            setSnap(r.data);
+          }
+        })
+        .catch(() => {
+          if (!closed && !liveReady && nativeShell) {
+            stateRetryTimer = window.setTimeout(fetchInitialState, 800);
+          }
+        });
+    };
+    fetchInitialState();
 
-    const demoFallbackTimer = window.setTimeout(() => {
-      if (!closed && !liveReady) {
-        setDemoMode(true);
-        setDemoModeState(true);
-      }
-    }, 1200);
+    // Plain web browsers fall back to browser simulation if no daemon responds within 1.2 s.
+    // Native iOS/macOS shells always run an embedded local daemon and must never auto-lock into demoMode.
+    const demoFallbackTimer = nativeShell
+      ? null
+      : window.setTimeout(() => {
+          if (!closed && !liveReady) {
+            setDemoMode(true);
+            setDemoModeState(true);
+          }
+        }, 1200);
 
     const connectWs = () => {
       if (closed) return;
@@ -191,12 +222,16 @@ export const App: React.FC = () => {
       }
       ws.onopen = () => {
         liveReady = true;
-        window.clearTimeout(demoFallbackTimer);
+        if (demoFallbackTimer !== null) window.clearTimeout(demoFallbackTimer);
+        if (stateRetryTimer !== null) {
+          window.clearTimeout(stateRetryTimer);
+          stateRetryTimer = null;
+        }
         setWsConnected(true);
       };
       ws.onclose = () => {
         setWsConnected(false);
-        if (!closed && liveReady) setTimeout(connectWs, 1500);
+        if (!closed && (liveReady || nativeShell)) setTimeout(connectWs, 1500);
       };
       ws.onmessage = (ev) => {
         try {
@@ -223,7 +258,8 @@ export const App: React.FC = () => {
     connectWs();
     return () => {
       closed = true;
-      window.clearTimeout(demoFallbackTimer);
+      if (demoFallbackTimer !== null) window.clearTimeout(demoFallbackTimer);
+      if (stateRetryTimer !== null) window.clearTimeout(stateRetryTimer);
       ws?.close();
     };
   }, [demoMode, connNonce]);
@@ -247,6 +283,13 @@ export const App: React.FC = () => {
     demoMode,
     connected: robotConnected,
     beniSpeaking: Boolean(snap?.audio.speaking),
+    notify,
+  });
+
+  const quickMic = useVoiceQuickMic({
+    handsFree,
+    role,
+    demoMode,
     notify,
   });
 
@@ -300,6 +343,7 @@ export const App: React.FC = () => {
 
   const triggerEstop = useCallback(
     async (by = "dashboard-estop") => {
+      triggerHaptic("error");
       try {
         await apiRequest("/api/estop", {
           method: "POST",
@@ -347,6 +391,7 @@ export const App: React.FC = () => {
       }
       const st = await apiRequest<{ data: DashboardSnapshot }>("/api/state");
       setSnap(st.data);
+      triggerHaptic("medium");
       notify(
         locked
           ? "安全锁已开启：限制跳跃与 >1 m/s 高速，键盘驾驶不受影响"
@@ -366,10 +411,13 @@ export const App: React.FC = () => {
       .catch((e) => notify((e as Error).message));
   };
 
-  const connectMock = () =>
-    apiRequest("/api/connect", { method: "POST", role, body: { mock: true } })
-      .then(() => notify("已连接本地 M2 线级仿真机器人"))
-      .catch((e) => notify(`启动仿真失败: ${(e as Error).message}`));
+  const disconnectRobot = () =>
+    apiRequest("/api/disconnect", { method: "POST", role, body: {} })
+      .then(() => {
+        triggerHaptic("light");
+        notify("已断开机器人连接");
+      })
+      .catch((e) => notify(`断开连接失败: ${(e as Error).message}`));
 
   const connectDaemon = (url: string) => {
     setDaemonBaseUrl(url);
@@ -395,28 +443,123 @@ export const App: React.FC = () => {
     duplex &&
     ((aec.delay_locked && effSupp >= 8) || Boolean(aec.nl_ready)) &&
     ["Idle", "FarSingle", "NearCand", "EchoTail", "OnsetBlank"].includes(aec.dtd_state);
-  const handsFreeLabel = !handsFree.enabled
-    ? "免提唤醒"
+  const liveSubtitleSnippet = handsFree.liveTranscript
+    ? handsFree.liveTranscript.length > 16
+      ? `…${handsFree.liveTranscript.slice(-15)}`
+      : handsFree.liveTranscript
+    : "";
+  const handsFreeLabel = !robotConnected
+    ? "未连静音"
+    : !handsFree.enabled
+      ? "免提唤醒"
     : handsFree.awaitingGesture
       ? "点页面启麦"
-      : duplex && aec.dtd_state === "Barge"
-        ? "已打断"
-        : handsFree.phase === "capturing"
-          ? "收音中…"
-          : handsFree.phase === "processing"
-            ? "识别中…"
-            : canInterrupt && snap?.audio.speaking
-              ? "可随时插话"
-              : handsFree.phase === "muted_echo"
-                ? "防回声"
-                : handsFree.phase === "awake"
-                  ? omni?.wake_mode === "continuous"
-                    ? "连续免提"
-                    : `已唤醒 ${handsFree.awakeRemainingSec}s`
-                  : `喊「${firstWakeWord}」`;
+      : liveSubtitleSnippet && (handsFree.phase === "capturing" || handsFree.phase === "processing")
+        ? `「${liveSubtitleSnippet}」`
+        : duplex && aec.dtd_state === "Barge"
+          ? "聆听插话…"
+          : handsFree.phase === "capturing"
+            ? "收音中…"
+            : handsFree.phase === "processing"
+              ? "识别中…"
+              : canInterrupt && snap?.audio.speaking
+                ? "可随时插话"
+                : handsFree.phase === "muted_echo"
+                  ? "防回声"
+                  : handsFree.phase === "awake"
+                    ? omni?.wake_mode === "continuous"
+                      ? "连续免提"
+                      : `已唤醒 ${handsFree.awakeRemainingSec}s`
+                    : `喊「${firstWakeWord}」`;
+
+  const isMacNative = getRuntimePlatform() === "macos";
+  const isPhoneLockedView = viewport.layoutClass === "phone" && tab === "voice";
+  const isTabletLockedView = viewport.layoutClass === "tablet" && tab === "voice";
+  const isDesktopLockedView =
+    isMacNative || (viewport.layoutClass === "desktop" && (tab === "voice" || tab === "dsh"));
+  // Pause page-level touch scroll lock while SettingsModal is open so Settings scrolls freely on iPhone/iPad,
+  // while keeping `.app-root-phone-cockpit` / `.app-root-tablet-cockpit` fixed underneath.
+  const isTouchCockpitLocked = (isPhoneLockedView || isTabletLockedView) && !settingsOpen && !onboardingOpen;
+
+  // Lock root html/body on macOS native app and desktop cockpit/Agent tabs so the outer document
+  // never drags or rubber-bands vertically (internal panels & scrollable tabs keep smooth scroll).
+  useEffect(() => {
+    if (!isDesktopLockedView) return;
+    const html = document.documentElement;
+    const body = document.body;
+    html.classList.add("desktop-viewport-lock");
+    body.classList.add("desktop-viewport-lock");
+    window.scrollTo(0, 0);
+    return () => {
+      html.classList.remove("desktop-viewport-lock");
+      body.classList.remove("desktop-viewport-lock");
+    };
+  }, [isDesktopLockedView]);
+
+  // Strictly lock vertical page scrolling & Safari rubber-band bounce on iPhone & iPad
+  // while on the 互动与驾驶 cockpit page, preserving scroll inside chat/modal scrollers.
+  useEffect(() => {
+    if (!isTouchCockpitLocked) return;
+    const html = document.documentElement;
+    const body = document.body;
+    html.classList.add("touch-cockpit-lock");
+    body.classList.add("touch-cockpit-lock");
+    window.scrollTo(0, 0);
+
+    const SCROLL_ALLOW_SELECTOR =
+      '.ac-log, .ac-stream, .modal-body, .modal-sidebar, .settings-pane, .settings-nav, .voice-grid, .dsh-logs, .code-block, .touch-extras-body, .ac-tool-body, .ac-think-body, textarea, [data-allow-scroll="true"]';
+
+    const onTouchMove = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) {
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      if (target.closest('input[type="range"], select')) return;
+
+      // Never trap touch scrolling inside any open modal/dialog (Settings, Touch Extras, G7 Report, etc.)
+      const dialog = target.closest('.modal-backdrop, [role="dialog"]') as HTMLElement | null;
+      if (dialog) {
+        let cur: HTMLElement | null = target;
+        while (cur && cur !== dialog) {
+          if (
+            cur.matches(SCROLL_ALLOW_SELECTOR) ||
+            cur.scrollHeight > cur.clientHeight + 1 ||
+            cur.scrollWidth > cur.clientWidth + 1
+          ) {
+            return;
+          }
+          cur = cur.parentElement;
+        }
+        return;
+      }
+
+      const scroller = target.closest(SCROLL_ALLOW_SELECTOR) as HTMLElement | null;
+      if (scroller) {
+        const canScrollY = scroller.scrollHeight > scroller.clientHeight + 1;
+        const canScrollX = scroller.scrollWidth > scroller.clientWidth + 1;
+        if (canScrollY || canScrollX) return;
+      }
+      if (e.cancelable) e.preventDefault();
+    };
+
+    document.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => {
+      document.removeEventListener("touchmove", onTouchMove);
+      html.classList.remove("touch-cockpit-lock");
+      body.classList.remove("touch-cockpit-lock");
+    };
+  }, [isTouchCockpitLocked]);
 
   return (
-    <div className={`app-root ${tab === "dsh" ? "app-root-dsh" : ""}`}>
+    <div
+      className={`app-root ${tab === "dsh" ? "app-root-dsh" : ""} ${
+        isDesktopLockedView ? "app-root-desktop-locked" : ""
+      } ${isPhoneLockedView ? "app-root-phone-cockpit" : ""} ${
+        isTabletLockedView ? "app-root-tablet-cockpit" : ""
+      }`}
+      data-layout={viewport.layoutClass}
+    >
       {/* Calm 48px single-row studio bar: brand + underline tabs + live telemetry + safety / voice / theme / role / E-stop */}
       <header className="topbar">
         <div className="topbar-inner">
@@ -476,7 +619,7 @@ export const App: React.FC = () => {
             {ros2Status && ros2Status.state !== "stopped" && (
               <button
                 type="button"
-                className="tb-chip tb-ros2-chip"
+                className="tb-chip tb-ros2-chip tb-desktop-only"
                 onClick={() => openSettings("ros2")}
                 title={`ROS 2 DDS 桥接${ros2Status.state === "running" ? "运行中" : "异常"} · ROS_DOMAIN_ID=${ros2Status.config.domain_id} · ${ros2Status.monitor.node_fqn}（点击配置）`}
               >
@@ -488,19 +631,32 @@ export const App: React.FC = () => {
 
             {/* Compact live hardware & robot status chip */}
             {snap && robotConnected ? (
-              <button
-                type="button"
-                className="tb-chip"
-                onClick={() => openSettings("robot")}
-                title={`机器人 ${snap.connection.robot_addr} · ${isLocked ? "折叠" : "站立"} · 点击设置`}
-              >
-                <StatusDot tone={toneForMode(mode)} />
-                <strong>{mode}</strong>
-                {socNum !== null && !Number.isNaN(socNum) && (
-                  <span style={{ color: socNum < 25 ? "var(--danger)" : undefined }}>{socNum}%</span>
+              <div className="tb-group">
+                <button
+                  type="button"
+                  className="tb-chip"
+                  onClick={() => openSettings("robot")}
+                  title={`机器人 ${snap.connection.robot_addr} · ${isLocked ? "折叠" : "站立"} · 点击设置`}
+                >
+                  <StatusDot tone={toneForMode(mode)} />
+                  <strong>{mode}</strong>
+                  {socNum !== null && !Number.isNaN(socNum) && (
+                    <span style={{ color: socNum < 25 ? "var(--danger)" : undefined }}>{socNum}%</span>
+                  )}
+                  {rtt !== null && rtt !== undefined && <span className="tb-chip-rtt">{rtt}ms</span>}
+                </button>
+                {!demoMode && (
+                  <button
+                    type="button"
+                    className="tb-btn tb-disconnect-btn"
+                    onClick={() => void disconnectRobot()}
+                    title="断开当前机器人连接"
+                  >
+                    <span className="tb-disconnect-full">断开连接</span>
+                    <span className="tb-disconnect-short">断开</span>
+                  </button>
                 )}
-                {rtt !== null && rtt !== undefined && <span className="tb-chip-rtt">{rtt}ms</span>}
-              </button>
+              </div>
             ) : (
               <div className="tb-group">
                 <button
@@ -512,31 +668,23 @@ export const App: React.FC = () => {
                   <StatusDot tone={wsConnected ? "warn" : demoMode ? "info" : "danger"} />
                   <span>{wsConnected ? "未连真机" : demoMode ? "浏览器仿真" : "守护离线"}</span>
                 </button>
-                {snap && !demoMode && (
-                  <button
-                    type="button"
-                    className="tb-btn"
-                    onClick={() => void connectMock()}
-                    title="启动本地 M2 线级仿真机器人"
-                  >
-                    M2 仿真
-                  </button>
-                )}
               </div>
             )}
 
             {/* Quick posture switch — the cockpit page owns the full 3-step posture ladder instead */}
             {snap && robotConnected && tab !== "voice" && (
-              <Segmented<"stand" | "fold">
-                compact
-                ariaLabel="机器人姿态"
-                value={isLocked ? "fold" : "stand"}
-                onChange={(v) => void sendStand(v === "stand")}
-                options={[
-                  { value: "stand", label: "站立" },
-                  { value: "fold", label: "趴下" },
-                ]}
-              />
+              <span className="tb-desktop-only">
+                <Segmented<"stand" | "fold">
+                  compact
+                  ariaLabel="机器人姿态"
+                  value={isLocked ? "fold" : "stand"}
+                  onChange={(v) => void sendStand(v === "stand")}
+                  options={[
+                    { value: "stand", label: "站立" },
+                    { value: "fold", label: "趴下" },
+                  ]}
+                />
+              </span>
             )}
 
             {/* The single safety lock: on = no jumping + no >1 m/s boost (keyboard driving is never gated) */}
@@ -544,7 +692,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 role="switch"
-                className={`safety-pill ${snap.companion_mode ? "locked" : "unlocked"}`}
+                className={`safety-pill tb-desktop-only ${snap.companion_mode ? "locked" : "unlocked"}`}
                 aria-checked={snap.companion_mode}
                 aria-label="安全锁"
                 aria-disabled={role !== "debug" || undefined}
@@ -581,7 +729,7 @@ export const App: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  className={`tb-icon-btn ${dshSidecarOpen ? "active" : ""}`}
+                  className={`tb-icon-btn tb-desktop-only ${dshSidecarOpen ? "active" : ""}`}
                   onClick={() => setDshSidecarOpen((v) => !v)}
                   title={dshSidecarOpen ? "隐藏右侧 Beni 伴随栏" : "显示右侧 Beni 伴随栏"}
                   aria-label="切换右侧 Beni 伴随栏"
@@ -591,20 +739,34 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* Hands-free wake-word listener toggle (persists across tabs) */}
+            {/* Hands-free wake-word listener toggle (on iPhone, voice lives in the central bottom mic FAB) */}
             <button
               type="button"
-              className={`hf-btn phase-${handsFree.phase}`}
-              disabled={demoMode}
+              className={`hf-btn tb-desktop-only phase-${handsFree.phase}`}
+              disabled={demoMode || !robotConnected}
               onClick={() => void handsFree.toggle()}
               title={
-                handsFree.enabled
-                  ? `免提语音监听已开启（点击关闭）· 模式：${omni?.wake_mode === "continuous" ? "全免提连续对话" : `唤醒词「${firstWakeWord}」`}`
-                  : `开启免提语音唤醒：直接喊「${firstWakeWord}」或「${firstWakeWord}，帮我…」下发语音指令`
+                !robotConnected
+                  ? "未连接机器人时自动关闭语音监听，避免空闲设备误听"
+                  : handsFree.enabled
+                    ? `免提语音监听已开启（点击关闭）· 模式：${omni?.wake_mode === "continuous" ? "全免提连续对话" : `唤醒词「${firstWakeWord}」`}`
+                    : `开启免提语音唤醒：直接喊「${firstWakeWord}」或「${firstWakeWord}，帮我…」下发语音指令`
               }
             >
               <Icon name={handsFree.enabled ? "waveform" : "mic"} size={13} />
-              <span>{handsFreeLabel}</span>
+              <span className="hf-btn-label">{handsFreeLabel}</span>
+              {handsFree.enabled && handsFree.lastSpeakerMatched && handsFree.lastSpeakerName && (
+                <span
+                  className="hf-speaker-badge"
+                  title={
+                    handsFree.lastSpeakerScore !== null
+                      ? `声纹识别：${handsFree.lastSpeakerName} (${Math.round(handsFree.lastSpeakerScore * 100)}%)`
+                      : `声纹识别：${handsFree.lastSpeakerName}`
+                  }
+                >
+                  {handsFree.lastSpeakerName}
+                </span>
+              )}
               {handsFree.enabled && (
                 <span className="hf-meter" aria-hidden="true">
                   <span
@@ -617,7 +779,7 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              className="tb-icon-btn"
+              className="tb-icon-btn tb-desktop-only"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
               title={theme === "light" ? "切换暗色模式" : "切换亮色模式"}
               aria-label="切换明暗主题"
@@ -625,22 +787,36 @@ export const App: React.FC = () => {
               <Icon name={theme === "light" ? "moon" : "sun"} size={14} />
             </button>
 
-            <Segmented<UiRole>
-              compact
-              ariaLabel="权限主体"
-              value={role}
-              onChange={setRole}
-              options={[
-                { value: "debug", label: "调试", title: "Debug：全功能调试" },
-                { value: "guardian", label: "监护", title: "Guardian：屏蔽原始协议" },
-              ]}
-            />
+            <span className="tb-desktop-only">
+              <Segmented<UiRole>
+                compact
+                ariaLabel="权限主体"
+                value={role}
+                onChange={setRole}
+                options={[
+                  { value: "debug", label: "调试", title: "Debug：全功能调试" },
+                  { value: "guardian", label: "监护", title: "Guardian：屏蔽原始协议" },
+                ]}
+              />
+            </span>
 
             <button
               type="button"
               className="tb-icon-btn"
-              onClick={() => openSettings(tab === "dsh" ? "dsh" : tab === "telemetry" ? "ros2" : tab === "voice" ? "voice" : "robot")}
-              title="系统设置（语音音色 / 机器人连接 / Agent DSH / ROS 2 桥接）"
+              onClick={() =>
+                openSettings(
+                  tab === "dsh"
+                    ? "dsh"
+                    : tab === "telemetry"
+                      ? getNativeCapabilities().localRos2
+                        ? "ros2"
+                        : "robot"
+                      : tab === "voice"
+                        ? "voice"
+                        : "robot",
+                )
+              }
+              title="系统设置（机器人凭据 / Agent 与大模型 / 语音与系统朗读 / ROS 2 / 手机与触控）"
               aria-label="系统设置"
             >
               <Icon name="settings" size={14} />
@@ -699,12 +875,15 @@ export const App: React.FC = () => {
                   active={tab === "dsh"}
                   sidecarOpen={dshSidecarOpen}
                   activeSessionId={activeConsoleSessionId}
+                  omni={omni}
+                  handsFree={handsFree}
                   dshStatus={dshStatus}
                   onStatusChange={setDshStatus}
                   onOpenDshSettings={() => openSettings("dsh")}
+                  onOpenVoiceSettings={() => openSettings("voice")}
+                  onActiveSessionChange={setActiveConsoleSessionId}
                   notify={notify}
                   onOpenSettings={() => openSettings("robot")}
-                  onConnectMock={() => void connectMock()}
                 />
               </div>
             )}
@@ -717,6 +896,9 @@ export const App: React.FC = () => {
                 demoMode={demoMode}
                 omni={omni}
                 handsFree={handsFree}
+                quickMic={quickMic}
+                phonePane={phonePane}
+                onPhonePaneChange={setPhonePane}
                 dshStatus={dshStatus}
                 onDshStatusChange={setDshStatus}
                 onOpenFullAgent={openFullAgent}
@@ -725,7 +907,9 @@ export const App: React.FC = () => {
                 onActiveSessionChange={setActiveConsoleSessionId}
                 notify={notify}
                 onOpenSettings={() => openSettings("robot")}
-                onConnectMock={() => void connectMock()}
+                onTriggerEstop={() => void triggerEstop("hud-estop")}
+                onToggleSafetyLock={() => snap && void setSafetyLock(!snap.companion_mode)}
+                safetyBusy={safetyBusy}
               />
             ) : tab === "telemetry" ? (
               <TelemetryHmsTab
@@ -745,12 +929,154 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      {(quickMic.pttRecording || quickMic.uploading) && (
+        <div className="ptt-float-banner" role="status" aria-live="polite">
+          <span className={`status-dot ${quickMic.pttRecording ? "danger" : "warn"}`} />
+          <span>{quickMic.pttRecording ? "正在聆听，松开发送语音指令…" : "正在识别并下发给 Beni…"}</span>
+        </div>
+      )}
+
+      {/* Native 5-Slot Phone Bottom Tab Bar with Raised Center Mic FAB (Hold-to-Talk + Tap-for-Hands-Free) */}
+      <nav className="mobile-bottom-nav" aria-label="移动端主导航">
+        <button
+          type="button"
+          className={`mobile-tab-btn ${tab === "voice" && phonePane === "drive" ? "active" : ""}`}
+          aria-current={tab === "voice" && phonePane === "drive" ? "page" : undefined}
+          onClick={() => {
+            triggerHaptic("light");
+            setPhonePane("drive");
+            setTab("voice");
+          }}
+        >
+          <span className="mobile-tab-icon">
+            <Icon name="joystick" size={19} stroke={tab === "voice" && phonePane === "drive" ? 2.1 : 1.8} />
+          </span>
+          <span className="mobile-tab-label">驾驶</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-tab-btn ${tab === "voice" && phonePane === "agent" ? "active" : ""}`}
+          aria-current={tab === "voice" && phonePane === "agent" ? "page" : undefined}
+          onClick={() => {
+            triggerHaptic("light");
+            setPhonePane("agent");
+            setTab("voice");
+          }}
+        >
+          <span className="mobile-tab-icon">
+            <Icon name="sparkle" size={19} stroke={tab === "voice" && phonePane === "agent" ? 2.1 : 1.8} />
+            {dshStatus && dshStatus.state !== "stopped" && (
+              <StatusDot
+                tone={
+                  dshStatus.state === "running"
+                    ? "ok"
+                    : dshStatus.state === "error"
+                      ? "danger"
+                      : "warn"
+                }
+              />
+            )}
+          </span>
+          <span className="mobile-tab-label">Agent</span>
+        </button>
+
+        <div className="mobile-mic-slot">
+          <button
+            type="button"
+            className={`mobile-mic-fab ${
+              quickMic.pttRecording
+                ? "is-ptt"
+                : quickMic.uploading
+                  ? "is-busy"
+                  : quickMic.handsFreeOn
+                    ? "is-handsfree"
+                    : ""
+            }`}
+            aria-label={
+              quickMic.pttRecording
+                ? "松开发送语音"
+                : quickMic.handsFreeOn
+                  ? "免提唤醒运行中，单击关闭，长按说话"
+                  : "按住说话，单击开启免提唤醒"
+            }
+            {...quickMic.handlers}
+          >
+            <Icon
+              name={quickMic.pttRecording || quickMic.handsFreeOn ? "waveform" : "mic"}
+              size={22}
+              stroke={2.1}
+            />
+          </button>
+          <span
+            className={`mobile-mic-label ${
+              quickMic.pttRecording
+                ? "is-ptt"
+                : quickMic.handsFreeOn
+                  ? "is-handsfree"
+                  : ""
+            }`}
+          >
+            {quickMic.pttRecording
+              ? "松开发送"
+              : quickMic.uploading
+                ? "识别中"
+                : quickMic.handsFreeOn
+                  ? "免提中"
+                  : "按住说"}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className={`mobile-tab-btn ${tab === "telemetry" ? "active" : ""}`}
+          aria-current={tab === "telemetry" ? "page" : undefined}
+          onClick={() => {
+            triggerHaptic("light");
+            setTab("telemetry");
+          }}
+        >
+          <span className="mobile-tab-icon">
+            <Icon name="activity" size={19} stroke={tab === "telemetry" ? 2.1 : 1.8} />
+            {snap && snap.hms_faults.length > 0 ? (
+              <StatusDot tone="danger" />
+            ) : ros2Status?.state === "running" ? (
+              <StatusDot tone="ok" />
+            ) : null}
+          </span>
+          <span className="mobile-tab-label">遥测</span>
+        </button>
+
+        <button
+          type="button"
+          className={`mobile-tab-btn ${tab === "explorer" ? "active" : ""}`}
+          aria-current={tab === "explorer" ? "page" : undefined}
+          onClick={() => {
+            triggerHaptic("light");
+            setTab("explorer");
+          }}
+        >
+          <span className="mobile-tab-icon">
+            <Icon name="compass" size={19} stroke={tab === "explorer" ? 2.1 : 1.8} />
+          </span>
+          <span className="mobile-tab-label">协议</span>
+        </button>
+      </nav>
+
       <SettingsModal
         aecTelemetry={handsFree.aecTelemetry}
         open={settingsOpen}
         initialSection={settingsSection}
         role={role}
         demoMode={demoMode}
+        connected={robotConnected}
+        robotAddr={snap?.connection.robot_addr}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        onRoleChange={setRole}
+        safetyLocked={snap?.companion_mode}
+        onToggleSafetyLock={snap ? () => void setSafetyLock(!snap.companion_mode) : undefined}
+        safetyBusy={safetyBusy}
         omni={omni}
         onOmniChange={setOmni}
         dshStatus={dshStatus}
@@ -758,8 +1084,27 @@ export const App: React.FC = () => {
         ros2Status={ros2Status}
         onRos2StatusChange={setRos2Status}
         onConnectDaemon={connectDaemon}
+        onOpenOnboarding={() => {
+          setSettingsOpen(false);
+          setOnboardingOpen(true);
+        }}
         onClose={() => setSettingsOpen(false)}
         notify={notify}
+      />
+
+      <OnboardingWizard
+        open={onboardingOpen}
+        role={role}
+        demoMode={demoMode}
+        colorMode={theme}
+        connected={robotConnected}
+        robotAddr={snap?.connection.robot_addr}
+        omni={omni}
+        onOmniChange={setOmni}
+        onFinish={(target) => {
+          setOnboardingOpen(false);
+          if (target) setTab(target);
+        }}
       />
 
       <div className="toast-stack" aria-live="polite">

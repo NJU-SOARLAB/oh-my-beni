@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { BodyClient, BodyManifest, JsonObject } from "@ohmybeni/protocol-ts";
+import { fileURLToPath } from "node:url";
+import type { BodyClient, BodyManifest, BodyState, JsonObject } from "@ohmybeni/protocol-ts";
 import { buildOperateFactCard } from "@ohmybeni/protocol-ts";
 import type { BeniHostService, CordisLikeContext } from "./host.js";
 import { BeniVoiceBridge } from "./voice-bridge.js";
@@ -50,6 +51,74 @@ const FALLBACK_MANIFEST: BodyManifest = {
   supervision: "attended",
 };
 
+export interface CameraMeta {
+  readonly camera: string;
+  readonly frame_px: string | null;
+  readonly posture: "standing" | "folded_sitting";
+  readonly robot_height_cm: number;
+  readonly camera_lens_height_cm: number;
+  readonly camera_pitch_deg: number;
+  readonly gimbal_yaw_deg: number;
+  readonly gimbal_yaw_reference: "imu_heading";
+  readonly zoom_x: number;
+  readonly eis_active: boolean | null;
+  readonly forward_obstacle_cm: number | null;
+  readonly tracking_horizontal_distance_cm: number | null;
+  readonly has_depth_map: boolean;
+}
+
+/**
+ * Pure factual camera geometry & live distance-sensor metadata for `beni_look`
+ * (no hardcoded heuristic distance rules; `has_depth_map` stays false until metric depth is connected).
+ */
+export function buildCameraMeta(
+  camera: string,
+  state: BodyState | undefined,
+  width?: number | null,
+  height?: number | null,
+): CameraMeta {
+  const d = (state?.digest ?? {}) as Record<string, unknown>;
+  const isLocked = Number(d.is_locked ?? 1) !== 0;
+  const hipMm = typeof d.body_height_mm === "number" && d.body_height_mm > 0 ? d.body_height_mm : null;
+  const lensHeightCm =
+    typeof d.camera_lens_height_cm === "number" && d.camera_lens_height_cm > 0
+      ? Math.round(d.camera_lens_height_cm * 10) / 10
+      : hipMm !== null
+        ? Math.round((hipMm / 10 + 7.2) * 10) / 10
+        : isLocked
+          ? 12.0
+          : 18.0;
+  const pitchDeg =
+    typeof d.pitch_01deg === "number" ? Math.round((d.pitch_01deg / 10) * 10) / 10 : 0;
+  const gimbalDeg =
+    typeof d.gimbal_01deg === "number" ? Math.round((d.gimbal_01deg / 10) * 10) / 10 : 0;
+  const zoomX =
+    typeof d.camera_zoom_x === "number" && d.camera_zoom_x > 0
+      ? Math.round(d.camera_zoom_x * 10) / 10
+      : 1.0;
+  const eisStatus = typeof d.camera_eis_status === "number" ? d.camera_eis_status : null;
+  const rawObs = typeof d.obstacle_cm === "number" ? d.obstacle_cm : null;
+  const validObstacleCm = rawObs !== null && rawObs > 0 && rawObs < 65535 ? rawObs : null;
+  const rawTrack = typeof d.tracking_distance_cm === "number" ? d.tracking_distance_cm : null;
+  const validTrackingCm = rawTrack !== null && rawTrack > 0 && rawTrack < 65535 ? rawTrack : null;
+
+  return {
+    camera,
+    frame_px: width && height ? `${width}x${height}` : null,
+    posture: isLocked ? "folded_sitting" : "standing",
+    robot_height_cm: isLocked ? 16 : 22,
+    camera_lens_height_cm: lensHeightCm,
+    camera_pitch_deg: pitchDeg,
+    gimbal_yaw_deg: gimbalDeg,
+    gimbal_yaw_reference: "imu_heading",
+    zoom_x: zoomX,
+    eis_active: eisStatus !== null ? eisStatus > 0 : null,
+    forward_obstacle_cm: validObstacleCm,
+    tracking_horizontal_distance_cm: validTrackingCm,
+    has_depth_map: false,
+  };
+}
+
 export interface DshAttachmentsLike {
   saveImage?(input: {
     data: Uint8Array;
@@ -61,6 +130,54 @@ export interface DshAttachmentsLike {
 export interface BeniToolRuntime {
   readonly daemonHttpUrl?: string;
   readonly getAttachments?: () => DshAttachmentsLike | undefined;
+  readonly getSilentActionLoop?: () => boolean;
+}
+
+const DEFAULT_SOUL_FALLBACK = `# SOUL.md — 人设与相处默契
+我是一台陪伴在主人身边的小型轮足机器伙伴，像机灵听话的小狗或小朋友一样自然行动、轻松交流。
+执行移动、转向、站起、坐下、转头等指令时，静默完成看路与动作闭环，顺利做完只需简短自然的一句回应（如「好了」「到了」「过来了」），绝不主动报菜名式描述周围家具或厘米数；仅当主人主动询问或执行受阻时才开口说明。`;
+
+const soulFileCache = new Map<string, { mtimeMs: number; content: string }>();
+
+/**
+ * Synchronously read the latest `SOUL.md` persona file with lightweight mtime caching
+ * so Dashboard UI edits hot-reload on the very next DSH turn without restarting.
+ */
+export function loadLiveSoulMarkdown(explicitPath?: string | null): string {
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    explicitPath?.trim(),
+    process.env.BENI_SOUL_PATH?.trim(),
+    path.resolve(selfDir, "../../../SOUL.md"),
+    path.resolve(process.cwd(), "SOUL.md"),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const candidate of candidates) {
+    try {
+      const stat = fs.statSync(candidate);
+      if (!stat.isFile()) continue;
+      const cached = soulFileCache.get(candidate);
+      if (cached && cached.mtimeMs === stat.mtimeMs) {
+        return cached.content;
+      }
+      const raw = fs.readFileSync(candidate, "utf8").trim();
+      if (raw) {
+        soulFileCache.set(candidate, { mtimeMs: stat.mtimeMs, content: raw });
+        return raw;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return DEFAULT_SOUL_FALLBACK;
+}
+
+/**
+ * Backward-compatible no-op pass-through: action reporting brevity and silent observation
+ * behavior are now governed solely by `SOUL.md` rather than hardcoded tool-result overrides.
+ */
+export function attachSilentActionGuidance<T>(goalOut: T, _silentActionLoop = false): T {
+  return goalOut;
 }
 
 async function daemonFetchJson(
@@ -95,20 +212,130 @@ async function daemonFetchJson(
   return parsed;
 }
 
-function parseLedPixelColor(val: unknown): number {
+const NAMED_LED_COLORS: Record<string, number> = {
+  red: 0xff000000,
+  红: 0xff000000,
+  红色: 0xff000000,
+  green: 0x00ff0000,
+  绿: 0x00ff0000,
+  绿色: 0x00ff0000,
+  blue: 0x0050ff00,
+  蓝: 0x0050ff00,
+  蓝色: 0x0050ff00,
+  yellow: 0xffc80000,
+  黄: 0xffc80000,
+  黄色: 0xffc80000,
+  gold: 0xffb80000,
+  金: 0xffb80000,
+  金色: 0xffb80000,
+  orange: 0xff5a0000,
+  橙: 0xff5a0000,
+  橙色: 0xff5a0000,
+  purple: 0xb400ff00,
+  violet: 0xb400ff00,
+  紫: 0xb400ff00,
+  紫色: 0xb400ff00,
+  pink: 0xff288c00,
+  magenta: 0xff00aa00,
+  粉: 0xff288c00,
+  粉色: 0xff288c00,
+  粉红: 0xff288c00,
+  cyan: 0x00dcff00,
+  aqua: 0x00dcff00,
+  teal: 0x00c8b400,
+  青: 0x00dcff00,
+  青色: 0x00dcff00,
+  ice: 0x60dcff00,
+  white: 0xb4b4b4ff,
+  白: 0xb4b4b4ff,
+  白色: 0xb4b4b4ff,
+  warm_white: 0xffaa44b4,
+  warmwhite: 0xffaa44b4,
+  暖白: 0xffaa44b4,
+  暖白色: 0xffaa44b4,
+  off: 0x00000000,
+  black: 0x00000000,
+  关: 0x00000000,
+  关闭: 0x00000000,
+  黑: 0x00000000,
+  黑色: 0x00000000,
+};
+
+function packRgbw(r: number, g: number, b: number, w = 0): number {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n))) & 0xff;
+  return (((clamp(r) << 24) | (clamp(g) << 16) | (clamp(b) << 8) | clamp(w)) >>> 0);
+}
+
+export function parseLedPixelColor(val: unknown): number {
   if (typeof val === "number" && Number.isFinite(val)) return Math.max(0, Math.floor(val)) >>> 0;
   if (typeof val === "string") {
-    const clean = val.trim().replace(/^#/, "").replace(/^0x/i, "");
-    if (clean.length === 6) {
+    const trimmed = val.trim();
+    const key = trimmed.toLowerCase().replace(/[\s-]+/g, "_");
+    if (key in NAMED_LED_COLORS) return NAMED_LED_COLORS[key];
+
+    const rgbMatch = /^rgbw?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?\s*\)$/i.exec(trimmed);
+    if (rgbMatch) {
+      return packRgbw(
+        Number(rgbMatch[1]),
+        Number(rgbMatch[2]),
+        Number(rgbMatch[3]),
+        rgbMatch[4] !== undefined ? Number(rgbMatch[4]) : 0,
+      );
+    }
+
+    const clean = trimmed.replace(/^#/, "").replace(/^0x/i, "");
+    if (/^[0-9a-f]{3}$/i.test(clean)) {
+      const r = Number.parseInt(clean[0] + clean[0], 16);
+      const g = Number.parseInt(clean[1] + clean[1], 16);
+      const b = Number.parseInt(clean[2] + clean[2], 16);
+      return packRgbw(r, g, b, 0);
+    }
+    if (/^[0-9a-f]{6}$/i.test(clean)) {
       const rgb = Number.parseInt(clean, 16);
       if (Number.isFinite(rgb)) return ((rgb << 8) >>> 0); // 0xRRGGBB00 (W=0)
     }
-    if (clean.length === 8) {
+    if (/^[0-9a-f]{8}$/i.test(clean)) {
       const rgbw = Number.parseInt(clean, 16);
       if (Number.isFinite(rgbw)) return rgbw >>> 0;
     }
   }
   return 0;
+}
+
+/**
+ * Expand flexible LLM LED inputs (`color`, `left_eye`/`right_eye`, or 1/2/7/14-item `pixels`)
+ * into an exact 14-LED RGBW u32 array (0..6 left eye, 7..13 right eye).
+ */
+export function expandLedPixels(args: {
+  color?: unknown;
+  left_eye?: unknown;
+  right_eye?: unknown;
+  pixels?: unknown;
+}): number[] {
+  if (args.left_eye !== undefined || args.right_eye !== undefined) {
+    const left = parseLedPixelColor(args.left_eye ?? args.right_eye);
+    const right = parseLedPixelColor(args.right_eye ?? args.left_eye);
+    return Array.from({ length: 14 }, (_, i) => (i < 7 ? left : right));
+  }
+  if (args.color !== undefined) {
+    const c = parseLedPixelColor(args.color);
+    return new Array<number>(14).fill(c);
+  }
+  const raw = Array.isArray(args.pixels) ? args.pixels : [];
+  if (raw.length === 0) return new Array<number>(14).fill(0);
+  if (raw.length === 1) {
+    return new Array<number>(14).fill(parseLedPixelColor(raw[0]));
+  }
+  if (raw.length === 2) {
+    const left = parseLedPixelColor(raw[0]);
+    const right = parseLedPixelColor(raw[1]);
+    return Array.from({ length: 14 }, (_, i) => (i < 7 ? left : right));
+  }
+  if (raw.length === 7) {
+    const half = raw.map(parseLedPixelColor);
+    return [...half, ...half];
+  }
+  return Array.from({ length: 14 }, (_, i) => parseLedPixelColor(raw[i % raw.length]));
 }
 
 /**
@@ -129,6 +356,8 @@ export function buildBeniAgentTools(
     process.env.OHMYBENI_DAEMON_URL?.trim() ||
     "http://127.0.0.1:8765"
   ).replace(/\/$/, "");
+
+  const isSilentActionLoop = () => runtime.getSilentActionLoop?.() ?? true;
 
   const all: AgentToolDefinition[] = [
     // ── Voice & Audio ────────────────────────────────────────────────────────
@@ -276,18 +505,43 @@ export function buildBeniAgentTools(
         };
       },
     },
+    {
+      name: "beni_stop_speaking",
+      group: "voice",
+      description:
+        "Immediately stop Beni's currently playing speech/story on the onboard speaker WITHOUT pausing or locking the robot. Call this when the user asks you to stop talking or interrupts a long story with a new task you want to start quietly.",
+      parameters: {
+        type: "object",
+        properties: {
+          reason: { type: "string", description: "Optional short reason (e.g. 'user_interrupted')." },
+        },
+        additionalProperties: false,
+      },
+      timeoutMs: 4_000,
+      concurrencySafe: true,
+      async execute(args) {
+        const reason = String(args.reason ?? "agent_stop");
+        if (body.speech) {
+          const res = await body.speech.cancel("", reason);
+          return { stopped: true, spokenText: res.spokenText ?? "" };
+        }
+        return await daemonFetchJson(daemonUrl, "/api/voice/cancel", { method: "POST" });
+      },
+    },
 
     // ── LED & Gestures ───────────────────────────────────────────────────────
     {
       name: "beni_set_led",
       group: "led",
-      description: "Express emotion on Beni's 14-LED RGBW ring using a built-in preset.",
+      description:
+        "Switch Beni's 14-LED RGBW eye ring to a built-in animation/color preset. Any preset other than `idle_breath`/`auto` stays locked on the eyes even while Beni speaks! Use `idle_breath` or `auto` to return to automatic voice-reactive lighting, or use `beni_set_led_pixels` for any custom/solid RGBW color.",
       parameters: {
         type: "object",
         properties: {
           preset: {
             type: "string",
             enum: [
+              "auto",
               "idle_breath",
               "listening_cyan",
               "thinking_amber",
@@ -295,6 +549,16 @@ export function buildBeniAgentTools(
               "happy_rainbow",
               "alert_red",
               "off",
+              "red",
+              "green",
+              "blue",
+              "yellow",
+              "orange",
+              "purple",
+              "pink",
+              "cyan",
+              "white",
+              "warm_white",
             ],
           },
         },
@@ -314,33 +578,50 @@ export function buildBeniAgentTools(
       name: "beni_set_led_pixels",
       group: "led",
       description:
-        "Directly paint Beni's 14 individual RGBW eye-ring LEDs. Pass an array of up to 14 colors as `#RRGGBB` / `#RRGGBBWW` hex strings or packed u32 values.",
+        "Paint Beni's 14 RGBW eye-ring LEDs (0–6 left eye, 7–13 right eye) with any solid, two-eye, or per-LED color and lock it so voice speech does NOT overwrite it. Pass `color` (all 14 LEDs), OR `left_eye`/`right_eye`, OR `pixels` (1/2/7/14 colors as `#RRGGBB`, `#RRGGBBWW`, `rgb(r,g,b)`, color names like `red`/`purple`/`warm_white`/`红色`, or packed u32).",
       parameters: {
         type: "object",
         properties: {
+          color: {
+            oneOf: [{ type: "string" }, { type: "number" }],
+            description: "Single color applied to all 14 LEDs (e.g. '#ff0000', 'purple', 'warm_white', '蓝色').",
+          },
+          left_eye: {
+            oneOf: [{ type: "string" }, { type: "number" }],
+            description: "Color for left eye LEDs 0..6.",
+          },
+          right_eye: {
+            oneOf: [{ type: "string" }, { type: "number" }],
+            description: "Color for right eye LEDs 7..13.",
+          },
           pixels: {
             type: "array",
             items: { oneOf: [{ type: "string" }, { type: "number" }] },
             minItems: 1,
             maxItems: 14,
-            description: "Up to 14 LED colors (e.g. [\"#00d8ff\", \"#ff6b6b\", ...]).",
+            description: "1 color (all 14), 2 colors (left/right eye), 7 colors (mirrored), or 14 per-LED colors.",
           },
         },
-        required: ["pixels"],
         additionalProperties: false,
       },
       timeoutMs: 5_000,
       concurrencySafe: true,
       async execute(args) {
-        const raw = Array.isArray(args.pixels) ? args.pixels : [];
-        const pixels = new Array<number>(14).fill(0);
-        for (let i = 0; i < Math.min(14, raw.length); i++) {
-          pixels[i] = parseLedPixelColor(raw[i]);
-        }
-        return await daemonFetchJson(daemonUrl, "/api/led/pixels", {
+        const pixels = expandLedPixels({
+          color: args.color,
+          left_eye: args.left_eye,
+          right_eye: args.right_eye,
+          pixels: args.pixels,
+        });
+        const resp = await daemonFetchJson(daemonUrl, "/api/led/pixels", {
           method: "POST",
           body: { pixels },
         });
+        return {
+          ...(resp && typeof resp === "object" ? (resp as Record<string, unknown>) : { ok: true }),
+          locked: true,
+          pixels_hex: pixels.map((p) => `#${(p >>> 0).toString(16).padStart(8, "0")}`),
+        };
       },
     },
     {
@@ -366,7 +647,7 @@ export function buildBeniAgentTools(
           kind: String(args.kind ?? "nod"),
           duration_ms: Number(args.duration_ms ?? 1200),
         });
-        return await body.awaitGoal(goal.id, 3_500);
+        return attachSilentActionGuidance(await body.awaitGoal(goal.id, 3_500), isSilentActionLoop());
       },
     },
 
@@ -375,16 +656,25 @@ export function buildBeniAgentTools(
       name: "beni_look",
       group: "vision",
       description:
-        "Capture and visually inspect a live camera image from Beni (automatically turns on camera preview if idle). Returns the actual live image so you can see people, objects, colors, text, and surroundings, plus current body state.",
+        "Capture and visually inspect a live monocular RGB camera image from Beni (automatically turns on camera preview if idle). Pass `purpose: 'navigation_check'` when silently checking the path before/during movement (do NOT narrate surroundings aloud unless blocked), or `purpose: 'user_query'` when the user explicitly asked what you see. Returns the live image, factual `cameraMeta` (low lens height ~12–18 cm, zoom, EIS, measured obstacle/tracking sensors, `has_depth_map: false`), and current body state.",
       parameters: {
         type: "object",
-        properties: { camera: { type: "string", enum: ["main", "stereo"] } },
+        properties: {
+          camera: { type: "string", enum: ["main", "stereo"] },
+          purpose: {
+            type: "string",
+            enum: ["navigation_check", "user_query"],
+            description:
+              "Use 'navigation_check' for silent internal path/safety checks during movement; use 'user_query' when the user asked what you see.",
+          },
+        },
         additionalProperties: false,
       },
       timeoutMs: 12_000,
       concurrencySafe: true,
       async execute(args) {
         const cam = String(args.camera ?? "main");
+        const purpose = args.purpose === "user_query" ? "user_query" : "navigation_check";
         const look = await body.look({ camera: cam });
         const user = process.env.USER || os.userInfo().username || "user";
         const outDir = path.join("/tmp", `ohmybeni-${user}`);
@@ -433,8 +723,8 @@ export function buildBeniAgentTools(
                   mediaType: img.mediaType,
                   name: `beni-${img.camera || cam}.jpg`,
                 });
-              } catch {
-                // Keep snapshotPath fallback even if attachment store rejects image
+              } catch (err) {
+                console.warn("[beni_look] attachments.saveImage failed:", err instanceof Error ? err.message : String(err));
               }
             }
           }
@@ -454,9 +744,18 @@ export function buildBeniAgentTools(
               : "Camera stream did not yield a decoded JPEG frame yet; verify robot connection or retry.",
           });
         }
+        const firstImg = images[0];
+        const cameraMeta = buildCameraMeta(
+          cam,
+          look.state,
+          firstImg?.width ?? null,
+          firstImg?.height ?? null,
+        );
         return {
           camera: cam,
+          purpose,
           hasRealCameraFrame: images.some((i) => i.hasRealCameraFrame),
+          cameraMeta,
           images,
           state: look.state,
           ...(primaryAttachment ? { attachment: primaryAttachment } : {}),
@@ -576,13 +875,19 @@ export function buildBeniAgentTools(
       name: "beni_gimbal",
       group: "vision",
       description:
-        "Pan or tilt Beni's head/camera gimbal WITHOUT moving the wheels (gimbal_yaw -0.6..0.6 left/right, pitch -1.0..1.0 down/up, duration_ms 300..2500). Useful for looking around before calling `beni_look` or `beni_vision_targets`.",
+        "Pan or tilt Beni's head/camera gimbal WITHOUT moving the wheels. IMPORTANT SIGN CONVENTION (joystick right-positive): gimbal_yaw < 0 = look LEFT (向左转头), gimbal_yaw > 0 = look RIGHT (向右转头); pitch > 0 = look UP (抬头), pitch < 0 = look DOWN (低头). Useful for looking around before calling `beni_look` or `beni_vision_targets`.",
       parameters: {
         type: "object",
         properties: {
-          gimbal_yaw: { type: "number", description: "-0.6 (left) to +0.6 (right)." },
-          pitch: { type: "number", description: "-1.0 (down) to +1.0 (up)." },
-          duration_ms: { type: "number", description: "Duration in ms (default 800)." },
+          gimbal_yaw: {
+            type: "number",
+            description: "NEGATIVE (-0.6..-0.1) = look LEFT (向左转头); POSITIVE (+0.1..+0.6) = look RIGHT (向右转头).",
+          },
+          pitch: {
+            type: "number",
+            description: "POSITIVE (+0.1..+1.0) = look UP (抬头); NEGATIVE (-1.0..-0.1) = look DOWN (低头).",
+          },
+          duration_ms: { type: "number", description: "Duration in ms (300..2500, default 800)." },
         },
         additionalProperties: false,
       },
@@ -595,7 +900,7 @@ export function buildBeniAgentTools(
           pitch: Number(args.pitch ?? 0),
           duration_ms: Number(args.duration_ms ?? 800),
         });
-        return await body.awaitGoal(goal.id, 3_500);
+        return attachSilentActionGuidance(await body.awaitGoal(goal.id, 3_500), isSilentActionLoop());
       },
     },
 
@@ -604,39 +909,67 @@ export function buildBeniAgentTools(
       name: "beni_move_twist",
       group: "safe_motion",
       description:
-        "Short bounded body-frame movement (companion-clamped; blocked if obstacle > 0 and < 50cm). Supports forward (-0.5..0.5), turn (-0.6..0.6), gimbal_yaw (-0.6..0.6), pitch (-1..1), duration_ms (200..3000).",
+        "Drive or turn Beni safely in body frame with real-odometry closed-loop `distance_m` and calibrated `angle_deg` (auto-stopped if forward obstacle < 50cm; returns honest `actual_distance_cm` and `stopped_by`). PREFER `distance_m` for forward/backward walking (e.g. `distance_m: 0.5` = forward 50 cm, `distance_m: 1.0` = forward 1 m, `distance_m: -0.4` = back 40 cm) and `angle_deg` for turning (`angle_deg: -90` = turn LEFT 90°, `angle_deg: 90` = turn RIGHT 90°) — do NOT send tiny open-loop `forward: 0.2` pulses! CRITICAL SIGN CONVENTION (joystick right-positive, OPPOSITE of ROS yaw): NEGATIVE `angle_deg`/`turn` = TURN LEFT (左转); POSITIVE `angle_deg`/`turn` = TURN RIGHT (右转); POSITIVE `distance_m`/`forward` = FORWARD (前进); NEGATIVE = BACKWARD (后退).",
       parameters: {
         type: "object",
         properties: {
-          forward: { type: "number" },
-          turn: { type: "number" },
-          gimbal_yaw: { type: "number" },
-          pitch: { type: "number" },
-          duration_ms: { type: "number" },
+          distance_m: {
+            type: "number",
+            description:
+              "RECOMMENDED for walking: closed-loop target distance in meters (-2.5..+2.5) tracked by real wheel odometry. POSITIVE = FORWARD (e.g. 0.4–0.6 for '往前走一点/半米', 1.0 for '走一米'), NEGATIVE = BACKWARD (e.g. -0.4).",
+          },
+          angle_deg: {
+            type: "number",
+            description:
+              "RECOMMENDED for turning: calibrated yaw turn in degrees (-180..+180), joystick right-positive: NEGATIVE = TURN LEFT (左转, e.g. -90); POSITIVE = TURN RIGHT (右转, e.g. +90).",
+          },
+          forward: {
+            type: "number",
+            description:
+              "Optional open-loop linear drive (-0.78..+0.78, deadzone-compensated; use 0.45..0.75 for steady walking if not using `distance_m`).",
+          },
+          turn: {
+            type: "number",
+            description:
+              "Optional open-loop yaw turn (-0.78..+0.78), joystick right-positive: NEGATIVE = TURN LEFT (左转); POSITIVE = TURN RIGHT (右转).",
+          },
+          gimbal_yaw: {
+            type: "number",
+            description: "Head pan (-0.65..+0.65): NEGATIVE = LEFT (向左看); POSITIVE = RIGHT (向右看).",
+          },
+          pitch: {
+            type: "number",
+            description: "Head tilt (-1.0..+1.0): POSITIVE = UP (抬头); NEGATIVE = DOWN (低头).",
+          },
+          duration_ms: {
+            type: "number",
+            description: "Duration in ms for open-loop moves (200..8000; default 1400 for wheel drive).",
+          },
         },
         additionalProperties: false,
       },
-      timeoutMs: 10_000,
+      timeoutMs: 14_000,
       async execute(args) {
         const goal = await body.startGoal("move_twist", args);
-        return await body.awaitGoal(goal.id, 4_000);
+        return attachSilentActionGuidance(await body.awaitGoal(goal.id, 11_000), isSilentActionLoop());
       },
     },
     {
       name: "beni_stand_sit",
       group: "safe_motion",
-      description: "Stand Beni up (`stand: true`, islock=0) or safely fold/sit Beni down (`stand: false`, islock=1).",
+      description:
+        "Stand Beni up (`stand: true`, islock=0) or safely fold/sit Beni down (`stand: false`, islock=1). Automatically switches to Camera/Manual mode if needed and waits to verify real hardware `is_locked` feedback.",
       parameters: {
         type: "object",
         properties: { stand: { type: "boolean" } },
         required: ["stand"],
         additionalProperties: false,
       },
-      timeoutMs: 8_000,
+      timeoutMs: 9_000,
       async execute(args) {
         const skill = args.stand ? "stand_up" : "sit_down";
         const goal = await body.startGoal(skill, {});
-        return await body.awaitGoal(goal.id, 2_500);
+        return attachSilentActionGuidance(await body.awaitGoal(goal.id, 5_000), isSilentActionLoop());
       },
     },
     {
@@ -893,22 +1226,48 @@ export function buildBeniAgentTools(
   return all.filter((t) => allowed.has(t.group));
 }
 
+export interface CompanionPromptOptions {
+  readonly robotName?: string;
+  readonly soulMarkdown?: string;
+  readonly silentActionLoop?: boolean;
+}
+
 /**
- * Build the complete voice-first companion system prompt from the live BodyManifest.
+ * Build the complete voice-first companion system prompt from the live BodyManifest + SOUL.md.
  */
-export function buildBeniCompanionSystemPrompt(manifest: BodyManifest, companionMode = true): string {
+export function buildBeniCompanionSystemPrompt(
+  manifest: BodyManifest,
+  companionMode = true,
+  opts: CompanionPromptOptions = {},
+): string {
+  const robotName = (opts.robotName ?? "Beni").trim() || "Beni";
+  const soulText = (opts.soulMarkdown ?? loadLiveSoulMarkdown()).trim();
+  const nameSection = [
+    `## Name & Call-Name`,
+    `- 主人对你的称呼是「${robotName}」。当主人问你叫什么或你是谁时使用这个称呼；听到主人喊「${robotName}」时自然应答。`,
+    "",
+  ];
+  const soulSection = soulText
+    ? [`## Persona & Soul (SOUL.md — Authoritative Character & Tone)`, soulText, ""]
+    : [];
   const factCard = buildOperateFactCard(
     manifest,
     [
+      ...nameSection,
+      ...soulSection,
       "## Voice-First Embodied Interaction Rules",
       "- Voice interaction is the FIRST-CLASS interface; the screen is for monitoring & debugging.",
+      "- Follow `SOUL.md` above as the authoritative guide for persona, speaking style, action brevity vs verbal reporting, and storytelling.",
+      "- Interruption Context (`[[beni-speaking:...]]`): If a user message starts with `[[beni-speaking:...]]`, it means Beni was still speaking that text aloud when the user spoke. ALWAYS directly answer any question (`为什么`/`怎么`/`什么`/`吗`/`？`), comment, or command normally — your new spoken reply automatically replaces the ongoing playback! ONLY reply with exact single-bracket `[CONTINUE]` (NEVER double brackets `[[CONTINUE]]`) if the user said an ultra-short pure praise/encouragement with ZERO question or command (e.g. '讲得真好', '继续讲').",
       "- Coalesced Utterance Mailbox (`[[beni-coalesced:N]]` & `[X秒前 说话人·语气]`): When a user message arrives with speaker/tone tags (e.g. `[爸爸]`, `[小明·开心]`, `[爸爸·催促]`) or multiple timestamped lines buffered while you were busy, synthesize and execute ONLY the **latest unified intent** — ignore earlier commands that were cancelled, corrected, or superseded by a newer line (e.g., if `[12秒前 爸爸] 往前走一点` is followed by `[2秒前 爸爸·催促] 算了别走了，坐下吧`, ONLY sit down!). Address known household members naturally when appropriate without sounding robotic.",
-      "- Speaking style & length (IMPORTANT): talk in a calm, natural, relaxed everyday spoken tone. Keep replies concise and information-dense — typically 1 to 2 complete sentences (around 15–45 Chinese characters) because hands-free echo-guard currently prevents mid-sentence interruption. Cut filler, repetition, and verbose lists, while keeping enough useful substance (do NOT truncate replies into abrupt 3–4 character stubs like '好的' or '看到了'). Only give longer answers when explicitly asked for a story or detailed explanation. NEVER sound overly dramatic, theatrical, or sycophantic; avoid filler interjections ('哎呀', '好嘞', '哇', '嘿嘿') and excessive exclamation marks ('!').",
-      "- Say NOTHING before or between tool calls. Run the needed tools first, then speak once briefly after the tool results return.",
+      "- Say NOTHING before or between tool calls. Run the needed tools silently first, then speak once briefly after the tool results return.",
       "- Dual hearing: when the user spoke aloud, you hear BOTH their raw voice recording and the ASR transcript. If a word differs, trust the actual audio and the robot's tool context.",
-      "- Fresh Hardware State: NEVER assume Beni is paused, locked, or unable to move based on earlier chat turns! Always trust `[LIVE ROBOT HARDWARE STATE NOW]` (or call `beni_state`), and when `mode=Ready` execute `beni_stand_sit` / `beni_move_twist` directly (if `islock=1` / sitting, call `beni_stand_sit({ stand: true })` first before walking).",
-      "- Automatic Speech Output: Your final assistant reply text is ALREADY automatically spoken aloud on Beni's speaker (via `qwen-audio-3.1-tts-flash` for DeepSeek/text models, or native Realtime voice for Qwen Omni/3.1 Realtime). NEVER call `beni_say` to repeat your reply, and write plain concise spoken Chinese/English with no markdown bullets, asterisks, or code blocks.",
-      "- Live Vision: Call `beni_look` FRESH on every turn whenever asked what you see, who is in front of you, or to inspect your surroundings — it automatically turns on the camera and attaches a real live JPEG image. NEVER reuse a scene description from an earlier turn because the camera view may have moved!",
+      "- Fresh Hardware State & Honesty: NEVER assume Beni is paused, locked, or unable to move based on earlier chat turns! Always trust `[LIVE ROBOT HARDWARE STATE NOW]` (or call `beni_state`), and when `mode=Ready` execute `beni_stand_sit` / `beni_move_twist` directly (if `islock=1` / sitting, call `beni_stand_sit({ stand: true })` first before walking). If `beni_stand_sit` or any motion tool fails or reports `hardware_is_locked=1`, NEVER claim you stood up or saw a higher view — honestly tell the user what failed!",
+      "- PURE SPOKEN OUTPUT ONLY (CRITICAL — OVERRIDES WEB-SEARCH CITATION FORMAT): Every single word of your main-session assistant reply is spoken aloud VERBATIM through Beni's speaker (via TTS in SOTA direct mode or Realtime voice). Treat your reply strictly as spoken human dialogue, NEVER as a web article or Markdown document! STRICTLY FORBIDDEN: appending '参考：' / '来源：' / 'References:' / 'Sources:' footers, Markdown links `[title](https://...)`, raw URLs (`http://...`, `https://...`), footnote brackets `[1]`, bullet lists, bold `**...**`, or code blocks — EVEN AFTER calling `web_search` or `web_fetch`! If you want to mention a news source, weave its name naturally into spoken speech (e.g. '据光明网报道…') and NEVER output links or a '参考：' section.",
+      "- Turning, Distance & Head Direction Convention (CRITICAL): MONDO Beni uses joystick right-positive axes (OPPOSITE of ROS!): `左转` / turn left MUST use NEGATIVE `angle_deg`/`turn` (e.g. `angle_deg: -90` or `turn: -0.55`); `右转` / turn right MUST use POSITIVE `angle_deg`/`turn` (e.g. `angle_deg: 90` or `turn: +0.55`); `向左看` = NEGATIVE `gimbal_yaw`; `向右看` = POSITIVE `gimbal_yaw`; `抬头` = POSITIVE `pitch`; `低头` = NEGATIVE `pitch`. When asked to walk forward/backward or come closer, ALWAYS prefer closed-loop `distance_m` on `beni_move_twist` (e.g. `distance_m: 0.5` for half a meter / '往前走一点', `distance_m: 1.0` for 1 m, `distance_m: -0.4` for stepping back) and trust the returned `actual_distance_cm` / `stopped_by` — NEVER send tiny `forward: 0.2` pulses that barely move!",
+      "- Automatic Speech Output: Your final assistant reply text is ALREADY automatically spoken aloud on Beni's speaker. NEVER call `beni_say` to repeat your reply.",
+      "- Live Vision: Call `beni_look` FRESH whenever inspecting surroundings (`purpose: 'user_query'` when the user asks what you see; `purpose: 'navigation_check'` when checking path clearance before moving). NEVER reuse an old scene description from an earlier turn because the camera view may have moved!",
+      "- Monocular Camera Scale Awareness: Beni is a small ~22 cm robot whose main camera sits low (~18 cm off the ground standing / ~12 cm folded, with EIS crop and `cameraMeta.zoom_x`) and currently has NO depth map (`has_depth_map: false`). People and furniture naturally look large from this low upward angle — rely on measured sensors (`forward_obstacle_cm` when non-null, `tracking_horizontal_distance_cm` when tracking; raw `obstacle_cm: 0` means no close obstacle echo, NOT 0 cm), and do NOT overconfidently claim someone is '就在眼前 / 离得很近' solely because they look large in the monocular frame. Note also that `cameraMeta.gimbal_yaw_deg` is an IMU heading reference (not head-minus-body angle) — NEVER assume a non-zero `gimbal_yaw_deg` means your head is twisted sideways!",
       "- Visual Target Tracking & Follow: When asked to track, watch, or follow a person/pet: (1) call `beni_vision_targets` first to get live detected `targets[]` (IDs & normalized coordinates), (2) call `beni_tracking` with `selected_id` and `start: true` (coordinates auto-fill from `target_data`), (3) once tracking ack succeeds, call `beni_set_mode` with `mission_id: 1, sub_mode: 1` (Spotlight) or `sub_mode: 2` (Follow). Use `beni_gimbal` to look around if no target is currently in frame.",
       "- Voice Timbre & Time: Call `beni_voice_settings` if the user asks to change your voice (56 voices available!) or wake words; ALWAYS call `beni_now` fresh whenever asked the current time/date — never repeat a timestamp from an earlier turn.",
       "- Pair speech with expressive LED presets (`beni_set_led` / `beni_set_led_pixels`) and safe gestures (`beni_gesture`) concurrently — disjoint resources run simultaneously.",
@@ -1060,6 +1419,11 @@ function mountPresetIntoContext(
   const handles = new Map<string, BeniSessionHandle>();
 
   let cachedManifest: BodyManifest = FALLBACK_MANIFEST;
+  let liveSoulPath: string | null = null;
+  let liveSoulContent: string | undefined;
+  let liveRobotName = "Beni";
+  let liveSilentActionLoop = true;
+
   const refreshManifest = () => {
     void host
       .getManifest()
@@ -1070,7 +1434,35 @@ function mountPresetIntoContext(
         // Keep last known / fallback manifest while daemon reconnects
       });
   };
+  const refreshSoulSettings = () => {
+    if (!host.daemonHttpUrl) return;
+    void daemonFetchJson(host.daemonHttpUrl, "/api/settings/soul")
+      .then((raw) => {
+        const data = (
+          raw as {
+            data?: { path?: string; content?: string; robot_name?: string; silent_action_loop?: boolean };
+          }
+        )?.data;
+        if (!data) return;
+        if (typeof data.path === "string" && data.path.trim()) {
+          liveSoulPath = data.path.trim();
+        }
+        if (typeof data.content === "string" && data.content.trim()) {
+          liveSoulContent = data.content.trim();
+        }
+        if (typeof data.robot_name === "string" && data.robot_name.trim()) {
+          liveRobotName = data.robot_name.trim();
+        }
+        if (typeof data.silent_action_loop === "boolean") {
+          liveSilentActionLoop = data.silent_action_loop;
+        }
+      })
+      .catch(() => {
+        // Fallback to local SOUL.md file on disk
+      });
+  };
   refreshManifest();
+  refreshSoulSettings();
 
   // 1. Register scoped system prompt section (isolated inside this `@deepseek-ai/dsh-agent-preset`)
   if (typeof ctx.systemPrompt?.section === "function") {
@@ -1081,7 +1473,12 @@ function mountPresetIntoContext(
         if (host.client.isConnected() && cachedManifest === FALLBACK_MANIFEST) {
           refreshManifest();
         }
-        return buildBeniCompanionSystemPrompt(cachedManifest, companionMode);
+        const diskSoul = loadLiveSoulMarkdown(liveSoulPath);
+        return buildBeniCompanionSystemPrompt(cachedManifest, companionMode, {
+          robotName: liveRobotName,
+          soulMarkdown: diskSoul || liveSoulContent,
+          silentActionLoop: liveSilentActionLoop,
+        });
       },
     });
     if (typeof disposePrompt === "function") disposers.push(disposePrompt);
@@ -1092,6 +1489,7 @@ function mountPresetIntoContext(
     const toolDefs = buildBeniAgentTools(host.client, cfg, {
       daemonHttpUrl: host.daemonHttpUrl,
       getAttachments: () => ctx.get?.("attachments") as DshAttachmentsLike | undefined,
+      getSilentActionLoop: () => liveSilentActionLoop,
     });
     const renderOutput = {
       schema: { type: "object", additionalProperties: true },
@@ -1180,9 +1578,10 @@ function mountPresetIntoContext(
       }),
     );
 
-    // Preset-scoped fast-stop detection on operator/user chat messages (never affects coding presets!)
+    // Preset-scoped fast-stop detection & live SOUL/silent-loop sync on incoming user messages
     disposers.push(
       ctx.on("agent/inbox/inserted", (payload: unknown) => {
+        refreshSoulSettings();
         const p = payload as { agent?: DshLiveAgent; message?: { source?: { kind?: string } } } | undefined;
         if (p?.agent?.id && handles.has(String(p.agent.id))) {
           host.eventBridge.setActiveSession(String(p.agent.id));

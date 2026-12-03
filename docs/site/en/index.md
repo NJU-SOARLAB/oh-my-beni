@@ -51,6 +51,14 @@ features:
 
 <div class="sd-shot-grid">
   <div class="sd-shot-card">
+    <img src="/shots/dsh-agent-cockpit.png" alt="DeepSeek Harness Agent Console with Vision Tool Calls" />
+    <p><strong>DeepSeek Harness Agent Console</strong>: Live <code>beni_stand_sit</code> &amp; <code>beni_look</code> image-attachment tool calls paired with the camera HUD and 3D twin (simulation preview shown for privacy).</p>
+  </div>
+  <div class="sd-shot-card">
+    <img src="/shots/dsh-ipad-cockpit.png" alt="iPadOS Unified Dual-Stick Cockpit with Embedded DSH" />
+    <p><strong>iPadOS Embedded DSH Cockpit</strong>: Unobstructed camera view, side Agent console, and full-width dual-stick deck with embedded DSH 0.2.2-rc.5 and one-tap fullscreen HUD.</p>
+  </div>
+  <div class="sd-shot-card">
     <img src="/shots/dashboard-video-hud.png" alt="Main Camera View with Attitude HUD and Mini 3D Twin" />
     <p><strong>Main Camera + Attitude HUD</strong>: Artificial horizon, pitch/roll/yaw, obstacle clearance, keyboard deck, and mini 3D twin (scenic campus demo feed shown for privacy).</p>
   </div>

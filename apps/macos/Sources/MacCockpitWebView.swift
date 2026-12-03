@@ -71,6 +71,10 @@ struct MacCockpitWebView: NSViewRepresentable {
             return str
         }()
 
+        // Stored natively: the dashboard origin's port can change between launches (8765 busy ->
+        // ephemeral port), which would reset a localStorage flag and replay onboarding every time.
+        let onboardingDone = UserDefaults.standard.bool(forKey: "ohmybeni.onboardingDone") ? "true" : "false"
+
         let bridgeScript = """
         (function() {
           if (window.__OHMYBENI_NATIVE__) return;
@@ -84,6 +88,7 @@ struct MacCockpitWebView: NSViewRepresentable {
             appVersion: "\(appVersion)",
             osVersion: "\(osVersion)",
             hasDeepSeekApiKey: \(hasKey),
+            onboardingDone: \(onboardingDone),
             systemTtsVoice: \(sysVoiceJson),
             capabilities: {
               hardwareVideoDecoder: true,
@@ -115,6 +120,10 @@ struct MacCockpitWebView: NSViewRepresentable {
                 useSystemTts: typeof prefs?.useSystemTts === "boolean" ? prefs.useSystemTts : null,
                 useSystemAsr: typeof prefs?.useSystemAsr === "boolean" ? prefs.useSystemAsr : null
               });
+            },
+            setOnboardingDone: function() {
+              post({ type: "onboardingDone" });
+              this.onboardingDone = true;
             },
             openNativeSettings: function() {
               post({ type: "openSettings" });
@@ -207,6 +216,8 @@ struct MacCockpitWebView: NSViewRepresentable {
                 let remaining = saved.filter { !ids.contains($0["id"] as? String ?? "") }
                 UserDefaults.standard.set(remaining, forKey: MacCockpitWebView.personalSamplesKey)
                 MacCockpitWebView.refreshPersonalSamples(userContentController, url: parent.url)
+            case "onboardingDone":
+                UserDefaults.standard.set(true, forKey: "ohmybeni.onboardingDone")
             case "openSettings":
                 parent.onOpenSettings()
             default:

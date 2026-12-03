@@ -164,6 +164,39 @@ class MobileFileUploadsService extends Service {
   }
 }
 
+/**
+ * pi-ai routes for the one-key base providers. Route names double as the daemon's
+ * `worker_provider` values and as the `/api/brain/<route>` path segment — keep the three in sync
+ * with `brain_upstream` (crates/beni-daemon/src/omni_realtime.rs) and
+ * `BASE_PROVIDERS` (apps/dashboard/src/baseProviders.ts).
+ */
+function brainProxyRoutes(daemonUrl) {
+  const route = (id, displayName, thinkingFormat, modelId) => ({
+    [id]: {
+      displayName,
+      api: "openai-completions",
+      baseURL: `${daemonUrl}/api/brain/${id}/v1`,
+      apiKeyEnv: "OHMYBENI_OMNI_BRIDGE_TOKEN",
+      compat: { thinkingFormat },
+      models: [
+        {
+          id: modelId,
+          name: "DeepSeek-V4.1-Flash",
+          contextWindow: 1000000,
+          maxTokens: 32768,
+          input: ["text", "image"],
+          reasoningEfforts: { off: null, low: "low", high: "high" },
+        },
+      ],
+    },
+  });
+  return {
+    // Also serves Bailian Token Plan: the daemon picks the upstream host from its Bailian config.
+    ...route("bailian", "阿里云百炼", "qwen", "deepseek-v4.1-flash"),
+    ...route("openrouter", "OpenRouter", "openrouter", "deepseek/deepseek-v4.1-flash"),
+  };
+}
+
 export async function bootMobileDsh(overrides = {}) {
   const dshHome = ensureDir(
     overrides.dshHome || process.env.DSH_HOME || path.join(os.tmpdir(), "ohmybeni-dsh-mobile"),
@@ -250,6 +283,10 @@ export async function bootMobileDsh(overrides = {}) {
               },
             ],
           },
+          // One-key base providers (onboarding quick setup). Requests go through beni-daemon's
+          // loopback `/api/brain/<route>` passthrough, which injects the real provider key, so
+          // DSH only ever holds the per-boot bridge token and key changes need no restart.
+          ...brainProxyRoutes(daemonUrl),
         },
       },
     },

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { apiRequest, type DashboardSnapshot } from "../api";
+import { useMobilePrefs, useViewportProfile } from "../platformBridge";
 import { BENI_DIM, BENI_THEMES, createBeniRig, type BeniRig } from "../three/beniModel";
 import { Icon, Segmented, type ColorMode } from "./ui";
 
@@ -17,7 +18,6 @@ interface Beni3DViewportProps {
   onExpand?: () => void;
   onPartTap?: (part: string) => void;
   onOpenSettings?: () => void;
-  onConnectMock?: () => void;
 }
 
 interface StudioSceneHandles {
@@ -85,7 +85,6 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   onExpand,
   onPartTap,
   onOpenSettings,
-  onConnectMock,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const snapRef = useRef<DashboardSnapshot>(snap);
@@ -94,9 +93,14 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const studioRef = useRef<StudioSceneHandles | null>(null);
 
+  const [mobilePrefs] = useMobilePrefs();
+  const viewport = useViewportProfile();
+  const powerSave = mobilePrefs.mobile3dPowerSaver && (viewport.isTouch || viewport.width <= 900);
+
   const [coat, setCoat] = useState<"white" | "black">("white");
   const [gloss, setGloss] = useState(false);
   const [worldPose, setWorldPose] = useState(true);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const worldPoseRef = useRef(true);
   const earImpulseRef = useRef(0);
 
@@ -132,14 +136,27 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     camera.position.set(20 * distScale, 16.5 * distScale, 35 * distScale);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    const enableShadows = !(powerSave && compact);
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !(powerSave && compact),
+        alpha: true,
+        powerPreference: powerSave ? "low-power" : "default",
+      });
+      setWebglUnavailable(false);
+    } catch {
+      setWebglUnavailable(true);
+      return;
+    }
     renderer.setClearColor(0x000000, 0);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, powerSave ? 1.5 : 2));
     renderer.setSize(w, h);
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = enableShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    renderer.domElement.style.touchAction = "none";
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -161,8 +178,8 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
 
     const key = new THREE.DirectionalLight(0xfffdf8, 1.75);
     key.position.set(22, 36, 26);
-    key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.castShadow = enableShadows;
+    key.shadow.mapSize.set(powerSave ? 512 : 1024, powerSave ? 512 : 1024);
     key.shadow.camera.near = 5;
     key.shadow.camera.far = 90;
     const sc = 24;
@@ -214,7 +231,8 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     };
     const onPointerUp = (e: PointerEvent) => {
       if (!snapRef.current.body_state.link?.connected) return;
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const tapSlop = e.pointerType === "touch" ? 12 : 6;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > tapSlop) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -246,14 +264,24 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     let curWheelL = 0;
     let curWheelR = 0;
     let lastTime = performance.now();
+    let lastRenderMs = 0;
     let rafId = 0;
+    let disposed = false;
     // Chase rig: camera, orbit pivot, key light and shadow catcher travel with Beni so it never drives out of frame
     const lastRoot = new THREE.Vector3();
     const travel = new THREE.Vector3();
+    const minFrameMs = powerSave && compact ? 32 : 0;
 
     const OFF_LEDS = new Array<number>(14).fill(0);
     const animate = (now: number) => {
+      if (disposed) return;
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(animate);
+      if (minFrameMs > 0 && now - lastRenderMs < minFrameMs) return;
+      lastRenderMs = now;
       const dt = Math.max(0.001, Math.min(0.05, (now - lastTime) / 1000));
       lastTime = now;
       const t = now / 1000;
@@ -376,10 +404,19 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       renderer.render(scene, camera);
     };
 
+    const onVisibility = () => {
+      if (!document.hidden && !disposed && rafId === 0) {
+        lastTime = performance.now();
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     rafId = requestAnimationFrame(animate);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", onVisibility);
       ro.disconnect();
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
@@ -398,7 +435,7 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       rigRef.current = null;
       studioRef.current = null;
     };
-  }, [height, compact]);
+  }, [height, compact, powerSave]);
 
   const resetCamera = () => {
     if (!cameraRef.current || !controlsRef.current) return;
@@ -431,6 +468,11 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
         title={connected ? "拖拽旋转 · 点击头部或耳朵互动" : "未连接机器人 · 静止离线模型"}
       >
         <div ref={hostRef} className="studio-canvas" />
+        {webglUnavailable && (
+          <div className="tile-cam-empty" style={{ color: "var(--text-subtle)", fontSize: 12 }}>
+            3D WebGL 暂不可用
+          </div>
+        )}
         <span className="studio-compact-tag">
           <span className={`status-dot ${connected ? "ok" : "neutral"}`} aria-hidden="true" />
           {connected ? (isLocked ? "数字孪生 · 收纳" : "数字孪生 · 站立") : "数字孪生 · 离线"}
@@ -466,6 +508,11 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     <div className={fill ? "studio-fill" : undefined}>
       <div className="studio-stage" style={fill ? undefined : { height }} title={stageTitle}>
         <div ref={hostRef} className="studio-canvas" />
+        {webglUnavailable && (
+          <div className="tile-cam-empty" style={{ color: "var(--text-muted)", fontSize: 13 }}>
+            当前环境不支持 WebGL 3D 渲染
+          </div>
+        )}
 
         <div className="stage-top-right">
           {connected ? (
@@ -504,11 +551,6 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
                 <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>
                   <Icon name="plug" size={14} />
                   配置并连接
-                </button>
-              )}
-              {onConnectMock && (
-                <button type="button" className="btn btn-sm btn-subtle" onClick={onConnectMock}>
-                  本地 M2 仿真
                 </button>
               )}
             </div>

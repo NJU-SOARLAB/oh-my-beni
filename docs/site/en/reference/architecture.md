@@ -1,6 +1,6 @@
 ---
 translationKey: reference/architecture
-sourceRevision: 5
+sourceRevision: 6
 ---
 
 # OhMyBeni System Architecture & Design
@@ -146,6 +146,10 @@ Because Beni hardware can reach 8 m/s, 250°/s yaw, and perform jumps/flips with
 - **Health & Privacy Guardrails**: Blocks all motion when `robot_state != Active`, `is_locked == 1`, `is_paused == 1`, HMS severity `>= 2`, or `abnormal_flags != 0`; centers controls after 200 ms heartbeat loss; disables child video/photo cloud uploads by default.
 
 ## Shared Contracts & Dual UI Architecture {#ui-and-dsh}
+
+![OhMyBeni Desktop DeepSeek Harness Agent Console with beni_look Image Attachment (Simulation Preview)](/shots/dsh-agent-cockpit.png)
+
+![OhMyBeni iPadOS Unified Dual-Stick Cockpit with Embedded DeepSeek Harness Console (Simulation Preview)](/shots/dsh-ipad-cockpit.png)
 
 ![Standalone OhMyBeni 3D Digital Twin Cockpit and Voice Console (Dark Theme)](/shots/dashboard-cockpit-dark.png)
 

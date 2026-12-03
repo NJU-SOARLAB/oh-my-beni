@@ -3,8 +3,11 @@ import {
   apiRequest,
   type DashboardSnapshot,
   type DshStatusSnapshot,
+  type OmniPublicStatus,
   type UiRole,
 } from "../api";
+import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
+import { AgentConsole } from "./AgentConsole";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { Icon, StatusDot, toneForMode, type ColorMode } from "./ui";
 
@@ -16,12 +19,15 @@ interface DshTabProps {
   active: boolean;
   sidecarOpen: boolean;
   activeSessionId: string | null;
+  omni: OmniPublicStatus | null;
+  handsFree: HandsFreeVoiceState;
   dshStatus: DshStatusSnapshot | null;
   onStatusChange: (next: DshStatusSnapshot) => void;
   onOpenDshSettings: () => void;
+  onOpenVoiceSettings: () => void;
+  onActiveSessionChange?: (sessionId: string | null) => void;
   notify: (msg: string) => void;
   onOpenSettings: () => void;
-  onConnectMock: () => void;
 }
 
 /**
@@ -54,12 +60,15 @@ export const DshTab: React.FC<DshTabProps> = ({
   active,
   sidecarOpen,
   activeSessionId,
+  omni,
+  handsFree,
   dshStatus,
   onStatusChange,
   onOpenDshSettings,
+  onOpenVoiceSettings,
+  onActiveSessionChange,
   notify,
   onOpenSettings,
-  onConnectMock,
 }) => {
   const [busy, setBusy] = useState(false);
   const [externalInput, setExternalInput] = useState(dshStatus?.external_url ?? "");
@@ -139,7 +148,13 @@ export const DshTab: React.FC<DshTabProps> = ({
 
   const readOnly = role !== "debug";
   const isRunning = dshStatus?.state === "running" && Boolean(resolvedIframeUrl);
-  const isBooting = dshStatus?.state === "bootstrapping" || dshStatus?.state === "starting";
+  const isEmbeddedConsoleReady = Boolean(
+    !resolvedIframeUrl && (dshStatus?.console_ready && dshStatus?.state === "running"),
+  );
+  const isBooting =
+    dshStatus?.state === "bootstrapping" ||
+    dshStatus?.state === "starting" ||
+    (dshStatus?.mode === "embedded" && dshStatus?.state !== "error" && !isEmbeddedConsoleReady && !resolvedIframeUrl);
 
   const handleStart = async () => {
     setBusy(true);
@@ -252,6 +267,34 @@ export const DshTab: React.FC<DshTabProps> = ({
             allow="clipboard-read; clipboard-write; microphone"
             onLoad={postTheme}
           />
+        ) : isEmbeddedConsoleReady ? (
+          <div className="agent-card agent-embedded-full">
+            {active && (
+              <AgentConsole
+                role={role}
+                demoMode={demoMode}
+                omni={omni}
+                handsFree={handsFree}
+                dshStatus={dshStatus}
+                onDshStatusChange={onStatusChange}
+                onOpenDshSettings={onOpenDshSettings}
+                onOpenVoiceSettings={onOpenVoiceSettings}
+                onActiveSessionChange={onActiveSessionChange}
+                notify={notify}
+                headerExtra={
+                  <button
+                    type="button"
+                    className="ac-head-btn"
+                    onClick={onOpenDshSettings}
+                    title="查看内嵌 DSH 设置、日志或接入外部 DSH 地址"
+                  >
+                    <Icon name="settings" size={13} />
+                    <span className="ac-btn-label">DSH 设置</span>
+                  </button>
+                }
+              />
+            )}
+          </div>
         ) : isBooting ? (
           <div className="dsh-empty">
             <div className="dsh-empty-card">
@@ -353,7 +396,6 @@ export const DshTab: React.FC<DshTabProps> = ({
               colorMode={colorMode}
               height={240}
               onOpenSettings={onOpenSettings}
-              onConnectMock={onConnectMock}
             />
           </div>
 

@@ -1,6 +1,6 @@
 ---
 translationKey: guide/quickstart
-sourceRevision: 3
+sourceRevision: 5
 ---
 
 # Day-1 Hardware Bring-Up Runbook (G0–G10)
@@ -20,12 +20,50 @@ This runbook walks engineers through bringing up a physical **Mondo Beni** robot
    - Keep the **paired physical radio controller in hand**—it is the only true out-of-band E-stop. Always run motion tests on an open floor, never on a desk.
    - Connect the robot and host workstation to the same LAN Wi-Fi subnet with router AP isolation disabled and host firewall allowing **TCP 1024** and **UDP 1024**.
 2. **One-Time Pairing in the Mondo App (see `Beni-SDK/docs/MONDO SDK User Guide.en.md`)**:
-   - Connect to the robot locally, open **Firmware Center → Device Info**, and tap the device info card **5 times** to unlock the hidden SDK menu.
-   - Navigate to **Device Management → SDK Settings → Generate Credentials → Start Networking → Enable SDK**, copy the full JSON immediately, and save it to the gitignored path `secrets/beni-credentials.json` (private keys are displayed once—never commit them).
+   - Open the Mondo App, connect to Beni locally, go to **Firmware Center → Device Info**, and tap the robot info card **5 times** to unlock the hidden SDK menu.
+   - Go to **Device Management → SDK Settings**, tap **Generate Credentials** and **Start Networking**, turn on the **SDK** toggle, and copy the full JSON immediately (private keys are displayed once—never commit them). Paste it directly into the iOS / macOS app's onboarding wizard, or save it to the gitignored path `secrets/beni-credentials.json` when running the desktop CLI `beni-daemon`.
 3. **Host Environment Check (macOS arm64 / Linux)**:
    - Rust toolchain (`rustc >= 1.85`), Node.js `>= 22`, `ffmpeg`, `libopus`, and OpenSSL 3 (on macOS, `Makefile` exports `OPENSSL_DIR=/opt/homebrew/opt/openssl@3` and `PKG_CONFIG_PATH` automatically).
    - Disable VPNs that inject conflicting ICE candidates, and immediately allow incoming connections on macOS firewall prompts so the 30-second post-SDP connection window does not expire.
    - For the 15-state ESKF wheel-legged odometry and pluggable localization design, see [Wheel-Legged Odometry & Pluggable Localization](../reference/odometry.md#overview).
+
+## First-Launch Setup in the App {#app-onboarding}
+
+The iOS and macOS apps open a 7-page onboarding wizard automatically on first launch, walking through the LAN pairing above and the model key required for voice conversation and the Agent after G7. Once finished or skipped, the completion flag is persisted natively in `UserDefaults` (`ohmybeni.onboardingDone`) because the embedded `beni-daemon` falls back to an ephemeral port whenever `8765` is busy, which changes the WebView origin and would reset `localStorage`. You can reopen the wizard at any time from the **「新手引导」** (*Onboarding*) button at the top right of Settings; the browser dashboard never opens it automatically unless `?onboarding=1` is appended to the URL.
+
+| Wizard page | What you do | Maps to this runbook |
+| --- | --- | --- |
+| Feature tour (3 pages) | Preview the three core capabilities with live animated 3D Beni scenes (talking, driving, rising to look around) | — |
+| Connect your Beni | Paste the Mondo App pairing JSON (with an optional IP override), save, and connect | Before You Start step 2, G0–G5 |
+| Choose a base model provider | Pick one of four providers and enter a single API key (required) to configure both brain and speech | Voice conversation and Agent after G7 |
+| Wake word and voice | Record the wake word 2–3 times, audition voices, and pick one (optional) | G7 |
+| Ready | Review the configuration checklist and pick one of the four feature entry cards | — |
+
+![OhMyBeni onboarding first feature page with the live animated 3D Beni and voice wake-up overview](/shots/onboarding-welcome.png)
+
+The provider page configures both the Agent brain and speech stack with **one key**—a DeepSeek key is no longer required. All four presets use DeepSeek-V4.1-Flash as the brain, listed in the order shown in the UI:
+
+| Option | Key required | Brain route / model | Speech recognition and synthesis |
+| --- | --- | --- | --- |
+| Alibaba Bailian Token Plan (recommended) | Token Plan subscription key (`sk-sp-…`) | `bailian` / `deepseek-v4.1-flash` (host `token-plan.cn-beijing.maas.aliyuncs.com`) | ASR: `qwen-audio-3.0-asr-flash` hosted on `qwen-audio-3.0-realtime-plus`; TTS: `qwen-audio-3.0-tts-plus` (`longanlingxin` default / `longanlufeng`) |
+| Alibaba Bailian | Standard pay-as-you-go API key (`sk-…`) | `bailian` / `deepseek-v4.1-flash` | Bailian realtime streaming ASR; TTS: `qwen-audio-3.1-tts-flash` |
+| DeepSeek Official | DeepSeek API key (`sk-…`) | `deepseek-official` / `deepseek-flash` | DeepSeek ASR and TTS |
+| OpenRouter | OpenRouter API key (`sk-or-…`) | `openrouter` / `deepseek/deepseek-v4.1-flash` | OpenRouter ASR and TTS |
+
+![OhMyBeni onboarding provider page with the recommended Alibaba Bailian Token Plan preset selected and a single API key input](/shots/onboarding-provider.png)
+
+Key details to keep in mind:
+
+- **Token Plan and standard Bailian share one key slot.** `beni-daemon` keeps a single Bailian key slot with no separate `bailian-token-plan` route or separate Token Plan key field. It distinguishes the two by whether the configured `ws_base_url` host starts with `token-plan.` (`is_token_plan_url`) and selects the chat endpoint, ASR models, and TTS voices accordingly. Token Plan uses its own cloud ASR and TTS directly rather than falling back to on-device system voices. Because Token Plan provides neither HTTP batch ASR nor a standalone ASR socket, the daemon always uses hosted realtime transcription (`qwen-audio-3.0-asr-flash` on `qwen-audio-3.0-realtime-plus`).
+- **Keys stay local, with no Agent restart on switch.** For `bailian` (including Token Plan) and `openrouter`, the embedded DSH calls `beni-daemon`'s loopback endpoint `/api/brain/<route>/v1/chat/completions`. The daemon verifies the per-boot loopback token, attaches the real provider key, and streams the upstream response, so changing the provider or key requires no Agent restart. See `apps/dashboard/src/baseProviders.ts`, `brain_upstream` and `handle_brain_proxy` in `crates/beni-daemon/src/omni_realtime.rs`, `crates/beni-daemon/src/http_api.rs`, and `brainProxyRoutes` in `packages/dsh-mobile-runtime/src/mobile-dsh-boot.mjs`.
+- **Reopening does not overwrite tuned voice settings.** The wizard only writes config when a new key is entered or the chosen provider differs from the active one. To pair a brain from one provider with voice from another, pick the brain in the wizard first and adjust speech engines afterward under **「设置 → 语音」** (*Settings → Voice*).
+- **Auditory gatekeeper backend.** Stays `deepseek` whenever a DeepSeek key is configured; otherwise the two Bailian presets switch to `deterministic_only` and OpenRouter switches to `gemini_audio`.
+
+**Current status**:
+
+- **Verified (2026-12-03)**: With a real Token Plan key, `deepseek-v4.1-flash` chat completion passed against the Token Plan OpenAI-compatible endpoint; through an isolated `beni-daemon`, applying the Token Plan preset, synthesizing audio with both `longanlingxin` and `longanlufeng`, and transcribing a Chinese test utterance all succeeded. In the installed macOS app, the embedded DSH lists and can select both `bailian` and `openrouter`, and the loopback proxy rejects requests without the token (HTTP `401`).
+- **Not yet verified**: Full spoken conversation on a physical robot for any of the three non-DeepSeek presets; the standard-Bailian model name `deepseek-v4.1-flash` (confirmed on Token Plan only); the OpenRouter route with a real key; and onboarding on a physical iPhone/iPad (layout, microphone wake-word recording, and pairing).
+- **Limitation**: The `bailian` and `openrouter` brain routes are registered only in the embedded DSH of the iOS / macOS apps; a desktop `beni-daemon` paired with an external DSH profile still offers DeepSeek only.
 
 ## Gate Overview & Decoupled Path
 

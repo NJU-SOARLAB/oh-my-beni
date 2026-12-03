@@ -123,6 +123,191 @@ class BrowserDemoEngine {
   private consoleEffort = "off";
   private consoleTimers: number[] = [];
   private consoleWaiters = new Set<() => void>();
+  private demoVoiceprintState: {
+    engine: string;
+    mode: "off" | "tag_only" | "whitelist";
+    threshold: number;
+    fast_stop_exempt: boolean;
+    secret_path: string;
+    members: Array<{
+      id: string;
+      name: string;
+      role: string;
+      sample_count: number;
+      median_f0_hz: number;
+      self_baseline: number;
+      avg_quality: number;
+      created_at_ms: number;
+      updated_at_ms: number;
+    }>;
+    last_match: Record<string, unknown> | null;
+  } = {
+    engine: "pure-rust-acoustic-v3",
+    mode: "off",
+    threshold: 0.76,
+    fast_stop_exempt: true,
+    secret_path: "secrets/voiceprints.json",
+    members: [
+      {
+        id: "spk-demo-dad",
+        name: "爸爸",
+        role: "家长",
+        sample_count: 3,
+        median_f0_hz: 118.4,
+        self_baseline: 0.79,
+        avg_quality: 91,
+        created_at_ms: Date.now() - 86_400_000,
+        updated_at_ms: Date.now() - 3_600_000,
+      },
+      {
+        id: "spk-demo-mom",
+        name: "妈妈",
+        role: "家长",
+        sample_count: 3,
+        median_f0_hz: 224.8,
+        self_baseline: 0.81,
+        avg_quality: 93,
+        created_at_ms: Date.now() - 86_400_000,
+        updated_at_ms: Date.now() - 1_800_000,
+      },
+    ],
+    last_match: null,
+  };
+  private demoGatekeeperDecisions: Array<Record<string, unknown>> = [
+    {
+      id: "gk-demo-1",
+      ts_ms: Date.now() - 8_000,
+      speaker: "爸爸",
+      speaker_role: "家长",
+      utterance: "今晚吃红烧肉还是番茄炒蛋？",
+      action: "IGNORE",
+      tone: "平静",
+      confidence: 0.98,
+      reason: "家人日常商量晚饭",
+      backend: "deepseek",
+      model: "deepseek-chat",
+      latency_ms: 612,
+      fast_track: false,
+      fallback: false,
+    },
+    {
+      id: "gk-demo-2",
+      ts_ms: Date.now() - 22_000,
+      speaker: "宝宝",
+      speaker_role: "孩子",
+      utterance: "讲得真好！",
+      action: "BACKCHANNEL",
+      tone: "开心",
+      confidence: 0.96,
+      reason: "播报中附和继续",
+      backend: "fast_track",
+      model: "deterministic",
+      latency_ms: 0,
+      fast_track: true,
+      fallback: false,
+    },
+    {
+      id: "gk-demo-3",
+      ts_ms: Date.now() - 35_000,
+      speaker: "宝宝",
+      speaker_role: "孩子",
+      utterance: "我想听小恐龙的故事",
+      action: "DISPATCH",
+      tone: "好奇",
+      confidence: 0.95,
+      reason: "顺承班尼刚才提问",
+      backend: "deepseek",
+      model: "deepseek-chat",
+      latency_ms: 584,
+      fast_track: false,
+      fallback: false,
+    },
+  ];
+  private demoOmniState: Record<string, unknown> = {
+    configured: false,
+    provider: "ohmybeni-omni",
+    model: "qwen-audio-3.1-realtime-flash",
+    voice_architecture: "asr_worker_tts",
+    tts_provider: "deepseek",
+    asr_provider: "deepseek",
+    asr_configured: true,
+    asr_bailian_mode: "realtime_stream",
+    asr_openrouter_base_url: "https://openrouter.ai/api/v1/chat/completions",
+    asr_openrouter_model: "google/gemini-3.8-flash",
+    asr_custom_base_url: "",
+    asr_custom_configured: false,
+    asr_custom_key_masked: null,
+    asr_custom_model: "whisper-1",
+    asr_custom_language: "zh",
+    deepseek_tts_voice: "stella",
+    deepseek_key_configured: true,
+    deepseek_key_masked: "sk-demo****0001",
+    deepseek_key_source: "dsh_credentials",
+    system_tts_voice: "",
+    openrouter_base_url: "https://openrouter.ai/api/v1/chat/completions",
+    openrouter_configured: false,
+    openrouter_key_masked: null,
+    openrouter_key_source: null,
+    openrouter_model: "openai/gpt-audio-mini",
+    openrouter_voice: "alloy",
+    openrouter_format: "pcm",
+    custom_tts_base_url: "",
+    custom_tts_configured: false,
+    custom_tts_key_masked: null,
+    custom_tts_model: "tts-1",
+    custom_tts_voice: "alloy",
+    custom_tts_format: "wav",
+    tts_model: "qwen-audio-3.1-tts-flash",
+    tts_voice: "longanwen_v3.1",
+    worker_provider: "deepseek-official",
+    worker_model: "deepseek-flash",
+    worker_reasoning_effort: "off",
+    ws_base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+    voice: "Serena",
+    speak_to_beni: true,
+    speaker_volume: 100,
+    wake_mode: "wake_word",
+    wake_words: ["Beni", "班尼", "Hey Beni", "Hi Beni"],
+    awake_window_secs: 30,
+    wake_reply_text: "",
+    vad_threshold: 0.012,
+    vad_silence_ms: 500,
+    mute_while_speaking: true,
+    barge_in_mode: "on",
+    gatekeeper_enabled: true,
+    gatekeeper_backend: "deepseek",
+    gatekeeper_model: "deepseek-chat",
+    gatekeeper_timeout_ms: 2500,
+    gatekeeper_window_secs: 45,
+    gemini_key_configured: false,
+    gemini_key_masked: null,
+    mailbox_ttl_secs: 35,
+    mailbox_idle_coalesce_ms: 400,
+    api_key_masked: null,
+    secret_path: "secrets/bailian_realtime.json",
+    voices: [
+      { id: "Serena", name: "苏瑶", gender: "female", category: "plain", style: "温柔自然" },
+      { id: "Cici", name: "绵绵", gender: "female", category: "plain", style: "活泼可爱，软糯" },
+      { id: "Tina", name: "甜甜", gender: "female", category: "plain", style: "甜美温暖" },
+    ],
+    tts_voices: [
+      { id: "longanwen_v3.1", name: "龙安温", gender: "female", category: "plain", style: "优雅知性（3.1 默认推荐）" },
+      { id: "longanli_v3.1", name: "龙安莉", gender: "female", category: "plain", style: "利落从容" },
+      { id: "longanlang_v3.1", name: "龙安朗", gender: "male", category: "plain", style: "清爽利落" },
+    ],
+    deepseek_voices: [
+      { id: "stella", name: "Stella", gender: "female", category: "plain", style: "自然明亮、口语流畅（DeepSeek 默认推荐）" },
+      { id: "tide", name: "Tide", gender: "male", category: "plain", style: "低沉松弛、青年男声" },
+    ],
+    openrouter_voices: [
+      { id: "alloy", name: "Alloy", gender: "female", category: "plain", style: "中性平衡（默认）" },
+      { id: "nova", name: "Nova", gender: "female", category: "plain", style: "温暖明快女声" },
+      { id: "shimmer", name: "Shimmer", gender: "female", category: "plain", style: "清透柔和女声" },
+      { id: "echo", name: "Echo", gender: "male", category: "plain", style: "清晰自然男声" },
+      { id: "fable", name: "Fable", gender: "male", category: "plain", style: "故事感表达" },
+      { id: "onyx", name: "Onyx", gender: "male", category: "plain", style: "低沉厚重男声" },
+    ],
+  };
 
   private snap: DashboardSnapshot;
 
@@ -1026,6 +1211,8 @@ class BrowserDemoEngine {
         enable_stereo: Boolean(body.enable_stereo ?? false),
         zigzag_robot_status: Boolean(body.zigzag_robot_status ?? true),
         suppress_onboard_ego: Boolean(body.suppress_onboard_ego ?? true),
+        speech_body_sway: Boolean(body.speech_body_sway ?? true),
+        silent_action_loop: Boolean(body.silent_action_loop ?? true),
       };
       if (options.method === "POST") {
         if (role !== "debug") throw new Error("仅 debug 角色可修改配对凭据与机器人 IP 配置");
@@ -1038,6 +1225,71 @@ class BrowserDemoEngine {
         } as T;
       }
       return { ok: true, data: demoSettings } as T;
+    }
+    if (path === "/api/settings/soul") {
+      const defaultSoul =
+        "# SOUL.md — 人设与相处默契\n\n我是一台陪伴在主人身边的小型轮足机器伙伴，像机灵听话的小狗或小朋友一样自然行动、轻松交流。\n执行移动、转向、站起、坐下等指令时静默完成看路与动作闭环，顺利完成只简短应一声（如「好了」「到了」「过来了」），仅在被问到或受阻时详细汇报。\n";
+      const soulKey = "ohmybeni_demo_soul_md";
+      const nameKey = "ohmybeni_demo_robot_name";
+      const silentKey = "ohmybeni_demo_silent_action_loop";
+      let content = defaultSoul;
+      let robotName = "Beni";
+      let silentLoop = true;
+      try {
+        content = window.localStorage.getItem(soulKey) || defaultSoul;
+        robotName = window.localStorage.getItem(nameKey) || "Beni";
+        const savedSilent = window.localStorage.getItem(silentKey);
+        if (savedSilent === "false") silentLoop = false;
+      } catch {
+        // ignore storage errors
+      }
+      if (options.method === "POST") {
+        if (role !== "debug") throw new Error("仅 debug 角色可修改人设 SOUL.md 与称呼配置");
+        if (typeof body.robot_name === "string" && body.robot_name.trim()) {
+          robotName = body.robot_name.trim().slice(0, 24);
+          try {
+            window.localStorage.setItem(nameKey, robotName);
+          } catch {
+            // ignore
+          }
+        }
+        if (body.reset_default) {
+          content = defaultSoul;
+          try {
+            window.localStorage.removeItem(soulKey);
+          } catch {
+            // ignore
+          }
+        } else if (typeof body.content === "string" && body.content.trim()) {
+          content = body.content;
+          try {
+            window.localStorage.setItem(soulKey, content);
+          } catch {
+            // ignore
+          }
+        }
+        if (typeof body.silent_action_loop === "boolean") {
+          silentLoop = body.silent_action_loop;
+          try {
+            window.localStorage.setItem(silentKey, String(silentLoop));
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return {
+        ok: true,
+        data: {
+          path: "SOUL.md (浏览器仿真)",
+          exists: true,
+          is_customized: content.trim() !== defaultSoul.trim(),
+          robot_name: robotName,
+          content,
+          default_content: defaultSoul,
+          updated_at_ms: Date.now(),
+          silent_action_loop: silentLoop,
+        },
+      } as T;
     }
     if (path === "/api/dsh/status" || path === "/api/dsh/config" || path === "/api/dsh/start" || path === "/api/dsh/stop") {
       const storageKey = "ohmybeni_demo_dsh_url";
@@ -1137,43 +1389,329 @@ class BrowserDemoEngine {
         },
       } as T;
     }
-    if (path === "/api/omni/config") {
+    if (path === "/api/voice/system") {
       return {
         ok: true,
         data: {
-          configured: false,
-          provider: "ohmybeni-omni",
-          model: "qwen-audio-3.1-realtime-flash",
-          voice_architecture: "layered",
-          tts_model: "qwen-audio-3.1-tts-flash",
-          tts_voice: "longanwen_v3.1",
-          worker_provider: "deepseek-official",
-          worker_model: "deepseek-flash",
-          worker_reasoning_effort: "off",
-          ws_base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
-          voice: "Serena",
-          speak_to_beni: true,
-          speaker_volume: 100,
-          wake_mode: "wake_word",
-          wake_words: ["Beni", "班尼", "Hey Beni", "Hi Beni"],
-          awake_window_secs: 15,
-          wake_reply_text: "在",
-          vad_threshold: 0.012,
-          vad_silence_ms: 500,
-          mute_while_speaking: true,
-          barge_in_mode: "on",
-          api_key_masked: null,
-          secret_path: "secrets/bailian_realtime.json",
-          voices: [
-            { id: "Serena", name: "苏瑶", gender: "female", category: "plain", style: "温柔自然" },
-            { id: "Cici", name: "绵绵", gender: "female", category: "plain", style: "活泼可爱，软糯" },
-            { id: "Tina", name: "甜甜", gender: "female", category: "plain", style: "甜美温暖" },
-          ],
-          tts_voices: [
-            { id: "longanwen_v3.1", name: "龙安温", gender: "female", category: "plain", style: "自然克制、温暖清透（推荐给 Beni）" },
-            { id: "longanli_v3.1", name: "龙安莉", gender: "female", category: "plain", style: "清晰干练" },
-            { id: "longanlang_v3.1", name: "龙安朗", gender: "male", category: "plain", style: "温和清晰男声" },
-          ],
+          system_tts_available: true,
+          system_asr_available: true,
+          use_system_tts: this.demoOmniState.tts_provider === "system",
+          use_system_asr: this.demoOmniState.asr_provider === "system",
+          system_tts_voice: {
+            name: "Voice 2",
+            identifier: "com.apple.ttsbundle.gryphon-neural_Linfei_zh-CN_premium",
+            quality: "gryphon-neural",
+            is_neural: true,
+          },
+        },
+      } as T;
+    }
+    if (path === "/api/voice/speakers" || path.startsWith("/api/voice/speakers/")) {
+      const snapshotVp = () =>
+        JSON.parse(
+          JSON.stringify({
+            ...this.demoVoiceprintState,
+            member_count: this.demoVoiceprintState.members.length,
+          }),
+        );
+      if (path === "/api/voice/speakers") {
+        return { ok: true, data: snapshotVp() } as T;
+      }
+      if (path === "/api/voice/speakers/config" && options.method === "POST") {
+        if (role !== "debug") throw new Error("仅调试角色可修改家庭成员声纹与白名单配置");
+        if (body.mode === "off" || body.mode === "tag_only" || body.mode === "whitelist") {
+          this.demoVoiceprintState.mode = body.mode;
+        }
+        if (typeof body.threshold === "number") {
+          this.demoVoiceprintState.threshold = Math.max(0.45, Math.min(0.95, body.threshold));
+        }
+        if (typeof body.fast_stop_exempt === "boolean") {
+          this.demoVoiceprintState.fast_stop_exempt = body.fast_stop_exempt;
+        }
+        return { ok: true, data: snapshotVp() } as T;
+      }
+      if (path === "/api/voice/speakers/enroll" && options.method === "POST") {
+        if (role !== "debug") throw new Error("仅调试角色可录入家庭成员声纹样本");
+        const now = Date.now();
+        const name = String(body.name ?? "").trim();
+        const roleTag = String(body.role ?? "家人").trim() || "家人";
+        const targetId = typeof body.id === "string" ? body.id.trim() : "";
+        let member = this.demoVoiceprintState.members.find(
+          (m) => (targetId && m.id === targetId) || (name && m.name === name),
+        );
+        if (member) {
+          if (name) member.name = name;
+          member.role = roleTag;
+          member.sample_count = body.replace ? 1 : Math.min(8, member.sample_count + 1);
+          member.updated_at_ms = now;
+        } else {
+          if (!name) throw new Error("请填写家庭成员昵称");
+          member = {
+            id: `spk-demo-${now.toString(36).slice(-5)}`,
+            name,
+            role: roleTag,
+            sample_count: 1,
+            median_f0_hz: roleTag === "孩子" ? 295.0 : 196.0,
+            self_baseline: 0.79,
+            avg_quality: 90,
+            created_at_ms: now,
+            updated_at_ms: now,
+          };
+          this.demoVoiceprintState.members.push(member);
+        }
+        const status = snapshotVp();
+        return {
+          ok: true,
+          member: { ...member },
+          sample_count: member.sample_count,
+          quality_score: 90,
+          voiced_ms: 1950,
+          duration_ms: 2600,
+          estimated_f0_hz: member.median_f0_hz,
+          peak_rms: 0.14,
+          recommended_more_samples: Math.max(0, 3 - member.sample_count),
+          data: status,
+        } as T;
+      }
+      if (path === "/api/voice/speakers/verify" && options.method === "POST") {
+        const first = this.demoVoiceprintState.members[0] ?? null;
+        const score = first ? 0.86 : 0;
+        const matched = Boolean(first && score >= this.demoVoiceprintState.threshold);
+        const res = {
+          mode: this.demoVoiceprintState.mode,
+          allowed: this.demoVoiceprintState.mode !== "whitelist" || matched || !first,
+          matched,
+          speaker_id: matched && first ? first.id : null,
+          speaker_name: matched && first ? first.name : null,
+          speaker_role: matched && first ? first.role : null,
+          score,
+          second_score: this.demoVoiceprintState.members[1] ? 0.42 : null,
+          threshold: this.demoVoiceprintState.threshold,
+          latency_ms: 3.2,
+          duration_ms: 2400,
+          voiced_ms: 1850,
+          fast_stop_exempt: this.demoVoiceprintState.fast_stop_exempt,
+          empty_whitelist_bypass: !first && this.demoVoiceprintState.mode === "whitelist",
+          candidates: this.demoVoiceprintState.members.map((m, i) => ({
+            member_id: m.id,
+            name: m.name,
+            role: m.role,
+            score: i === 0 ? 0.86 : 0.42,
+            raw_score: i === 0 ? 0.81 : 0.39,
+          })),
+        };
+        this.demoVoiceprintState.last_match = {
+          ts_ms: Date.now(),
+          source: "verify",
+          ...res,
+          blocked: !res.allowed,
+        };
+        return { ok: true, data: res, status: snapshotVp() } as T;
+      }
+      const memberId = decodeURIComponent(path.slice("/api/voice/speakers/".length));
+      if (options.method === "DELETE") {
+        if (role !== "debug") throw new Error("仅调试角色可删除家庭成员声纹档案");
+        this.demoVoiceprintState.members = this.demoVoiceprintState.members.filter((m) => m.id !== memberId);
+        return { ok: true, data: snapshotVp() } as T;
+      }
+      if (options.method === "POST") {
+        if (role !== "debug") throw new Error("仅调试角色可修改家庭成员声纹名称或角色");
+        const m = this.demoVoiceprintState.members.find((x) => x.id === memberId);
+        if (!m) throw new Error("未找到指定家庭成员声纹档案");
+        if (typeof body.name === "string" && body.name.trim()) m.name = body.name.trim();
+        if (typeof body.role === "string" && body.role.trim()) m.role = body.role.trim();
+        m.updated_at_ms = Date.now();
+        return { ok: true, data: snapshotVp() } as T;
+      }
+    }
+    if (
+      path === "/api/voice/gatekeeper" ||
+      path === "/api/voice/gatekeeper/config" ||
+      path === "/api/voice/gatekeeper/clear" ||
+      path === "/api/voice/mailbox"
+    ) {
+      const mailboxSnap = () => ({
+        online: true,
+        pendingCount: 0,
+        pending: [],
+        config: {
+          ttlSecs: Number(this.demoOmniState.mailbox_ttl_secs ?? 35),
+          idleCoalesceMs: Number(this.demoOmniState.mailbox_idle_coalesce_ms ?? 400),
+          maxPending: 12,
+        },
+        stats: {
+          enqueued: 3,
+          flushedTurns: 2,
+          coalescedUtterances: 1,
+          droppedExpired: 0,
+          droppedOverflow: 0,
+          preemptions: 0,
+        },
+      });
+      const gkSnap = () => ({
+        enabled: Boolean(this.demoOmniState.gatekeeper_enabled),
+        backend: String(this.demoOmniState.gatekeeper_backend ?? "deepseek"),
+        model: String(this.demoOmniState.gatekeeper_model ?? "deepseek-chat"),
+        timeout_ms: Number(this.demoOmniState.gatekeeper_timeout_ms ?? 2500),
+        window_secs: Number(this.demoOmniState.gatekeeper_window_secs ?? 45),
+        mailbox_ttl_secs: Number(this.demoOmniState.mailbox_ttl_secs ?? 35),
+        mailbox_idle_coalesce_ms: Number(this.demoOmniState.mailbox_idle_coalesce_ms ?? 400),
+        counters: {
+          ignored: this.demoGatekeeperDecisions.filter((d) => d.action === "IGNORE").length,
+          backchannel: this.demoGatekeeperDecisions.filter((d) => d.action === "BACKCHANNEL").length,
+          dispatched: this.demoGatekeeperDecisions.filter((d) => d.action === "DISPATCH").length,
+          interrupted: this.demoGatekeeperDecisions.filter((d) => d.action === "INTERRUPT_AND_DISPATCH").length,
+          fast_track: this.demoGatekeeperDecisions.filter((d) => d.fast_track).length,
+          fallback: 0,
+        },
+        ambient_count: 1,
+        main_turn_count: 2,
+        recent_decisions: [...this.demoGatekeeperDecisions],
+        ambient_window: [],
+        mailbox: mailboxSnap(),
+      });
+      if (path === "/api/voice/mailbox") {
+        return { ok: true, data: mailboxSnap() } as T;
+      }
+      if (path === "/api/voice/gatekeeper/clear" && options.method === "POST") {
+        if (role !== "debug") throw new Error("仅 debug 角色可清空听觉守门员记录");
+        this.demoGatekeeperDecisions = [];
+        return { ok: true, data: gkSnap() } as T;
+      }
+      if (path === "/api/voice/gatekeeper/config" && options.method === "POST") {
+        if (role !== "debug") throw new Error("仅 debug 角色可修改听觉守门员与信箱配置");
+        for (const k of [
+          "gatekeeper_enabled",
+          "gatekeeper_backend",
+          "gatekeeper_model",
+          "gatekeeper_timeout_ms",
+          "gatekeeper_window_secs",
+          "mailbox_ttl_secs",
+          "mailbox_idle_coalesce_ms",
+        ]) {
+          if (body[k] !== undefined) this.demoOmniState[k] = body[k];
+        }
+        if (typeof body.gemini_api_key === "string") {
+          this.demoOmniState.gemini_key_configured = Boolean(body.gemini_api_key.trim());
+          this.demoOmniState.gemini_key_masked = body.gemini_api_key.trim() ? "AIza****9999" : null;
+        }
+        return { ok: true, data: gkSnap() } as T;
+      }
+      return { ok: true, data: gkSnap() } as T;
+    }
+    if (path === "/api/omni/config") {
+      if (options.method === "POST") {
+        if (role !== "debug") throw new Error("仅 debug 角色可修改语音合成与实时语音配置");
+        const next = { ...this.demoOmniState };
+        for (const k of [
+          "tts_provider",
+          "asr_provider",
+          "asr_bailian_mode",
+          "asr_openrouter_base_url",
+          "asr_openrouter_model",
+          "asr_custom_base_url",
+          "asr_custom_model",
+          "asr_custom_language",
+          "deepseek_tts_voice",
+          "system_tts_voice",
+          "openrouter_base_url",
+          "openrouter_model",
+          "openrouter_voice",
+          "openrouter_format",
+          "custom_tts_base_url",
+          "custom_tts_model",
+          "custom_tts_voice",
+          "custom_tts_format",
+          "tts_model",
+          "tts_voice",
+          "voice",
+          "voice_architecture",
+          "model",
+          "worker_provider",
+          "worker_model",
+          "worker_reasoning_effort",
+          "speak_to_beni",
+          "speaker_volume",
+          "wake_mode",
+          "wake_words",
+          "awake_window_secs",
+          "wake_reply_text",
+          "vad_threshold",
+          "vad_silence_ms",
+          "mute_while_speaking",
+          "barge_in_mode",
+          "gatekeeper_enabled",
+          "gatekeeper_backend",
+          "gatekeeper_model",
+          "gatekeeper_timeout_ms",
+          "gatekeeper_window_secs",
+          "mailbox_ttl_secs",
+          "mailbox_idle_coalesce_ms",
+        ]) {
+          if (body[k] !== undefined) next[k] = body[k];
+        }
+        if (typeof body.api_key === "string" && body.api_key.trim()) {
+          next.configured = true;
+          next.api_key_masked = "sk-demo****9999";
+        }
+        if (typeof body.deepseek_api_key === "string" && body.deepseek_api_key.trim()) {
+          next.deepseek_key_configured = true;
+          next.deepseek_key_masked = "sk-demo****8888";
+          next.deepseek_key_source = "custom";
+        }
+        if (typeof body.ws_base_url === "string") {
+          next.ws_base_url = body.ws_base_url;
+          next.bailian_token_plan = body.ws_base_url.includes("//token-plan.");
+        }
+        if (typeof body.openrouter_api_key === "string") {
+          next.openrouter_configured = Boolean(body.openrouter_api_key.trim());
+          next.openrouter_key_masked = body.openrouter_api_key.trim() ? "sk-or-****9999" : null;
+        }
+        if (typeof body.custom_tts_base_url === "string") {
+          next.custom_tts_configured = Boolean(body.custom_tts_base_url.trim());
+        }
+        if (typeof body.asr_custom_base_url === "string") {
+          next.asr_custom_configured = Boolean(body.asr_custom_base_url.trim());
+        }
+        if (typeof body.asr_custom_api_key === "string") {
+          next.asr_custom_key_masked = body.asr_custom_api_key.trim() ? "sk-asr-****9999" : null;
+        }
+        next.asr_configured =
+          next.asr_provider === "system"
+            ? true
+            : next.asr_provider === "deepseek"
+              ? Boolean(next.deepseek_key_configured)
+              : next.asr_provider === "bailian"
+                ? Boolean(next.configured)
+                : next.asr_provider === "openrouter"
+                  ? Boolean(next.openrouter_configured)
+                  : Boolean(next.asr_custom_configured);
+        this.demoOmniState = next;
+      }
+      return {
+        ok: true,
+        data: JSON.parse(JSON.stringify(this.demoOmniState)),
+      } as T;
+    }
+    if (path === "/api/omni/audition") {
+      const text = String(body.text ?? "你好呀，我是班尼！");
+      if ("speechSynthesis" in window && text) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(text);
+          u.lang = "zh-CN";
+          window.speechSynthesis.speak(u);
+        } catch {
+          // ignore headless restrictions
+        }
+      }
+      return {
+        ok: true,
+        data: {
+          completed: true,
+          voice: String(body.voice ?? this.demoOmniState.deepseek_tts_voice ?? "stella"),
+          provider: String(body.provider ?? this.demoOmniState.tts_provider ?? "deepseek"),
+          offline: true,
         },
       } as T;
     }

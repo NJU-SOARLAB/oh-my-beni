@@ -140,6 +140,10 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/omni/config", get(get_omni_config).post(post_omni_config))
         .route("/api/omni/audition", post(post_omni_audition))
         .route("/api/omni/v1/chat/completions", post(post_omni_chat_completions))
+        .route(
+            "/api/brain/{route}/v1/chat/completions",
+            post(post_brain_chat_completions),
+        )
         .route("/api/ros2/status", get(get_ros2_status))
         .route("/api/ros2/config", post(post_ros2_config))
         .route("/api/ros2/start", post(post_ros2_start))
@@ -2975,10 +2979,19 @@ async fn sync_dsh_model_for_cfg(dsh: &Arc<DshManager>, cfg: &crate::omni_realtim
         return;
     }
     let body = if cfg.voice_architecture == "layered" || cfg.voice_architecture == "asr_worker_tts" {
+        // The loopback base-provider routes only declare off/low/high; an undeclared level would
+        // make DSH reject the whole model switch and silently keep the previous provider.
+        let effort = if cfg.worker_reasoning_effort == "max"
+            && crate::omni_realtime::brain_upstream(cfg, &cfg.worker_provider).is_some()
+        {
+            "high"
+        } else {
+            cfg.worker_reasoning_effort.as_str()
+        };
         json!({
             "provider": cfg.worker_provider,
             "model": cfg.worker_model,
-            "reasoningEffort": cfg.worker_reasoning_effort
+            "reasoningEffort": effort
         })
     } else {
         json!({
@@ -3272,6 +3285,15 @@ async fn post_omni_chat_completions(
         .clone()
         .handle_chat_completions(st.core.clone(), headers, body)
         .await
+}
+
+async fn post_brain_chat_completions(
+    State(st): State<Arc<AppState>>,
+    AxumPath(route): AxumPath<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    st.omni.clone().handle_brain_proxy(route, headers, body).await
 }
 
 async fn get_ros2_status(State(st): State<Arc<AppState>>) -> Json<Value> {

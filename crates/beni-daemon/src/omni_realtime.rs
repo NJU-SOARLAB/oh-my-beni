@@ -118,6 +118,13 @@ pub const OMNI_VOICES: &[OmniVoiceOption] = &[
     OmniVoiceOption { id: "Chloe", name: "思怡", gender: "female", category: "foreign", style: "马来西亚语，白领" },
 ];
 
+/// System voices of `qwen-audio-3.0-tts-plus`, the only TTS model on Bailian Token Plan. Voice ids
+/// are model-specific and cannot be mixed with the 3.1 catalog below.
+pub const AUDIO30_PLUS_VOICES: &[OmniVoiceOption] = &[
+    OmniVoiceOption { id: "longanlingxin", name: "龙安灵心", gender: "female", category: "plain", style: "知心温暖" },
+    OmniVoiceOption { id: "longanlufeng", name: "龙安鲁风", gender: "male", category: "plain", style: "明亮开朗" },
+];
+
 /// Curated catalog of official Qwen Audio 3.1 voices (`qwen-audio-3.1-realtime-flash` & `qwen-audio-3.1-tts-flash`).
 pub const AUDIO31_VOICES: &[OmniVoiceOption] = &[
     // 普通话女声
@@ -485,6 +492,8 @@ pub struct OmniPublicStatus {
     pub gatekeeper_window_secs: u64,
     pub gemini_key_configured: bool,
     pub gemini_key_masked: Option<String>,
+    /// The Bailian key slot holds a Token Plan subscription key (`ws_base_url` on a token-plan host).
+    pub bailian_token_plan: bool,
     pub mailbox_ttl_secs: u64,
     pub mailbox_idle_coalesce_ms: u64,
     pub api_key_masked: Option<String>,
@@ -1947,12 +1956,17 @@ impl OmniRealtimeManager {
             gatekeeper_window_secs: cfg.gatekeeper_window_secs,
             gemini_key_configured: gemini_key.is_some(),
             gemini_key_masked: gemini_key.as_deref().map(mask_key),
+            bailian_token_plan: is_token_plan_url(&cfg.ws_base_url),
             mailbox_ttl_secs: cfg.mailbox_ttl_secs,
             mailbox_idle_coalesce_ms: cfg.mailbox_idle_coalesce_ms,
             api_key_masked: cfg.api_key.as_deref().map(mask_key),
             secret_path: cfg.secret_path.display().to_string(),
             voices: OMNI_VOICES,
-            tts_voices: AUDIO31_VOICES,
+            tts_voices: if is_token_plan_url(&cfg.ws_base_url) {
+                AUDIO30_PLUS_VOICES
+            } else {
+                AUDIO31_VOICES
+            },
             deepseek_voices: DEEPSEEK_VOICES,
             openrouter_voices: OPENROUTER_VOICE_PRESETS,
             kws: None,
@@ -3598,7 +3612,8 @@ impl OmniRealtimeManager {
         match cfg.asr_provider.as_str() {
             "deepseek" => self.transcribe_deepseek_pcm16k(&cfg, pcm_16k).await,
             "bailian" => {
-                if cfg.asr_bailian_mode == "http_batch" {
+                // Token Plan has no HTTP batch ASR; always use the hosted Realtime transcription.
+                if cfg.asr_bailian_mode == "http_batch" && !is_token_plan_url(&cfg.ws_base_url) {
                     self.transcribe_bailian_http_pcm16k(&cfg, pcm_16k).await
                 } else {
                     self.transcribe_bailian_ws_pcm16k(&cfg, pcm_16k).await
@@ -3727,6 +3742,10 @@ impl OmniRealtimeManager {
             bail!("录音太短，请至少说话 0.2 秒");
         }
         let cfg = self.config.read().await.clone();
+        if is_token_plan_url(&cfg.ws_base_url) {
+            // No HTTP batch ASR on Token Plan: retry over a fresh hosted Realtime session instead.
+            return self.transcribe_bailian_ws_pcm16k(&cfg, pcm_16k).await;
+        }
         self.transcribe_bailian_http_pcm16k(&cfg, pcm_16k).await
     }
 
@@ -3911,17 +3930,22 @@ impl OmniRealtimeManager {
             let ws_res: Result<WsConn> = match ready_warm {
                 Some(ws) => Ok(ws),
                 None => async {
+                    // Token Plan has no standalone ASR socket: host the transcription on its
+                    // Realtime model instead (same event stream from then on).
+                    let token_plan = is_token_plan_url(&cfg.ws_base_url);
+                    let (host_model, asr_model) = bailian_hosted_asr_models(&cfg.ws_base_url);
                     let mut fresh = open_ws_with_headers(
                         &cfg.ws_base_url,
-                        "qwen3-asr-flash-realtime",
+                        if token_plan { host_model } else { "qwen3-asr-flash-realtime" },
                         &api_key,
                         &[("OpenAI-Beta", "realtime=v1")],
                     )
                     .await?;
                     wait_for_event(&mut fresh, "session.created").await?;
-                    send_ws_json(
-                        &mut fresh,
-                        &json!({
+                    let session_update = if token_plan {
+                        hosted_asr_session_update(asr_model, &corpus_text)
+                    } else {
+                        json!({
                             "type": "session.update",
                             "session": {
                                 "input_audio_format": "pcm",
@@ -3932,9 +3956,9 @@ impl OmniRealtimeManager {
                                 },
                                 "turn_detection": null
                             }
-                        }),
-                    )
-                    .await?;
+                        })
+                    };
+                    send_ws_json(&mut fresh, &session_update).await?;
                     wait_for_event(&mut fresh, "session.updated").await?;
                     Ok(fresh)
                 }
@@ -4129,38 +4153,12 @@ impl OmniRealtimeManager {
             let (mut ws, reused) = match ws_opt.take() {
                 Some(pair) => pair,
                 None => {
-                    // Always host `qwen3-asr-flash-realtime` + `corpus.text` on `qwen3.8-omni-flash-realtime`
+                    // Always host the ASR model + `corpus.text` on a Realtime model
                     // (proven ~300ms warm ASR regardless of which model is picked for speaking).
-                    let mut fresh = open_ws(&cfg.ws_base_url, "qwen3.8-omni-flash-realtime", &api_key).await?;
+                    let (host_model, asr_model) = bailian_hosted_asr_models(&cfg.ws_base_url);
+                    let mut fresh = open_ws(&cfg.ws_base_url, host_model, &api_key).await?;
                     wait_for_event(&mut fresh, "session.created").await?;
-                    send_ws_json(
-                        &mut fresh,
-                        &json!({
-                            "type": "session.update",
-                            "session": {
-                                "modalities": ["text"],
-                                "turn_detection": null,
-                                "instructions": "",
-                                "input_audio_transcription": {
-                                    "model": "qwen3-asr-flash-realtime",
-                                    "corpus": { "text": corpus_text }
-                                },
-                                "audio": {
-                                    "input": {
-                                        "format": {
-                                            "type": "pcm",
-                                            "sample_rate": 16000,
-                                            "sample_format": "s16le",
-                                            "channels": 1,
-                                            "packing": "interleaved",
-                                            "channel_layout": "mono"
-                                        }
-                                    }
-                                }
-                            }
-                        }),
-                    )
-                    .await?;
+                    send_ws_json(&mut fresh, &hosted_asr_session_update(asr_model, &corpus_text)).await?;
                     wait_for_event(&mut fresh, "session.updated").await?;
                     (fresh, false)
                 }
@@ -4242,6 +4240,109 @@ impl OmniRealtimeManager {
     }
 
     /// OpenAI-compatible `POST /api/omni/v1/chat/completions` handler for DSH (`llm-pi-ai`).
+    /// Loopback OpenAI-compatible passthrough for the one-key base-provider brain routes
+    /// (`bailian`, which also covers Token Plan hosts, and `openrouter`). DSH only holds the per-boot bridge token;
+    /// the real provider key is injected here, so switching provider or key needs no DSH restart.
+    pub async fn handle_brain_proxy(
+        self: Arc<Self>,
+        route: String,
+        headers: HeaderMap,
+        body: bytes::Bytes,
+    ) -> Response {
+        let err = |status: StatusCode, kind: &str, msg: String| {
+            (
+                status,
+                axum::Json(json!({ "error": { "message": msg, "type": kind } })),
+            )
+                .into_response()
+        };
+        let auth = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth != format!("Bearer {}", self.bridge_token) {
+            return err(
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "Invalid brain bridge token".into(),
+            );
+        }
+        let cfg = self.config.read().await.clone();
+        let Some((url, key)) = brain_upstream(&cfg, &route) else {
+            return err(
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                format!("Unknown brain route: {route}"),
+            );
+        };
+        let Some(key) = key else {
+            return err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "configuration_error",
+                format!("尚未配置 {route} 的 API Key，请在 OhMyBeni 设置或新手引导中填写"),
+            );
+        };
+
+        static BRAIN_HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        // No total timeout: long streamed completions must not be cut off mid-answer.
+        let client = BRAIN_HTTP.get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(120))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        });
+        let mut upstream = match client
+            .post(&url)
+            .bearer_auth(key)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(route = %route, "brain proxy upstream request failed: {e}");
+                return err(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_error",
+                    format!("无法连接 {route} 上游: {e}"),
+                );
+            }
+        };
+        let status =
+            StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let content_type = upstream
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/json")
+            .to_string();
+        let (tx, rx) = mpsc::unbounded_channel::<std::result::Result<bytes::Bytes, std::io::Error>>();
+        tokio::spawn(async move {
+            loop {
+                match upstream.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if tx.send(Ok(chunk)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = tx.send(Err(std::io::Error::other(e)));
+                        break;
+                    }
+                }
+            }
+        });
+        Response::builder()
+            .status(status)
+            .header(axum::http::header::CONTENT_TYPE, content_type)
+            .header(axum::http::header::CACHE_CONTROL, "no-cache")
+            .body(Body::from_stream(UnboundedReceiverStream::new(rx)))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    }
+
     pub async fn handle_chat_completions(
         self: Arc<Self>,
         core: Arc<BeniCore>,
@@ -5356,6 +5457,8 @@ fn is_audio31_voice(voice: &str) -> bool {
     lower.ends_with("_v3.1")
         || lower.ends_with("_v3.6")
         || AUDIO31_VOICES.iter().any(|v| v.id.eq_ignore_ascii_case(voice))
+        // Token Plan's 3.0-plus voices use the same HTTP synthesizer endpoint.
+        || AUDIO30_PLUS_VOICES.iter().any(|v| v.id.eq_ignore_ascii_case(voice))
 }
 
 fn tts_31_http_url(ws_base_url: &str) -> Result<String> {
@@ -5573,6 +5676,74 @@ fn pcm16k_to_wav_bytes(pcm16k_le: &[u8]) -> Vec<u8> {
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend_from_slice(pcm16k_le);
     wav
+}
+
+/// Bailian Token Plan is served from dedicated `token-plan.*` hosts with its own model names
+/// (`qwen-audio-3.0-*`); everything else about the account behaves like standard Bailian, so it
+/// reuses the Bailian key slot and is told apart by the configured host.
+pub(crate) fn is_token_plan_url(ws_base_url: &str) -> bool {
+    reqwest::Url::parse(ws_base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.starts_with("token-plan.")))
+        .unwrap_or(false)
+}
+
+/// `(realtime host model, transcription model)` for ASR sessions hosted on a Realtime socket.
+/// Token Plan only transcribes through `qwen-audio-3.0-realtime-plus` (no HTTP batch endpoint and
+/// no standalone ASR socket), verified against the live endpoint on 2026-12-03.
+fn bailian_hosted_asr_models(ws_base_url: &str) -> (&'static str, &'static str) {
+    if is_token_plan_url(ws_base_url) {
+        ("qwen-audio-3.0-realtime-plus", "qwen-audio-3.0-asr-flash")
+    } else {
+        ("qwen3.8-omni-flash-realtime", "qwen3-asr-flash-realtime")
+    }
+}
+
+/// `session.update` for a transcription-only session hosted on a Realtime model.
+fn hosted_asr_session_update(asr_model: &str, corpus_text: &str) -> Value {
+    json!({
+        "type": "session.update",
+        "session": {
+            "modalities": ["text"],
+            "turn_detection": null,
+            "instructions": "",
+            "input_audio_transcription": {
+                "model": asr_model,
+                "corpus": { "text": corpus_text }
+            },
+            "audio": {
+                "input": {
+                    "format": {
+                        "type": "pcm",
+                        "sample_rate": 16000,
+                        "sample_format": "s16le",
+                        "channels": 1,
+                        "packing": "interleaved",
+                        "channel_layout": "mono"
+                    }
+                }
+            }
+        }
+    })
+}
+
+const OPENROUTER_CHAT_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
+
+/// Resolve `(chat completions URL, API key)` for a base-provider brain route; `None` = unknown route.
+pub(crate) fn brain_upstream(cfg: &OmniConfig, route: &str) -> Option<(String, Option<String>)> {
+    let clean = |k: &Option<String>| k.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match route {
+        "bailian" => Some((
+            bailian_compatible_chat_url(&cfg.ws_base_url)
+                .unwrap_or_else(|_| "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions".into()),
+            clean(&cfg.api_key),
+        )),
+        "openrouter" => Some((
+            OPENROUTER_CHAT_URL.into(),
+            resolve_openrouter_api_key(cfg).map(|(k, _)| k),
+        )),
+        _ => None,
+    }
 }
 
 pub fn bailian_compatible_chat_url(ws_base_url: &str) -> Result<String> {
@@ -6032,6 +6203,13 @@ mod tests {
         assert!(!is_audio31_model("qwen3.8-omni-flash-realtime"));
         assert!(is_audio31_voice("longanwen_v3.1"));
         assert!(!is_audio31_voice("Serena"));
+        assert!(is_audio31_voice("longanlingxin"));
+        assert!(is_token_plan_url("wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"));
+        assert!(!is_token_plan_url("wss://dashscope.aliyuncs.com/api-ws/v1/realtime"));
+        assert_eq!(
+            bailian_hosted_asr_models("wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"),
+            ("qwen-audio-3.0-realtime-plus", "qwen-audio-3.0-asr-flash")
+        );
 
         let cfg = OmniConfig {
             model: "qwen-audio-3.1-realtime-flash".into(),

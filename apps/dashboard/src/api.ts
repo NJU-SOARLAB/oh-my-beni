@@ -175,6 +175,22 @@ export interface RegistryData {
   topics: RegistryTopicSpec[];
 }
 
+export interface LanEndpoint {
+  ip: string;
+  url: string;
+  primary: boolean;
+}
+
+export interface ServerNetworkInfo {
+  bind_host: string;
+  port: number;
+  lan_enabled: boolean;
+  local_url: string;
+  primary_lan_url: string | null;
+  lan_urls: LanEndpoint[];
+  hostname: string | null;
+}
+
 export interface CredentialsSettingsData {
   credentials_path: string;
   exists: boolean;
@@ -191,6 +207,28 @@ export interface CredentialsSettingsData {
   enable_stereo: boolean;
   zigzag_robot_status: boolean;
   suppress_onboard_ego?: boolean;
+  speech_body_sway?: boolean;
+  silent_action_loop?: boolean;
+}
+
+export interface SoulSettingsData {
+  path: string;
+  exists: boolean;
+  is_customized: boolean;
+  robot_name: string;
+  content: string;
+  default_content: string;
+  updated_at_ms?: number | null;
+  silent_action_loop: boolean;
+}
+
+export interface KwsEngineStatus {
+  compiled_with_sherpa: boolean;
+  kws_ready: boolean;
+  neural_vad_ready: boolean;
+  engine: string;
+  model_dir?: string | null;
+  active_keywords: string[];
 }
 
 export interface SaveCredentialsResponse {
@@ -208,7 +246,7 @@ export interface DshUdsClientInfo {
 }
 
 export interface DshStatusSnapshot {
-  mode: "managed" | "external" | "stopped";
+  mode: "managed" | "embedded" | "external" | "stopped";
   state: "stopped" | "bootstrapping" | "starting" | "running" | "error";
   dsh_bin?: string | null;
   dsh_version?: string | null;
@@ -259,6 +297,7 @@ export interface DshConsoleItem {
   id?: string;
   toolName?: string | null;
   outcome?: string | null;
+  coalescedCount?: number;
 }
 
 export interface DshConsoleModel {
@@ -302,13 +341,73 @@ export interface OmniVoiceOption {
 export type WakeMode = "wake_word" | "continuous" | "manual";
 export type VoiceArchitecture = "layered" | "asr_worker_tts" | "omni_direct";
 export type WorkerReasoningEffort = "off" | "low" | "high" | "max";
+export type TtsProvider = "deepseek" | "system" | "bailian" | "openrouter" | "custom";
+export type TtsAudioFormat = "pcm" | "wav" | "mp3";
+export type AsrProvider = "deepseek" | "system" | "bailian" | "openrouter" | "custom";
+export type AsrBailianMode = "realtime_stream" | "http_batch";
+export type GatekeeperBackend = "deepseek" | "gemini_audio" | "deterministic_only";
+export type GatekeeperAction = "IGNORE" | "BACKCHANNEL" | "INTERRUPT_AND_DISPATCH" | "DISPATCH";
+
+export interface SystemTtsVoiceInfo {
+  name: string;
+  identifier: string;
+  quality: string;
+  is_neural: boolean;
+}
+
+export interface SystemVoiceStatus {
+  system_tts_available: boolean;
+  system_asr_available: boolean;
+  use_system_tts: boolean;
+  use_system_asr: boolean;
+  system_tts_voice?: SystemTtsVoiceInfo | null;
+}
+
+export interface OmniAuditionResponse {
+  ok: boolean;
+  data: {
+    completed: boolean;
+    voice?: string;
+    provider?: string;
+    offline?: boolean;
+    audio_wav_base64?: string;
+  };
+}
 
 export interface OmniPublicStatus {
-  robot_name?: string;
   configured: boolean;
   provider: string;
   model: string;
   voice_architecture: VoiceArchitecture;
+  tts_provider: TtsProvider;
+  asr_provider: AsrProvider;
+  asr_configured: boolean;
+  asr_bailian_mode: AsrBailianMode;
+  asr_openrouter_base_url: string;
+  asr_openrouter_model: string;
+  asr_custom_base_url: string;
+  asr_custom_configured: boolean;
+  asr_custom_key_masked?: string | null;
+  asr_custom_model: string;
+  asr_custom_language: string;
+  deepseek_tts_voice: string;
+  deepseek_key_configured: boolean;
+  deepseek_key_masked?: string | null;
+  deepseek_key_source?: "custom" | "env" | "app_secret" | "dsh_credentials" | null;
+  system_tts_voice: string;
+  openrouter_base_url: string;
+  openrouter_configured: boolean;
+  openrouter_key_masked?: string | null;
+  openrouter_key_source?: "custom" | "env" | "dsh_credentials" | null;
+  openrouter_model: string;
+  openrouter_voice: string;
+  openrouter_format: TtsAudioFormat;
+  custom_tts_base_url: string;
+  custom_tts_configured: boolean;
+  custom_tts_key_masked?: string | null;
+  custom_tts_model: string;
+  custom_tts_voice: string;
+  custom_tts_format: TtsAudioFormat;
   tts_model: string;
   tts_voice: string;
   worker_provider: string;
@@ -320,16 +419,31 @@ export interface OmniPublicStatus {
   speaker_volume: number;
   wake_mode: WakeMode;
   wake_words: string[];
+  robot_name?: string;
   awake_window_secs: number;
   wake_reply_text: string;
   vad_threshold: number;
   vad_silence_ms: number;
   mute_while_speaking: boolean;
   barge_in_mode: "on" | "shadow" | "off";
+  gatekeeper_enabled: boolean;
+  gatekeeper_backend: GatekeeperBackend;
+  gatekeeper_model: string;
+  gatekeeper_timeout_ms: number;
+  gatekeeper_window_secs: number;
+  gemini_key_configured: boolean;
+  gemini_key_masked?: string | null;
+  /** The Bailian key slot holds a Token Plan subscription key (token-plan host). */
+  bailian_token_plan?: boolean;
+  mailbox_ttl_secs: number;
+  mailbox_idle_coalesce_ms: number;
   api_key_masked?: string | null;
   secret_path: string;
   voices: OmniVoiceOption[];
   tts_voices: OmniVoiceOption[];
+  deepseek_voices: OmniVoiceOption[];
+  openrouter_voices: OmniVoiceOption[];
+  kws?: KwsEngineStatus | null;
 }
 
 export interface Ros2PersistedConfig {
@@ -510,9 +624,85 @@ export interface AecTelemetry {
   barge_in_count: number;
 }
 
-export type GatekeeperAction = "IGNORE" | "BACKCHANNEL" | "INTERRUPT_AND_DISPATCH" | "DISPATCH";
-
 export type VoiceprintMode = "off" | "tag_only" | "whitelist";
+
+export interface VoiceprintMemberSummary {
+  id: string;
+  name: string;
+  role: string;
+  sample_count: number;
+  median_f0_hz: number;
+  self_baseline: number;
+  avg_quality: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface SpeakerScore {
+  member_id: string;
+  name: string;
+  role: string;
+  score: number;
+  raw_score: number;
+}
+
+export interface SpeakerMatchInfo {
+  mode: VoiceprintMode;
+  allowed: boolean;
+  matched: boolean;
+  speaker_id?: string | null;
+  speaker_name?: string | null;
+  speaker_role?: string | null;
+  score: number;
+  second_score?: number | null;
+  threshold: number;
+  latency_ms: number;
+  duration_ms: number;
+  voiced_ms: number;
+  fast_stop_exempt: boolean;
+  empty_whitelist_bypass: boolean;
+  candidates: SpeakerScore[];
+}
+
+export interface VoiceprintMatchTelemetry {
+  ts_ms: number;
+  source: string;
+  mode: VoiceprintMode;
+  allowed: boolean;
+  matched: boolean;
+  blocked: boolean;
+  speaker_id?: string | null;
+  speaker_name?: string | null;
+  speaker_role?: string | null;
+  score: number;
+  threshold: number;
+  latency_ms: number;
+  voiced_ms: number;
+  candidates: SpeakerScore[];
+}
+
+export interface VoiceprintPublicStatus {
+  engine: string;
+  mode: VoiceprintMode;
+  threshold: number;
+  fast_stop_exempt: boolean;
+  secret_path: string;
+  member_count: number;
+  members: VoiceprintMemberSummary[];
+  last_match?: VoiceprintMatchTelemetry | null;
+}
+
+export interface EnrollVoiceprintResult {
+  member: VoiceprintMemberSummary;
+  sample_count: number;
+  quality_score: number;
+  voiced_ms: number;
+  duration_ms: number;
+  estimated_f0_hz: number;
+  peak_rms: number;
+  recommended_more_samples: number;
+  data: VoiceprintPublicStatus;
+}
 
 export interface GatekeeperDecisionRecord {
   id: string;
@@ -529,6 +719,65 @@ export interface GatekeeperDecisionRecord {
   latency_ms: number;
   fast_track: boolean;
   fallback: boolean;
+}
+
+export interface GatekeeperCounters {
+  ignored: number;
+  backchannel: number;
+  dispatched: number;
+  interrupted: number;
+  fast_track: number;
+  fallback: number;
+}
+
+export interface GatekeeperAmbientEntry {
+  ts_ms: number;
+  speaker?: string | null;
+  speaker_role?: string | null;
+  text: string;
+}
+
+export interface MailboxStatusSnapshot {
+  online?: boolean;
+  pendingCount: number;
+  pending?: Array<{
+    text: string;
+    speaker?: string | null;
+    tone?: string | null;
+    priority: string;
+    receivedAtMs: number;
+  }>;
+  config: {
+    ttlMs?: number;
+    ttlSecs?: number;
+    idleCoalesceMs: number;
+    maxPending?: number;
+    maxBuffered?: number;
+  };
+  stats: {
+    enqueued: number;
+    flushedTurns: number;
+    coalescedUtterances: number;
+    droppedExpired: number;
+    droppedOverflow: number;
+    preemptions: number;
+  };
+}
+
+export interface GatekeeperStatusSnapshot {
+  enabled: boolean;
+  backend: GatekeeperBackend;
+  model: string;
+  timeout_ms: number;
+  window_secs: number;
+  mailbox_ttl_secs: number;
+  mailbox_idle_coalesce_ms: number;
+  counters: GatekeeperCounters;
+  ambient_count: number;
+  main_turn_count: number;
+  recent_decisions: GatekeeperDecisionRecord[];
+  ambient_window: GatekeeperAmbientEntry[];
+  mailbox?: MailboxStatusSnapshot;
 }
 
 export interface MailboxPromptAck {
@@ -708,6 +957,162 @@ export async function enrollWakeSample(
     recommended_vad: json.recommended_vad ?? 0.012,
     data: json.data,
   };
+}
+
+export async function getVoiceSpeakers(): Promise<VoiceprintPublicStatus> {
+  const res = await apiRequest<{ data: VoiceprintPublicStatus }>("/api/voice/speakers");
+  return res.data;
+}
+
+export async function updateVoiceSpeakersConfig(
+  patch: { mode?: VoiceprintMode; threshold?: number; fast_stop_exempt?: boolean },
+  role: UiRole = "debug",
+): Promise<VoiceprintPublicStatus> {
+  const res = await apiRequest<{ data: VoiceprintPublicStatus }>("/api/voice/speakers/config", {
+    method: "POST",
+    role,
+    body: patch,
+  });
+  return res.data;
+}
+
+export async function updateVoiceSpeaker(
+  id: string,
+  patch: { name?: string; role?: string },
+  uiRole: UiRole = "debug",
+): Promise<VoiceprintPublicStatus> {
+  const res = await apiRequest<{ data: VoiceprintPublicStatus }>(
+    `/api/voice/speakers/${encodeURIComponent(id)}`,
+    {
+      method: "POST",
+      role: uiRole,
+      body: patch,
+    },
+  );
+  return res.data;
+}
+
+export async function deleteVoiceSpeaker(
+  id: string,
+  uiRole: UiRole = "debug",
+): Promise<VoiceprintPublicStatus> {
+  const res = await apiRequest<{ data: VoiceprintPublicStatus }>(
+    `/api/voice/speakers/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+      role: uiRole,
+    },
+  );
+  return res.data;
+}
+
+export async function enrollVoiceSpeakerSample(
+  pcm16k: ArrayBuffer,
+  opts: { id?: string; name: string; role?: string; replace?: boolean },
+  uiRole: UiRole = "debug",
+): Promise<EnrollVoiceprintResult> {
+  if (demoModeActive) {
+    return demoEngine.handleApi<EnrollVoiceprintResult>("/api/voice/speakers/enroll", {
+      method: "POST",
+      role: uiRole,
+      body: opts,
+    });
+  }
+  const base = getDaemonBaseUrl();
+  const params = new URLSearchParams();
+  if (opts.id) params.set("id", opts.id);
+  if (opts.name) params.set("name", opts.name);
+  if (opts.role) params.set("role", opts.role);
+  if (opts.replace) params.set("replace", "true");
+  const res = await fetch(`${base}/api/voice/speakers/enroll?${params.toString()}`, {
+    method: "POST",
+    headers: {
+      "content-type": "audio/pcm",
+      "x-beni-role": uiRole,
+    },
+    body: pcm16k,
+  });
+  const json = (await res.json()) as { ok?: boolean; error?: string } & Partial<EnrollVoiceprintResult>;
+  if (!res.ok || json.ok === false || !json.data || !json.member) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return {
+    member: json.member,
+    sample_count: json.sample_count ?? json.member.sample_count,
+    quality_score: json.quality_score ?? 80,
+    voiced_ms: json.voiced_ms ?? 1500,
+    duration_ms: json.duration_ms ?? 2500,
+    estimated_f0_hz: json.estimated_f0_hz ?? json.member.median_f0_hz,
+    peak_rms: json.peak_rms ?? 0.1,
+    recommended_more_samples: json.recommended_more_samples ?? 0,
+    data: json.data,
+  };
+}
+
+export async function verifyVoiceSpeakerSample(
+  pcm16k: ArrayBuffer,
+  uiRole: UiRole = "debug",
+): Promise<{ data: SpeakerMatchInfo; status: VoiceprintPublicStatus }> {
+  if (demoModeActive) {
+    return demoEngine.handleApi<{ data: SpeakerMatchInfo; status: VoiceprintPublicStatus }>(
+      "/api/voice/speakers/verify",
+      { method: "POST", role: uiRole },
+    );
+  }
+  const base = getDaemonBaseUrl();
+  const res = await fetch(`${base}/api/voice/speakers/verify`, {
+    method: "POST",
+    headers: {
+      "content-type": "audio/pcm",
+      "x-beni-role": uiRole,
+    },
+    body: pcm16k,
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    data?: SpeakerMatchInfo;
+    status?: VoiceprintPublicStatus;
+  };
+  if (!res.ok || json.ok === false || !json.data || !json.status) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return { data: json.data, status: json.status };
+}
+
+export async function getVoiceGatekeeperStatus(): Promise<GatekeeperStatusSnapshot> {
+  const res = await apiRequest<{ data: GatekeeperStatusSnapshot }>("/api/voice/gatekeeper");
+  return res.data;
+}
+
+export async function updateVoiceGatekeeperConfig(
+  patch: {
+    gatekeeper_enabled?: boolean;
+    gatekeeper_backend?: GatekeeperBackend;
+    gatekeeper_model?: string;
+    gatekeeper_timeout_ms?: number;
+    gatekeeper_window_secs?: number;
+    gemini_api_key?: string;
+    mailbox_ttl_secs?: number;
+    mailbox_idle_coalesce_ms?: number;
+  },
+  role: UiRole = "debug",
+): Promise<GatekeeperStatusSnapshot> {
+  const res = await apiRequest<{ data: GatekeeperStatusSnapshot }>("/api/voice/gatekeeper/config", {
+    method: "POST",
+    role,
+    body: patch,
+  });
+  return res.data;
+}
+
+export async function clearVoiceGatekeeperLog(role: UiRole = "debug"): Promise<GatekeeperStatusSnapshot> {
+  const res = await apiRequest<{ data: GatekeeperStatusSnapshot }>("/api/voice/gatekeeper/clear", {
+    method: "POST",
+    role,
+    body: {},
+  });
+  return res.data;
 }
 
 export async function apiRequest<T = unknown>(

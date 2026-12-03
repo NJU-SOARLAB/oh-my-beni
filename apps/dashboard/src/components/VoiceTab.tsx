@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   apiRequest,
-  getDaemonBaseUrl,
   HEIGHT_CROUCH,
   HEIGHT_STAND,
   type DashboardSnapshot,
@@ -12,9 +12,18 @@ import {
   type UiRole,
 } from "../api";
 import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
+import type { VoiceQuickMicController } from "../hooks/useVoiceQuickMic";
+import {
+  requestOrientationLock,
+  triggerHaptic,
+  useMobilePrefs,
+  useViewportProfile,
+} from "../platformBridge";
 import { AgentConsole } from "./AgentConsole";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { LedRing } from "./LedRing";
+import { LiveCameraView } from "./LiveCameraView";
+import { TouchJoystick, type StickVector } from "./TouchJoystick";
 import { Icon, Segmented, StatusDot, type ColorMode } from "./ui";
 
 interface VoiceTabProps {
@@ -24,6 +33,9 @@ interface VoiceTabProps {
   demoMode: boolean;
   omni: OmniPublicStatus | null;
   handsFree: HandsFreeVoiceState;
+  quickMic?: VoiceQuickMicController;
+  phonePane?: "drive" | "agent";
+  onPhonePaneChange?: (next: "drive" | "agent") => void;
   dshStatus: DshStatusSnapshot | null;
   onDshStatusChange: (next: DshStatusSnapshot) => void;
   onOpenFullAgent: (sessionId?: string | null) => void;
@@ -32,7 +44,9 @@ interface VoiceTabProps {
   onActiveSessionChange?: (sessionId: string | null) => void;
   notify: (msg: string) => void;
   onOpenSettings?: () => void;
-  onConnectMock?: () => void;
+  onTriggerEstop?: () => void;
+  onToggleSafetyLock?: () => void;
+  safetyBusy?: boolean;
 }
 
 interface BrowserSpeechRecognition {
@@ -223,6 +237,18 @@ const GLYPHS = {
       <circle cx="12" cy="10.5" r="2.2" />
     </>
   ),
+  fitFill: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M7 12h10M14.5 9.5 17 12l-2.5 2.5M9.5 9.5 7 12l2.5 2.5" />
+    </>
+  ),
+  fitContain: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <rect x="7" y="7.5" width="10" height="9" rx="1" />
+    </>
+  ),
 };
 
 const Glyph: React.FC<{ name: keyof typeof GLYPHS; size?: number }> = ({ name, size = 14 }) => (
@@ -266,17 +292,6 @@ const PostureGlyph: React.FC<{ posture: PostureState }> = ({ posture }) => {
 
 const POSTURE_OSD: Record<PostureState, string> = { stowed: "STOWED", crouch: "CROUCH", stand: "STAND" };
 
-/** Keys mirrored by the on-screen `键盘状态` strip, in reading order. */
-const OSD_KEYS: Array<[code: string, legend: string]> = [
-  ["KeyW", "W"],
-  ["KeyA", "A"],
-  ["KeyS", "S"],
-  ["KeyD", "D"],
-  ["Shift", "Shift"],
-  ["KeyC", "C"],
-  ["Space", "Space"],
-];
-
 /** Frames lost to `object-fit: cover` below this fraction are worth a full-bleed hero; beyond it we letterbox. */
 const MAX_COVER_CROP = 0.12;
 
@@ -289,42 +304,46 @@ const signed = (n: number, digits = 1) => {
 };
 
 /**
- * Circular artificial horizon. `pitchDeg` follows the odometry convention (positive = nose down, same as
- * the 3D twin), so a positive pitch raises the horizon; positive roll (right side down) tilts it left.
+ * Translucent vector artificial horizon — stays unobtrusive over live camera video in every mode.
+ * `pitchDeg` follows odometry convention (positive = nose down), so positive pitch raises the horizon.
  */
-const AttitudeBall: React.FC<{ rollDeg: number; pitchDeg: number }> = ({ rollDeg, pitchDeg }) => {
+const AttitudeBall: React.FC<{ rollDeg: number; pitchDeg: number; size?: number }> = ({
+  rollDeg,
+  pitchDeg,
+  size,
+}) => {
+  const uid = useId().replace(/:/g, "");
+  const clipId = `pfd-clip-${uid}`;
   const PX_PER_DEG = 1.45;
   const roll = Math.max(-90, Math.min(90, finite(rollDeg)));
   const shift = -Math.max(-26, Math.min(26, finite(pitchDeg))) * PX_PER_DEG;
   return (
-    <svg className="pfd" viewBox="-54 -54 108 108" role="img" aria-label="姿态仪">
+    <svg
+      className="pfd"
+      style={size ? { width: size, height: size } : undefined}
+      viewBox="-54 -54 108 108"
+      role="img"
+      aria-label="姿态仪"
+    >
       <defs>
-        <clipPath id="pfd-clip">
+        <clipPath id={clipId}>
           <circle r="44" />
         </clipPath>
-        <linearGradient id="pfd-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#2f6fb1" />
-          <stop offset="1" stopColor="#6aa5d8" />
-        </linearGradient>
-        <linearGradient id="pfd-earth" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#9a6238" />
-          <stop offset="1" stopColor="#6b4124" />
-        </linearGradient>
       </defs>
-      <g clipPath="url(#pfd-clip)">
+      <g clipPath={`url(#${clipId})`}>
         <g transform={`rotate(${(-roll).toFixed(2)}) translate(0 ${shift.toFixed(2)})`}>
-          <rect x="-140" y="-240" width="280" height="240" fill="url(#pfd-sky)" />
-          <rect x="-140" y="0" width="280" height="240" fill="url(#pfd-earth)" />
-          <line x1="-140" x2="140" y1="0" y2="0" stroke="#ffffff" strokeWidth="1.3" />
+          <rect x="-140" y="-240" width="280" height="240" fill="rgba(56, 126, 198, 0.18)" />
+          <rect x="-140" y="0" width="280" height="240" fill="rgba(166, 108, 66, 0.22)" />
+          <line x1="-140" x2="140" y1="0" y2="0" stroke="rgba(255,255,255,0.8)" strokeWidth="1.35" />
           {[-20, -10, 10, 20].map((d) => (
-            <g key={d} stroke="#ffffff" strokeWidth="1" opacity="0.92">
+            <g key={d} stroke="rgba(255,255,255,0.68)" strokeWidth="1">
               <line x1="-11" x2="11" y1={-d * PX_PER_DEG} y2={-d * PX_PER_DEG} />
               <text
                 x="15"
                 y={-d * PX_PER_DEG + 2.6}
                 fontSize="7"
                 fontWeight="600"
-                fill="#ffffff"
+                fill="rgba(255,255,255,0.78)"
                 stroke="none"
               >
                 {Math.abs(d)}
@@ -338,33 +357,35 @@ const AttitudeBall: React.FC<{ rollDeg: number; pitchDeg: number }> = ({ rollDeg
               x2="5.5"
               y1={-d * PX_PER_DEG}
               y2={-d * PX_PER_DEG}
-              stroke="#ffffff"
+              stroke="rgba(255,255,255,0.45)"
               strokeWidth="0.9"
-              opacity="0.75"
             />
           ))}
         </g>
       </g>
-      {/* Fixed bank scale + bezel */}
-      <circle r="44" fill="none" stroke="rgba(255,255,255,0.72)" strokeWidth="1.5" />
+      {/* Translucent bank scale + hairline bezel */}
+      <circle r="44" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.4" />
       {[-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60].map((a) => (
         <line
           key={a}
           x1="0"
           x2="0"
           y1="-44"
-          y2={a % 30 === 0 ? -50.5 : -48}
-          stroke="#ffffff"
-          strokeWidth={a === 0 ? 1.6 : 1}
-          opacity="0.85"
+          y2={a % 30 === 0 ? -50 : -47.5}
+          stroke="rgba(255,255,255,0.62)"
+          strokeWidth={a === 0 ? 1.5 : 0.9}
           transform={`rotate(${a})`}
         />
       ))}
       {/* Roll pointer rides with the horizon */}
-      <path d="M0 -43 -3.6 -36.5h7.2Z" fill="#ffffff" transform={`rotate(${(-roll).toFixed(2)})`} />
+      <path
+        d="M0 -43 -3.4 -36.8h6.8Z"
+        fill="rgba(255,255,255,0.88)"
+        transform={`rotate(${(-roll).toFixed(2)})`}
+      />
       {/* Fixed robot datum */}
       <g stroke="#ffb38f" strokeWidth="2.4" strokeLinecap="round" fill="none">
-        <path d="M-24 0h11l4 4.5M24 0h-11l-4 4.5" />
+        <path d="M-22 0h10l3.8 4.2M22 0h-10l-3.8 4.2" />
       </g>
       <circle r="1.9" fill="#ffb38f" />
     </svg>
@@ -416,6 +437,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   demoMode,
   omni,
   handsFree,
+  quickMic,
+  phonePane = "drive",
   dshStatus,
   onDshStatusChange,
   onOpenFullAgent,
@@ -424,17 +447,29 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   onActiveSessionChange,
   notify,
   onOpenSettings,
-  onConnectMock,
+  onTriggerEstop,
+  onToggleSafetyLock,
+  safetyBusy = false,
 }) => {
+  // Mobile preferences & responsive viewport profile
+  const [mobilePrefs, setMobilePrefs] = useMobilePrefs();
+  const viewport = useViewportProfile();
+
   // Cockpit stage, OSD & deck sub-panel
   const [stageView, setStageView] = useState<StageView>("main");
   const [panelTab, setPanelTab] = useState<PanelTab>("mode");
   const [hudEnabled, setHudEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hudDrivingOpen, setHudDrivingOpen] = useState(false);
+  const [ipadAgentOpen, setIpadAgentOpen] = useState(true);
+  const [hudAgentOpen, setHudAgentOpen] = useState(false);
+  const [touchExtrasOpen, setTouchExtrasOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const [frameSize, setFrameSize] = useState<{ w: number; h: number } | null>(null);
+  const autoEnteredHudRef = useRef(false);
+  const landscapeDismissedRef = useRef(false);
 
   // Camera preview & visual tracking state
   const [camera, setCamera] = useState<CameraId>("main");
@@ -443,6 +478,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const [previewRequested, setPreviewRequested] = useState<boolean>(false);
   const [tracking, setTracking] = useState(false);
   const [fps, setFps] = useState<number | null>(null);
+  const [streamFps, setStreamFps] = useState<number | null>(null);
   /** Decoded frames arrived within the last few seconds (hysteresis so one stalled second never flips the stage). */
   const [framesFlowing, setFramesFlowing] = useState(false);
 
@@ -451,11 +487,15 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const [controlOrientation, setControlOrientation] = useState<number>(2);
   const [kbdActive, setKbdActive] = useState(false);
   const [pressed, setPressed] = useState<ReadonlySet<string>>(() => new Set());
+  const [stickBoost, setStickBoost] = useState(false);
   const [jumping, setJumping] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [rawOpen, setRawOpen] = useState(false);
   const kbdKeysRef = useRef<Set<string>>(new Set());
   const ptrKeysRef = useRef<Set<string>>(new Set());
+  const moveStickRef = useRef<StickVector>({ x: 0, y: 0 });
+  const gimbalStickRef = useRef<StickVector>({ x: 0, y: 0 });
+  const stickBoostRef = useRef(false);
 
   // Direct voice & speaker state
   const [sayText, setSayText] = useState("你好呀！我是你的机器人好朋友班尼，很高兴认识你！");
@@ -584,7 +624,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const jumpTimerRef = useRef<number | null>(null);
   const lastToastRef = useRef({ msg: "", at: 0 });
 
-  const boosting = canDrive && !safetyLocked && pressed.has("Shift");
+  const boosting = canDrive && !safetyLocked && (pressed.has("Shift") || stickBoost);
+  const useJoystickDeck =
+    mobilePrefs.driveControlMode === "joystick" ||
+    (mobilePrefs.driveControlMode === "auto" && (viewport.isTouch || viewport.width <= 900));
+  const displayFps = streamFps !== null && streamFps > 0 ? streamFps : fps;
+  const forceRotate90 = hudDrivingOpen && viewport.layoutClass === "phone" && viewport.height > viewport.width;
 
   useEffect(() => {
     const el = chatRef.current;
@@ -663,7 +708,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     return () => clearInterval(t);
   }, [camera, connected, useStream, demoMode, previewLive]);
 
-  // Measured stream FPS from the decoded-frame counter (1 s window)
+  // Measured stream FPS from the decoded-frame counter (1 s window, ignoring initial hydration jumps)
   useEffect(() => {
     setFps(null);
     setFramesFlowing(false);
@@ -672,10 +717,18 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     let idleTicks = 0;
     const iv = window.setInterval(() => {
       const now = performance.now();
-      const df = activeFramesRef.current - last.frames;
+      const cur = activeFramesRef.current;
+      // Guard against first WebSocket snapshot hydrating cumulative count from 0 -> 7000+
+      if (last.frames === 0 && cur > 120) {
+        last = { frames: cur, t: now };
+        setFramesFlowing(true);
+        return;
+      }
+      const df = cur - last.frames;
       const dt = (now - last.t) / 1000;
-      last = { frames: activeFramesRef.current, t: now };
-      setFps(df >= 0 && dt > 0 ? Math.round(df / dt) : null);
+      last = { frames: cur, t: now };
+      const rate = df >= 0 && dt > 0 ? Math.round(df / dt) : null;
+      setFps(rate !== null && rate <= 120 ? rate : null);
       if (df > 0) {
         idleTicks = 0;
         setFramesFlowing(true);
@@ -707,27 +760,96 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     setPressed(new Set([...kbdKeysRef.current, ...ptrKeysRef.current]));
   }, []);
 
+  const clearSticks = useCallback(() => {
+    moveStickRef.current = { x: 0, y: 0 };
+    gimbalStickRef.current = { x: 0, y: 0 };
+    if (stickBoostRef.current) {
+      stickBoostRef.current = false;
+      setStickBoost(false);
+    }
+  }, []);
+
   const clearKeys = useCallback(() => {
+    clearSticks();
     if (kbdKeysRef.current.size === 0 && ptrKeysRef.current.size === 0) return;
     kbdKeysRef.current.clear();
     ptrKeysRef.current.clear();
     setPressed(new Set());
+  }, [clearSticks]);
+
+  const openDrivingHud = useCallback((auto = false) => {
+    autoEnteredHudRef.current = auto;
+    setHudDrivingOpen(true);
+    triggerHaptic("medium");
+    if (!auto) requestOrientationLock("landscape");
   }, []);
 
-  /** Current WASD / IJKL vector; physical keys are full-scale, on-screen keycaps are gentler. */
+  const closeDrivingHud = useCallback(() => {
+    if (viewport.isPhoneLandscape) {
+      landscapeDismissedRef.current = true;
+    }
+    autoEnteredHudRef.current = false;
+    setHudDrivingOpen(false);
+    clearSticks();
+    requestOrientationLock("auto");
+  }, [viewport.isPhoneLandscape, clearSticks]);
+
+  // Optional auto-enter Driving HUD on phone landscape rotation (opt-in via Settings, default OFF)
+  useEffect(() => {
+    if (!viewport.isPhoneLandscape) {
+      landscapeDismissedRef.current = false;
+      if (autoEnteredHudRef.current && hudDrivingOpen) {
+        autoEnteredHudRef.current = false;
+        setHudDrivingOpen(false);
+        clearSticks();
+      }
+      return;
+    }
+    if (mobilePrefs.autoLandscapeHud && !hudDrivingOpen && !landscapeDismissedRef.current) {
+      openDrivingHud(true);
+    }
+  }, [viewport.isPhoneLandscape, mobilePrefs.autoLandscapeHud, hudDrivingOpen, openDrivingHud, clearSticks]);
+
+  // Lock page scroll & allow Esc exit when Fullscreen FPS Cockpit is open
+  useEffect(() => {
+    if (!hudDrivingOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === "Escape" && !e.shiftKey) {
+        closeDrivingHud();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [hudDrivingOpen, closeDrivingHud]);
+
+  /**
+   * Combined FPS dual-stick + keyboard vector:
+   * - Left stick: movement (forward/backward + fallback steering when right stick X is idle)
+   * - Right stick: FPS direction/look (turns robot heading + pans/tilts gimbal)
+   */
   const intentVector = (): JoystickIntent => {
     const w = (code: string) =>
       kbdKeysRef.current.has(code) ? 1 : ptrKeysRef.current.has(code) ? POINTER_DRIVE_SCALE : 0;
+    const mergeAxis = (k: number, s: number) =>
+      Math.max(-1, Math.min(1, Math.abs(s) > Math.abs(k) ? s : k));
+    const stickTurn =
+      Math.abs(gimbalStickRef.current.x) > 0.05 ? gimbalStickRef.current.x : moveStickRef.current.x;
     return {
-      forward: w("KeyW") - w("KeyS"),
-      turn: w("KeyD") - w("KeyA"),
-      gimbal_yaw: w("KeyL") - w("KeyJ"),
-      pitch: w("KeyI") - w("KeyK"),
+      forward: mergeAxis(w("KeyW") - w("KeyS"), moveStickRef.current.y),
+      turn: mergeAxis(w("KeyD") - w("KeyA"), stickTurn),
+      gimbal_yaw: mergeAxis(w("KeyL") - w("KeyJ"), gimbalStickRef.current.x),
+      pitch: mergeAxis(w("KeyI") - w("KeyK"), gimbalStickRef.current.y),
     };
   };
 
   const boostHeld = () =>
-    !lockedRef.current && (kbdKeysRef.current.has("Shift") || ptrKeysRef.current.has("Shift"));
+    !lockedRef.current &&
+    (kbdKeysRef.current.has("Shift") || ptrKeysRef.current.has("Shift") || stickBoostRef.current);
 
   const sendIntent = (intent: JoystickIntent) =>
     apiRequest("/api/joystick/intent", { method: "POST", role: roleRef.current, body: intent });
@@ -735,6 +857,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   /** Optimistically move the posture ladder, then let live telemetry confirm (or revert on error). */
   const requestPosture = (next: PostureState) => {
     if (!connectedRef.current) return;
+    triggerHaptic("medium");
     postureRef.current = next;
     setPosture(next);
     graceUntilRef.current = Date.now() + POSTURE_GRACE_MS;
@@ -754,6 +877,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
   const fireJump = () => {
     if (lockedRef.current) {
+      triggerHaptic("warning");
       showHint(JUMP_LOCKED_MSG, true);
       return;
     }
@@ -761,10 +885,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       showHint(`暂不可跳跃：${driveBlockRef.current}`);
       return;
     }
+    triggerHaptic("heavy");
     setJumping(true);
     if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
     jumpTimerRef.current = window.setTimeout(() => setJumping(false), 520);
-    // Jump keeps the current WASD vector, so W + Space is a running jump
+    // Jump keeps the current WASD / analog stick vector, so W + Space is a running jump
     sendIntent({ ...intentVector(), jump: true, ...(boostHeld() ? { boost: true } : {}) }).catch((e) =>
       notify(`跳跃被拒: ${(e as Error).message}`),
     );
@@ -893,7 +1018,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
   /** Clicking the live picture arms keyboard driving (FPS-style capture); Esc or the pill releases it. */
   const armFromStage = () => {
-    if (stageIs3d) return;
+    if (stageIs3d || viewport.isPhone) return;
     if (!canDrive) {
       if (connected && driveBlock) showHint(`暂不可键盘驾驶：${driveBlock}`);
       return;
@@ -905,23 +1030,26 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   };
 
   const toggleFullscreen = () => {
+    // On touch phones/tablets, fullscreen always opens the dedicated landscape FPS cockpit (Mode 2 / Mode 4)
+    if (viewport.layoutClass !== "desktop") {
+      if (hudDrivingOpen) closeDrivingHud();
+      else openDrivingHud(false);
+      return;
+    }
     const el = stageRef.current;
     if (!el) return;
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
-    } else if (el.requestFullscreen) {
-      void el.requestFullscreen().catch((e) => notify(`无法进入全屏: ${(e as Error).message}`));
+    } else if (typeof el.requestFullscreen === "function") {
+      void el.requestFullscreen().catch(() => openDrivingHud(false));
     } else {
-      notify("当前浏览器不支持全屏显示");
+      openDrivingHud(false);
     }
   };
 
-  const noteFrame = (img: HTMLImageElement) => {
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
-    if (!w || !h) return;
-    setFrameSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
-  };
+  const noteFrameSize = useCallback((size: { w: number; h: number }) => {
+    setFrameSize((prev) => (prev && prev.w === size.w && prev.h === size.h ? prev : size));
+  }, []);
 
   /**
    * How the camera frame sits inside the hero stage. Near-matching aspect ratios go full-bleed (`cover`);
@@ -934,7 +1062,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     const sy = stageSize.h / frameSize.h;
     const coverScale = Math.max(sx, sy);
     const containScale = Math.min(sx, sy);
-    const cover = 1 - containScale / coverScale <= MAX_COVER_CROP;
+    const autoCover = 1 - containScale / coverScale <= MAX_COVER_CROP;
+    const cover =
+      mobilePrefs.videoFit === "cover"
+        ? true
+        : mobilePrefs.videoFit === "contain"
+          ? false
+          : autoCover;
     const scale = cover ? coverScale : containScale;
     const width = frameSize.w * scale;
     const height = frameSize.h * scale;
@@ -942,7 +1076,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       cover,
       rect: { left: (stageSize.w - width) / 2, top: (stageSize.h - height) / 2, width, height, scale },
     };
-  }, [frameSize, stageSize]);
+  }, [frameSize, stageSize, mobilePrefs.videoFit]);
 
   /** POST with toast feedback; resolves `true` on success so callers can update local state. */
   const post = (path: string, body: unknown, ok: string, errPrefix = ""): Promise<boolean> =>
@@ -1215,29 +1349,32 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       .then(() => notify("监护人已解除暂停，恢复 READY"))
       .catch((e) => notify(`恢复被拒: ${(e as Error).message}`));
 
-  /** The live picture itself: MJPEG stream, idle still, or an honest empty state. Shared by stage and mini tile. */
-  const cameraMedia = (mini: boolean) => {
-    const fitClass = mini || frameFit.cover ? "cover" : "";
-    if (useStream) {
+  const resolveVideoFit = (preferCover = false): "cover" | "contain" => {
+    if (mobilePrefs.videoFit === "cover") return "cover";
+    if (mobilePrefs.videoFit === "contain") return "contain";
+    return preferCover || frameFit.cover ? "cover" : "contain";
+  };
+
+  const toggleVideoFit = (preferCover = false) => {
+    const next = resolveVideoFit(preferCover) === "cover" ? "contain" : "cover";
+    triggerHaptic("light");
+    setMobilePrefs({ videoFit: next });
+  };
+
+  /** The live picture itself: reliable canvas MJPEG stream, idle still, or an honest empty state. */
+  const cameraMedia = (mini: boolean, preferCover = false) => {
+    const fit: "cover" | "contain" = mini ? "cover" : resolveVideoFit(preferCover);
+    if (useStream || (connected && snapshotUrl)) {
       return (
-        <img
-          key={`${camera}-${streamNonce}`}
-          className={fitClass}
-          src={`${getDaemonBaseUrl()}/api/video/stream?camera=${camera}&v=${streamNonce}`}
+        <LiveCameraView
+          camera={camera}
+          streamNonce={streamNonce}
+          useStream={useStream}
+          snapshotUrl={connected ? snapshotUrl : ""}
           alt={`Beni ${cameraLabel}实时画面`}
-          draggable={false}
-          onLoad={(e) => noteFrame(e.currentTarget)}
-        />
-      );
-    }
-    if (connected && snapshotUrl) {
-      return (
-        <img
-          className={fitClass}
-          src={snapshotUrl}
-          alt={`Beni ${cameraLabel}画面预览`}
-          draggable={false}
-          onLoad={(e) => noteFrame(e.currentTarget)}
+          fit={fit}
+          onFrameSize={noteFrameSize}
+          onMeasuredFps={mini ? undefined : setStreamFps}
         />
       );
     }
@@ -1269,11 +1406,6 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 配置并连接
               </button>
             )}
-            {onConnectMock && (
-              <button type="button" className="btn btn-sm btn-glass" onClick={onConnectMock}>
-                本地 M2 仿真
-              </button>
-            )}
           </div>
         )}
       </div>
@@ -1299,14 +1431,30 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             <>
               <i className="osd-sep" aria-hidden="true" />
               <span
-                className={fps === 0 ? "osd-alert" : ""}
+                role="button"
+                tabIndex={0}
+                style={{ cursor: "pointer", pointerEvents: "auto" }}
+                className={displayFps === 0 ? "osd-alert" : ""}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStreamNonce((n) => n + 1);
+                  notify("正在重连视频画面流…");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setStreamNonce((n) => n + 1);
+                    notify("正在重连视频画面流…");
+                  }
+                }}
                 title={
-                  snap.video.last_sei
+                  (snap.video.last_sei
                     ? `SEI L${snap.video.last_sei.left_seq} / R${snap.video.last_sei.right_seq}`
-                    : `累计 ${activeFrames} 帧`
+                    : `累计 ${activeFrames} 帧`) + "（点击重连画面流）"
                 }
               >
-                {fps ?? "—"} FPS
+                {displayFps ?? "—"} FPS
               </span>
             </>
           )}
@@ -1440,9 +1588,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         </div>
       )}
 
-      {/* Bottom-left: artificial horizon + roll / pitch / yaw (or gimbal angle when IMU batch idle) */}
-      <div className="osd-bl">
-        <AttitudeBall rollDeg={rollDeg} pitchDeg={pitchDeg} />
+      {/* Bottom-left: translucent artificial horizon + roll / pitch / yaw */}
+      <div className="osd-bl osd-attitude-glass">
+        <AttitudeBall rollDeg={rollDeg} pitchDeg={pitchDeg} size={78} />
         <dl className="osd-rpy">
           <dt>R</dt>
           <dd>{signed(rollDeg)}°</dd>
@@ -1467,18 +1615,6 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             <Glyph name="pin" size={13} />X <strong>{signed(odom?.x ?? 0, 2)}</strong> m&ensp;Y{" "}
             <strong>{signed(odom?.y ?? 0, 2)}</strong> m
           </span>
-        </span>
-      </div>
-
-      {/* Bottom-right: live key state mirror */}
-      <div className={`osd-br ${kbdActive ? "armed" : ""}`}>
-        <span className="osd-keys-title">键盘状态{kbdActive ? " · 驾驶中" : ""}</span>
-        <span className="osd-keyrow">
-          {OSD_KEYS.map(([code, legend]) => (
-            <kbd key={code} className={`osd-key ${pressed.has(code) ? "lit" : ""}`}>
-              {legend}
-            </kbd>
-          ))}
         </span>
       </div>
     </div>
@@ -1626,9 +1762,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             value={provider}
             onChange={(e) => setProvider(e.target.value)}
           >
-            <option value="auto">自动回退</option>
-            <option value="macos_say">macOS say</option>
-            <option value="http">OpenAI 兼容</option>
+            <option value="auto">跟随当前设置</option>
+            <option value="deepseek">DeepSeek TTS</option>
+            <option value="system">系统默认 (Apple Gryphon)</option>
+            <option value="bailian">阿里云百炼</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="custom">自定义端点</option>
             <option value="tone">提示音</option>
           </select>
           <button
@@ -1777,20 +1916,723 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     </div>
   );
 
-  return (
-    <div className="cockpit">
-      {paused && (
-        <div className="notice danger cockpit-banner">
-          <div>
-            <strong>机器人当前处于 PAUSED 锁定状态</strong>
-            触发方：{snap.body_state.pause?.by ?? "未知"} · 原因：{snap.body_state.pause?.reason ?? "急停"}
-            。仅监护人或调试台可解除恢复。
-          </div>
-          <button type="button" className="btn btn-sm btn-ok" onClick={() => void resumeFromPause()}>
-            解除暂停
+  const renderAgentConsole = (opts?: { onCollapse?: () => void; compact?: boolean }) => (
+    <AgentConsole
+      role={role}
+      demoMode={demoMode}
+      omni={omni}
+      handsFree={handsFree}
+      dshStatus={dshStatus}
+      onDshStatusChange={onDshStatusChange}
+      onOpenFullAgent={onOpenFullAgent}
+      onOpenDshSettings={onOpenDshSettings}
+      onOpenVoiceSettings={onOpenVoiceSettings}
+      onActiveSessionChange={onActiveSessionChange}
+      onCollapse={opts?.onCollapse}
+      compact={opts?.compact}
+      notify={notify}
+      headerExtra={
+        !opts?.compact && role === "debug" ? (
+          <button
+            type="button"
+            className={`ac-head-btn ac-debug-btn ${debugOpen ? "active" : ""}`}
+            aria-pressed={debugOpen}
+            onClick={() => setDebugOpen((v) => !v)}
+            title="旧版语音直控与原始转写调试"
+          >
+            <Icon name="terminal" size={13} />
+            <span className="ac-btn-label">直控调试</span>
           </button>
+        ) : undefined
+      }
+      drawer={debugDrawer}
+    />
+  );
+  const agentConsoleEl = renderAgentConsole();
+
+  const boostPointerHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (!canDrive || safetyLocked) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      stickBoostRef.current = true;
+      setStickBoost(true);
+      triggerHaptic("light");
+    },
+    onPointerUp: () => {
+      stickBoostRef.current = false;
+      setStickBoost(false);
+    },
+    onPointerCancel: () => {
+      stickBoostRef.current = false;
+      setStickBoost(false);
+    },
+    onLostPointerCapture: () => {
+      stickBoostRef.current = false;
+      setStickBoost(false);
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  };
+
+  /** Compact collapsible 3D Digital Twin PiP overlaid in a corner of the camera stage. */
+  const renderCorner3dPip = (pipTheme: ColorMode, extraClass = "") => {
+    if (stageIs3d) return null;
+    if (!mobilePrefs.show3dPip) {
+      return (
+        <button
+          type="button"
+          className={`corner-3d-toggle ${extraClass}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            triggerHaptic("light");
+            setMobilePrefs({ show3dPip: true });
+          }}
+          title="展开 3D 数字孪生小窗"
+        >
+          <Glyph name="cube" size={12} />
+          <span>3D</span>
+        </button>
+      );
+    }
+    return (
+      <div
+        className={`corner-3d-pip ${pipTheme === "dark" ? "is-dark" : ""} ${extraClass}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Beni3DViewport
+          compact
+          fill
+          snap={snap}
+          colorMode={pipTheme}
+          onPartTap={handlePartTap}
+        />
+        <button
+          type="button"
+          className="corner-3d-close"
+          onClick={() => {
+            triggerHaptic("light");
+            setMobilePrefs({ show3dPip: false });
+          }}
+          title="收起 3D 小窗"
+          aria-label="收起 3D 小窗"
+        >
+          <Icon name="close" size={11} />
+        </button>
+      </div>
+    );
+  };
+
+  const pauseBanner = paused && (
+    <div className="notice danger cockpit-banner">
+      <div>
+        <strong>机器人当前处于 PAUSED 锁定状态</strong>
+        触发方：{snap.body_state.pause?.by ?? "未知"} · 原因：{snap.body_state.pause?.reason ?? "急停"}
+        。仅监护人或调试台可解除恢复。
+      </div>
+      <button type="button" className="btn btn-sm btn-ok" onClick={() => void resumeFromPause()}>
+        解除暂停
+      </button>
+    </div>
+  );
+
+  // =========================================================================
+  // MODE 1: Dedicated iPhone Portrait Layout (1A Drive + 1B Agent, 100dvh)
+  // =========================================================================
+  const phoneLayout = (
+    <div className="phone-cockpit">
+      {pauseBanner}
+
+      {/* Top Live Stage — larger in Drive pane, compact pinned strip in Agent pane */}
+      <section
+        className={`phone-stage ${phonePane === "agent" ? "is-compact" : ""}`}
+        aria-label="实时主画面"
+      >
+        <div className="hero-media">
+          {hudDrivingOpen ? (
+            <div className="hero-empty">
+              <Icon name="joystick" size={20} />
+              <strong>全屏横屏驾驶中</strong>
+            </div>
+          ) : stageIs3d ? (
+            <div className="hero-3d">
+              <Beni3DViewport
+                fill
+                snap={snap}
+                colorMode={colorMode}
+                onOpenSettings={onOpenSettings}
+                onPartTap={handlePartTap}
+              />
+            </div>
+          ) : (
+            cameraMedia(false, true)
+          )}
         </div>
+
+        {/* Clean non-overlapping top floating overlay */}
+        <div className="touch-stage-top">
+          <div className="touch-stage-group">
+            <div className="touch-cam-seg" role="tablist" aria-label="画面切换">
+              {(
+                [
+                  ["main", "主摄"],
+                  ["stereo", "双目"],
+                ] as Array<[CameraId, string]>
+              ).map(([c, label]) => (
+                <button
+                  key={c}
+                  type="button"
+                  role="tab"
+                  aria-selected={!stageIs3d && camera === c}
+                  className={!stageIs3d && camera === c ? "active" : ""}
+                  onClick={() => selectStageView(c)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {connected && (
+              <button
+                type="button"
+                className={`touch-glass-pill ${previewLive ? "is-live" : ""}`}
+                onClick={previewLive ? stopPreview : startPreview}
+              >
+                <Icon name={previewLive ? "stop" : "play"} size={11} />
+                <span>{previewLive ? (displayFps ? `${displayFps}fps` : "停流") : "开流"}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="touch-stage-group">
+            {!stageIs3d && (() => {
+              const isCover = resolveVideoFit(true) === "cover";
+              return (
+                <button
+                  type="button"
+                  className={`touch-glass-pill ${isCover ? "is-active" : ""}`}
+                  aria-pressed={isCover}
+                  onClick={() => toggleVideoFit(true)}
+                  title={
+                    isCover
+                      ? "当前：铺满画面（裁切部分视野）· 点击切换为完整视野"
+                      : "当前：完整视野（保留全部画面）· 点击切换为铺满画面"
+                  }
+                >
+                  <Glyph name={isCover ? "fitFill" : "fitContain"} size={12} />
+                  <span>{isCover ? "铺满" : "完整"}</span>
+                </button>
+              );
+            })()}
+            <button
+              type="button"
+              className="touch-glass-pill is-accent"
+              onClick={() => openDrivingHud(false)}
+              title="进入全屏横屏 FPS 驾驶模式"
+            >
+              <Glyph name="maximize" size={12} />
+              <span>{phonePane === "agent" ? "全屏" : "全屏横屏"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom-left translucent AttitudeBall + speed (shown over active live stream so empty-state CTA stays clear) */}
+        {connected && previewLive && !stageIs3d && !hudDrivingOpen && (
+          <div className="touch-stage-bl">
+            <div className="osd-attitude-glass is-compact">
+              <AttitudeBall rollDeg={rollDeg} pitchDeg={pitchDeg} size={phonePane === "agent" ? 36 : 46} />
+              <div className="touch-att-meta">
+                <span>
+                  P {signed(pitchDeg)}°{phonePane === "drive" ? ` · R ${signed(rollDeg)}°` : ""}
+                </span>
+                <strong>
+                  {(velocityCms / 100).toFixed(2)} m/s · {POSTURE_OSD[posture]}
+                </strong>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom-right collapsible 3D Digital Twin PiP (only when connected so offline connect/mock CTAs stay clear) */}
+        {connected && !hudDrivingOpen && renderCorner3dPip(colorMode, phonePane === "agent" ? "is-mini" : "")}
+      </section>
+
+      {/* Bottom primary area: 1A Touch Driving Deck OR 1B Full Agent Console */}
+      {phonePane === "drive" ? (
+        <section className="phone-drive-card" aria-label="触控驾驶控制">
+          <div className="phone-posture-grid" role="radiogroup" aria-label="机身姿态">
+            {(
+              [
+                ["stowed", "收纳"],
+                ["crouch", "蹲伏"],
+                ["stand", "站立"],
+              ] as Array<[PostureState, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={posture === id}
+                className={`phone-rung ${posture === id ? "active" : ""}`}
+                disabled={!connected}
+                onClick={() => {
+                  if (posture !== id) requestPosture(id);
+                }}
+              >
+                <PostureGlyph posture={id} />
+                <span>{label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`phone-rung jump ${jumping ? "firing" : ""} ${safetyLocked ? "locked" : ""}`}
+              disabled={!connected}
+              onClick={() => {
+                if (posture === "stand") fireJump();
+                else showHint("需先站立再跳跃", true);
+              }}
+            >
+              <Glyph name={safetyLocked ? "lock" : "jump"} size={13} />
+              <span>跳跃</span>
+            </button>
+          </div>
+
+          <div className="phone-sticks-zone">
+            <TouchJoystick
+              label="位移"
+              axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+              disabled={!canDrive}
+              size={viewport.width <= 375 ? 116 : 128}
+              onGrab={() => {
+                if (postureRef.current === "stowed") showHint("请先点上方「站立」离开收纳", true);
+              }}
+              onChange={(vec) => {
+                moveStickRef.current = vec;
+              }}
+            />
+
+            <div className="phone-center-col">
+              <button
+                type="button"
+                className={`phone-side-act ${stickBoost ? "is-down" : ""}`}
+                disabled={!canDrive || safetyLocked}
+                {...boostPointerHandlers}
+              >
+                <Glyph name={safetyLocked ? "lock" : "bolt"} size={13} />
+                <span>{safetyLocked ? "已限速" : "按住加速"}</span>
+              </button>
+
+              {onToggleSafetyLock && (
+                <button
+                  type="button"
+                  className={`phone-side-act ${safetyLocked ? "" : "is-warn"}`}
+                  disabled={safetyBusy || role !== "debug"}
+                  onClick={onToggleSafetyLock}
+                >
+                  <Glyph name={safetyLocked ? "lock" : "unlock"} size={13} />
+                  <span>{safetyLocked ? "安全锁" : "已解锁"}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="phone-side-act"
+                onClick={() => {
+                  triggerHaptic("light");
+                  setPanelTab("led");
+                  setTouchExtrasOpen(true);
+                }}
+              >
+                <Icon name="sparkle" size={13} />
+                <span>眼灯/语音</span>
+              </button>
+            </div>
+
+            <TouchJoystick
+              label="方向 / 云台"
+              axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+              disabled={!canDrive}
+              size={viewport.width <= 375 ? 116 : 128}
+              onChange={(vec) => {
+                gimbalStickRef.current = vec;
+              }}
+            />
+          </div>
+
+          <div className="phone-mission-row" role="group" aria-label="任务模式">
+            {MISSIONS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`phone-mission-pill ${liveMission?.id === m.id ? "active" : ""}`}
+                disabled={!connected}
+                onClick={() => void selectMission(m)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : (
+        <section className="agent-card phone-agent-card">{agentConsoleEl}</section>
       )}
+    </div>
+  );
+
+  // =========================================================================
+  // MODE 3: Unified iPad Landscape Cockpit (Unobstructed Camera + Upper-Right Agent + Full-Width Bottom Deck)
+  //         Switches directly with Mode 4 Fullscreen FPS HUD via the top-right「全屏」button.
+  // =========================================================================
+  const tabletLayout = (
+    <div className="ipad-cockpit">
+      {pauseBanner}
+
+      <div className={`ipad-shell mode-deck ${ipadAgentOpen ? "agent-open" : "agent-hidden"}`}>
+        {/* Upper-left Unobstructed Live Camera Stage */}
+        <section className="ipad-stage" aria-label="iPad 主视窗">
+          <div className="hero-media">
+            {hudDrivingOpen ? (
+              <div className="hero-empty">
+                <Icon name="joystick" size={22} />
+                <strong>全屏横屏驾驶中</strong>
+              </div>
+            ) : stageIs3d ? (
+              <div className="hero-3d">
+                <Beni3DViewport
+                  fill
+                  snap={snap}
+                  colorMode={colorMode}
+                  onOpenSettings={onOpenSettings}
+                  onPartTap={handlePartTap}
+                />
+              </div>
+            ) : (
+              cameraMedia(false, true)
+            )}
+          </div>
+
+          {/* Subtle crosshair & visual targets */}
+          {connected && !stageIs3d && !hudDrivingOpen && (
+            <>
+              <svg className="osd-cross" viewBox="-17 -17 34 34" aria-hidden="true">
+                <path d="M0 -13V-4M0 4v9M-13 0h9M4 0h9" />
+              </svg>
+              {targets.length > 0 && (
+                <div className="osd-targets">
+                  {targets.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`osd-target ${Number(t.target_state) === 1 ? "locked" : ""}`}
+                      style={{
+                        left: `${finite(Number(t.center_pos_x), 0.5) * 100}%`,
+                        top: `${finite(Number(t.center_pos_y), 0.5) * 100}%`,
+                        width: "16%",
+                        height: "28%",
+                      }}
+                      onClick={() => trackTarget(t.id)}
+                    >
+                      <i className="tl" />
+                      <i className="tr" />
+                      <i className="bl" />
+                      <i className="br" />
+                      <span className="osd-target-id">#{t.id}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Clean Top Stage Bar: Camera | Fit | Agent | Fullscreen */}
+          <div className={`touch-stage-top ipad-stage-top ${ipadAgentOpen ? "is-compact" : ""}`}>
+            <div className="touch-stage-group">
+              <div className="touch-cam-seg" role="tablist" aria-label="画面切换">
+                {(
+                  [
+                    ["main", ipadAgentOpen ? "主摄" : "主摄实景"],
+                    ["stereo", "双目"],
+                    ["3d", "3D"],
+                  ] as Array<[StageView, string]>
+                ).map(([v, label]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    role="tab"
+                    aria-selected={stageView === v}
+                    className={stageView === v ? "active" : ""}
+                    onClick={() => selectStageView(v)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {connected && !stageIs3d && (
+                <button
+                  type="button"
+                  className={`touch-glass-pill ${previewLive ? "is-live" : ""}`}
+                  onClick={previewLive ? stopPreview : startPreview}
+                >
+                  <Icon name={previewLive ? "stop" : "play"} size={12} />
+                  <span>
+                    {previewLive
+                      ? ipadAgentOpen
+                        ? `${displayFps ?? "—"} FPS`
+                        : `${displayFps ?? "—"} FPS · 停流`
+                      : "开启预览"}
+                  </span>
+                </button>
+              )}
+
+              {connected && (
+                <span className={`touch-glass-pill ${obstacleWarn ? "is-warn" : ""}`}>
+                  <Glyph name="radar" size={12} />
+                  <span>{obstacleText}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="touch-stage-group">
+              {!stageIs3d && (() => {
+                const isCover = resolveVideoFit(true) === "cover";
+                return (
+                  <button
+                    type="button"
+                    className={`touch-glass-pill ${isCover ? "is-active" : ""}`}
+                    aria-pressed={isCover}
+                    onClick={() => toggleVideoFit(true)}
+                    title={
+                      isCover
+                        ? "当前：铺满画面 · 点击切换为完整视野"
+                        : "当前：完整视野 · 点击切换为铺满画面"
+                    }
+                  >
+                    <Glyph name={isCover ? "fitFill" : "fitContain"} size={13} />
+                    <span>{isCover ? "铺满" : ipadAgentOpen ? "完整" : "完整视野"}</span>
+                  </button>
+                );
+              })()}
+
+              <button
+                type="button"
+                className={`touch-glass-pill ${ipadAgentOpen ? "is-active" : ""}`}
+                aria-pressed={ipadAgentOpen}
+                onClick={() => {
+                  triggerHaptic("light");
+                  setIpadAgentOpen((v) => !v);
+                }}
+                title={ipadAgentOpen ? "收起右上 Agent" : "展开右上 Agent"}
+              >
+                <Icon name="panelRight" size={12} />
+                <span>Agent</span>
+              </button>
+
+              <button
+                type="button"
+                className="touch-glass-pill is-accent"
+                onClick={() => openDrivingHud(false)}
+                title="切换到 100% 画面全屏模式"
+              >
+                <Glyph name="maximize" size={13} />
+                <span>{ipadAgentOpen ? "全屏" : "画面全屏"}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Left-top Translucent AttitudeBall (below top bar) */}
+          {connected && !stageIs3d && !hudDrivingOpen && (
+            <div className="ipad-stage-att">
+              <div className="osd-attitude-glass">
+                <AttitudeBall rollDeg={rollDeg} pitchDeg={pitchDeg} size={54} />
+                <div className="touch-att-meta">
+                  <span>
+                    R {signed(rollDeg)}° · P {signed(pitchDeg)}° · {yawAxisLabel} {signed(yawDeg)}°
+                  </span>
+                  <strong>
+                    {(velocityCms / 100).toFixed(2)} m/s · {POSTURE_OSD[posture]}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Upper-Right Agent Console (directly above the right joystick; stays mounted via CSS when hidden) */}
+        <aside
+          className={`agent-card ipad-deck-agent ${ipadAgentOpen ? "" : "is-collapsed"}`}
+          aria-hidden={!ipadAgentOpen}
+        >
+          {!hudDrivingOpen &&
+            renderAgentConsole({
+              onCollapse: () => {
+                triggerHaptic("light");
+                setIpadAgentOpen(false);
+              },
+            })}
+        </aside>
+
+        {/* Full-Width Bottom Cockpit Deck:
+            Far-Left Move Stick | Posture & Mode · Quick Gestures & LED · 3D Digital Twin | Far-Right Direction/Look Stick */}
+        {!hudDrivingOpen && (
+          <section className="ipad-bottom-deck" aria-label="iPad 底部驾驶控制栏">
+            <div className="ipad-deck-stick left">
+              <TouchJoystick
+                variant="deck"
+                label="位移"
+                axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+                disabled={!canDrive}
+                size={114}
+                onGrab={() => {
+                  if (postureRef.current === "stowed") showHint("请先点「站立」离开收纳", true);
+                }}
+                onChange={(vec) => {
+                  moveStickRef.current = vec;
+                }}
+              />
+            </div>
+
+            <div className="ipad-deck-center">
+              {/* Group 1: Posture + Mission + Boost */}
+              <div className="ipad-deck-group">
+                <div className="ipad-deck-label">姿态与模式</div>
+                <div className="ipad-deck-row">
+                  {(
+                    [
+                      ["stowed", "收纳"],
+                      ["crouch", "蹲伏"],
+                      ["stand", "站立"],
+                    ] as Array<[PostureState, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`ipad-deck-btn ${posture === id ? "active" : ""}`}
+                      disabled={!connected}
+                      onClick={() => {
+                        if (posture !== id) requestPosture(id);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`ipad-deck-btn ${jumping ? "active" : ""} ${safetyLocked ? "locked" : ""}`}
+                    disabled={!connected}
+                    onClick={() => {
+                      if (posture === "stand") fireJump();
+                      else showHint("请先站立再跳跃", true);
+                    }}
+                  >
+                    跳跃
+                  </button>
+                </div>
+                <div className="ipad-deck-row">
+                  {MISSIONS.filter((m) => m.id !== "spotlight").map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`ipad-deck-btn subtle ${liveMission?.id === m.id ? "active" : ""}`}
+                      disabled={!connected}
+                      onClick={() => void selectMission(m)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`ipad-deck-btn boost ${stickBoost ? "is-down" : ""}`}
+                    disabled={!canDrive || safetyLocked}
+                    {...boostPointerHandlers}
+                    title="按住双倍摇杆速度"
+                  >
+                    <Glyph name="bolt" size={12} />
+                    <span>{stickBoost ? "BOOST" : "加速"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <span className="ipad-deck-divider" aria-hidden="true" />
+
+              {/* Group 2: Quick Gestures + LED/Speaker + Telemetry */}
+              <div className="ipad-deck-group">
+                <div className="ipad-deck-label">快捷动作与机身</div>
+                <div className="ipad-deck-row">
+                  {GESTURES.slice(0, 4).map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      className="ipad-deck-btn subtle"
+                      disabled={!connected}
+                      onClick={() => void post("/api/gesture", { kind: g.id, duration_ms: 1200 }, `执行动作：${g.label}`)}
+                    >
+                      {g.label.replace("好奇", "").replace("开心", "")}
+                    </button>
+                  ))}
+                </div>
+                <div className="ipad-deck-row">
+                  <button
+                    type="button"
+                    className="ipad-deck-btn subtle"
+                    onClick={() => {
+                      triggerHaptic("light");
+                      setPanelTab("led");
+                      setTouchExtrasOpen(true);
+                    }}
+                  >
+                    <Icon name="volume" size={12} />
+                    <span>眼灯 / 扬声器</span>
+                  </button>
+                  <span className={`ipad-deck-stat ${obstacleWarn ? "warn" : ""}`}>
+                    {connected ? `${(velocityCms / 100).toFixed(2)} m/s · ${obstacleText}` : "未连接机身"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Group 3: Embedded 3D Digital Twin (zero camera obstruction) */}
+              {!stageIs3d && mobilePrefs.show3dPip && (
+                <>
+                  <span className="ipad-deck-divider" aria-hidden="true" />
+                  <div className={`ipad-deck-3d ${colorMode === "dark" ? "is-dark" : ""}`}>
+                    <Beni3DViewport
+                      compact
+                      fill
+                      snap={snap}
+                      colorMode={colorMode}
+                      onPartTap={handlePartTap}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="ipad-deck-stick right">
+              <TouchJoystick
+                variant="deck"
+                label="方向 / 视角"
+                axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+                disabled={!canDrive}
+                size={114}
+                onChange={(vec) => {
+                  gimbalStickRef.current = vec;
+                }}
+              />
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+
+  // =========================================================================
+  // DESKTOP LAYOUT (preserved studio ergonomics + clean translucent OSD, no WASD)
+  // =========================================================================
+  const desktopLayout = (
+    <div className="cockpit">
+      {pauseBanner}
 
       <div className="cockpit-grid">
         {/* Left ~62%: hero live stage + 3D twin / driving deck */}
@@ -1834,7 +2676,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               <div className="stage-head-right">
                 <button
                   type="button"
-                  className={`stage-pill kbd-pill ${kbdActive ? "armed" : ""}`}
+                  className={`stage-pill kbd-pill stage-kbd-desktop ${kbdActive ? "armed" : ""}`}
                   aria-pressed={kbdActive}
                   disabled={!canDrive}
                   onClick={toggleKbd}
@@ -1849,6 +2691,34 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   <span>{kbdActive ? "键盘驾驶中" : "键盘"}</span>
                   <span className="stage-pill-sub">{kbdActive ? "· Esc 退出" : "· 点击画面以控制"}</span>
                 </button>
+                <button
+                  type="button"
+                  className={`stage-pill hud-drive-pill ${hudDrivingOpen ? "active" : ""}`}
+                  onClick={() => openDrivingHud(false)}
+                  title="打开全屏触控 FPS 驾驶模式"
+                >
+                  <Icon name="joystick" size={14} />
+                  <span>驾驶 HUD</span>
+                </button>
+                {!stageIs3d && (() => {
+                  const isCover = resolveVideoFit(false) === "cover";
+                  return (
+                    <button
+                      type="button"
+                      className={`stage-pill hud-pill ${isCover ? "on" : ""}`}
+                      aria-pressed={isCover}
+                      onClick={() => toggleVideoFit(false)}
+                      title={
+                        isCover
+                          ? "当前：铺满画面（牺牲部分上下/左右视野填满视窗）· 点击切换为「完整视野」"
+                          : "当前：完整视野（保留全部上下/左右视野不裁切）· 点击切换为「铺满画面」"
+                      }
+                    >
+                      <Glyph name={isCover ? "fitFill" : "fitContain"} size={14} />
+                      <span>{isCover ? "铺满" : "完整视野"}</span>
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   className={`stage-pill hud-pill ${hudEnabled ? "on" : ""}`}
@@ -1876,22 +2746,29 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               data-view={stageView}
               onClick={armFromStage}
             >
-              {stageIs3d ? (
+              {hudDrivingOpen ? (
+                <div className="hero-empty" onClick={(e) => e.stopPropagation()}>
+                  <span className="hero-empty-icon">
+                    <Icon name="joystick" size={20} />
+                  </span>
+                  <strong>全屏驾驶 HUD 运行中</strong>
+                  <span>退出 HUD 后恢复常规舞台画面</span>
+                </div>
+              ) : stageIs3d ? (
                 <div className="hero-3d">
                   <Beni3DViewport
                     fill
                     snap={snap}
                     colorMode={colorMode}
                     onOpenSettings={onOpenSettings}
-                    onConnectMock={onConnectMock}
                     onPartTap={handlePartTap}
                   />
                 </div>
               ) : (
                 <div className="hero-media">{cameraMedia(false)}</div>
               )}
-              {osd}
-              {isFullscreen && (
+              {!hudDrivingOpen && osd}
+              {isFullscreen && !hudDrivingOpen && (
                 <button
                   type="button"
                   className="hero-exit-fs"
@@ -1908,11 +2785,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           </section>
 
           <section className="deck" aria-label="数字孪生与驾驶控制">
-            {/* Mini tile: the 3D twin by default; swaps to a camera picture-in-picture while 3D owns the stage */}
             <div className="deck-tile">
-              {stageIs3d ? (
+              {hudDrivingOpen ? (
+                <div className="tile-cam-empty">
+                  <Icon name="joystick" size={18} />
+                </div>
+              ) : stageIs3d ? (
                 <div className="tile-cam">
-                  {cameraMedia(true)}
+                  {cameraMedia(true, true)}
                   <span className="tile-cam-tag">{cameraLabel}</span>
                   <button
                     type="button"
@@ -1940,7 +2820,6 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               <div className="deck-top">
                 <h2 className="deck-title">驾驶控制</h2>
 
-                {/* Posture ladder, low → high. Click a rung, or climb with Space / descend with C */}
                 <div className="ladder" role="radiogroup" aria-label="机身姿态">
                   {rung("stowed", "趴地收纳")}
                   <span className="rung-link" aria-hidden="true">
@@ -1960,12 +2839,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     disabled={!connected}
                     onClick={() => {
                       if (posture === "stand") fireJump();
-                      else showHint("需先站立才能跳跃（按 Space 逐级起身）");
+                      else showHint("需先站立才能跳跃（点击「正常站立」或按 Space 逐级起身）");
                     }}
                     title={
                       safetyLocked
                         ? "安全锁开启中，跳跃已限制（顶栏「安全锁」可解除）"
-                        : "站立时按 Space 跳跃，可与 W 组合边走边跳"
+                        : "站立时按 Space 或点击跳跃，可边走边跳"
                     }
                   >
                     <Glyph name={safetyLocked ? "lock" : "jump"} size={13} />
@@ -1973,67 +2852,126 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   </button>
                 </div>
 
-                <div className="deck-status">
-                  {!connected ? (
-                    <span className="speed-chip">离线</span>
-                  ) : safetyLocked ? (
-                    <span
-                      className="speed-chip limit"
-                      title="安全锁开启：限速 ≤1 m/s 且禁止跳跃，可在顶栏「安全锁」解除"
-                    >
-                      <Glyph name="lock" size={12} />
-                      限速 ≤1 m/s
-                    </span>
-                  ) : (
-                    <span
-                      className={`speed-chip boost ${boosting ? "on" : ""}`}
-                      title="安全锁已解：移动时按住 Shift 进入高速"
-                    >
-                      <Glyph name="bolt" size={12} />
-                      {boosting ? "高速中" : "Shift 高速"}
-                    </span>
-                  )}
+                <div className="deck-top-right">
+                  <button
+                    type="button"
+                    className={`deck-mode-btn ${useJoystickDeck ? "is-stick" : ""}`}
+                    onClick={() => {
+                      triggerHaptic("light");
+                      setMobilePrefs({ driveControlMode: useJoystickDeck ? "keyboard" : "joystick" });
+                    }}
+                  >
+                    {useJoystickDeck ? <Glyph name="keyboard" size={13} /> : <Icon name="joystick" size={13} />}
+                    <span>{useJoystickDeck ? "切键帽" : "双摇杆"}</span>
+                  </button>
+
+                  <div className="deck-status">
+                    {!connected ? (
+                      <span className="speed-chip">离线</span>
+                    ) : safetyLocked ? (
+                      <span className="speed-chip limit">
+                        <Glyph name="lock" size={12} />
+                        限速 ≤1 m/s
+                      </span>
+                    ) : (
+                      <span className={`speed-chip boost ${boosting ? "on" : ""}`}>
+                        <Glyph name="bolt" size={12} />
+                        {boosting ? "高速中" : "可高速"}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className={`deck-main ${kbdActive ? "armed" : ""}`}>
-                <div className="key-cluster" role="group" aria-label="移动">
-                  <span />
-                  {keycap("KeyW", "W", "前进")}
-                  <span />
-                  {keycap("KeyA", "A", "左转")}
-                  {keycap("KeyS", "S", "后退")}
-                  {keycap("KeyD", "D", "右转")}
-                </div>
+              <div className={`deck-main ${kbdActive ? "armed" : ""} ${useJoystickDeck ? "mode-joystick" : ""}`}>
+                {useJoystickDeck ? (
+                  <div className="touch-drive-zone">
+                    <TouchJoystick
+                      label="位移"
+                      sublabel="前后 / 转向"
+                      axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+                      disabled={!canDrive}
+                      size={128}
+                      onGrab={() => {
+                        if (postureRef.current === "stowed") showHint("请先点击「正常站立」离开趴地收纳", true);
+                      }}
+                      onChange={(vec) => {
+                        moveStickRef.current = vec;
+                      }}
+                    />
 
-                <div className="deck-mid">
-                  <div className="mod-keys" role="group" aria-label="姿态与加速">
-                    <div className="mod-row">
-                      {keycap("Shift", "Shift", safetyLocked ? "限速中" : "加速", { variant: "keycap-mod" })}
-                      <span className="mod-label">{safetyLocked ? "限速中" : "加速"}</span>
+                    <div className="touch-deck-actions" role="group" aria-label="快捷动作与加速">
+                      <button
+                        type="button"
+                        className={`touch-act-btn boost ${stickBoost ? "is-down" : ""}`}
+                        disabled={!canDrive || safetyLocked}
+                        {...boostPointerHandlers}
+                      >
+                        <Glyph name={safetyLocked ? "lock" : "bolt"} size={13} />
+                        <span>{safetyLocked ? "限速中" : "按住加速"}</span>
+                      </button>
+                      <button type="button" className="touch-act-btn" disabled={!connected} onClick={stepUp}>
+                        <Glyph name="jump" size={13} />
+                        <span>{spaceSub}</span>
+                      </button>
+                      <button type="button" className="touch-act-btn" disabled={!connected} onClick={stepDown}>
+                        <Glyph name="chevron" size={13} />
+                        <span>{cSub}</span>
+                      </button>
                     </div>
-                    <div className="mod-row">
-                      {keycap("KeyC", "C", cSub, { tap: stepDown, variant: "keycap-mod" })}
-                      <span className="mod-label">{cSub}</span>
-                    </div>
-                    <div className="mod-row">
-                      {keycap("Space", "Space", spaceSub, { tap: stepUp, variant: "keycap-mod" })}
-                      <span className="mod-label">{spaceSub}</span>
-                    </div>
-                  </div>
 
-                  <div className="gimbal">
-                    <div className="key-cluster small" role="group" aria-label="云台控制">
-                      <span />
-                      {keycap("KeyI", "I", "抬头")}
-                      <span />
-                      {keycap("KeyJ", "J", "左摆")}
-                      {keycap("KeyK", "K", "低头")}
-                      {keycap("KeyL", "L", "右摆")}
-                    </div>
-                    <span className="cluster-caption">云台控制</span>
+                    <TouchJoystick
+                      label="方向 / 云台"
+                      sublabel="仰俯 / 摆头"
+                      axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+                      disabled={!canDrive}
+                      size={128}
+                      onChange={(vec) => {
+                        gimbalStickRef.current = vec;
+                      }}
+                    />
                   </div>
-                </div>
+                ) : (
+                  <>
+                    <div className="key-cluster" role="group" aria-label="移动">
+                      <span />
+                      {keycap("KeyW", "W", "前进")}
+                      <span />
+                      {keycap("KeyA", "A", "左转")}
+                      {keycap("KeyS", "S", "后退")}
+                      {keycap("KeyD", "D", "右转")}
+                    </div>
+
+                    <div className="deck-mid">
+                      <div className="mod-keys" role="group" aria-label="姿态与加速">
+                        <div className="mod-row">
+                          {keycap("Shift", "Shift", safetyLocked ? "限速中" : "加速", { variant: "keycap-mod" })}
+                          <span className="mod-label">{safetyLocked ? "限速中" : "加速"}</span>
+                        </div>
+                        <div className="mod-row">
+                          {keycap("KeyC", "C", cSub, { tap: stepDown, variant: "keycap-mod" })}
+                          <span className="mod-label">{cSub}</span>
+                        </div>
+                        <div className="mod-row">
+                          {keycap("Space", "Space", spaceSub, { tap: stepUp, variant: "keycap-mod" })}
+                          <span className="mod-label">{spaceSub}</span>
+                        </div>
+                      </div>
+
+                      <div className="gimbal">
+                        <div className="key-cluster small" role="group" aria-label="云台控制">
+                          <span />
+                          {keycap("KeyI", "I", "抬头")}
+                          <span />
+                          {keycap("KeyJ", "J", "左摆")}
+                          {keycap("KeyK", "K", "低头")}
+                          {keycap("KeyL", "L", "右摆")}
+                        </div>
+                        <span className="cluster-caption">云台控制</span>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div className="deck-panel">
                   <div className="deck-panel-tabs" role="tablist" aria-label="模式与机身直控">
@@ -2062,14 +3000,15 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 </div>
               </div>
 
-              {/* Slim status line; the raw joystick frame stays folded away (debug only) */}
               <footer className="deck-foot">
                 <span className={`deck-hint ${hint ? "live" : ""}`} role="status">
                   {hint ??
                     driveBlock ??
-                    (kbdActive
-                      ? "WASD 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · Esc 退出"
-                      : "WASD 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 — 点击画面启用键盘，或按住键帽点动")}
+                    (useJoystickDeck
+                      ? "左摇杆位移 · 右摇杆方向与云台 · 点上方「驾驶 HUD」进入全屏 FPS 驾驶"
+                      : kbdActive
+                        ? "WASD 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · Esc 退出"
+                        : "WASD 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 — 点击画面启用键盘")}
                 </span>
                 {connected && (
                   <span className="deck-telemetry mono">
@@ -2109,41 +3048,415 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           </section>
         </div>
 
-        {/* Right ~38%: the Agent console is the single voice + text surface */}
         <div className="cockpit-side">
-          <section className="agent-card">
-            <AgentConsole
-              role={role}
-              demoMode={demoMode}
-              omni={omni}
-              handsFree={handsFree}
-              dshStatus={dshStatus}
-              onDshStatusChange={onDshStatusChange}
-              onOpenFullAgent={onOpenFullAgent}
-              onOpenDshSettings={onOpenDshSettings}
-              onOpenVoiceSettings={onOpenVoiceSettings}
-              onActiveSessionChange={onActiveSessionChange}
-              notify={notify}
-              headerExtra={
-                role === "debug" && (
-                  <button
-                    type="button"
-                    className={`ac-head-btn ac-debug-btn ${debugOpen ? "active" : ""}`}
-                    aria-pressed={debugOpen}
-                    onClick={() => setDebugOpen((v) => !v)}
-                    title="旧版语音直控与原始转写调试"
-                  >
-                    <Icon name="terminal" size={13} />
-                    <span className="ac-btn-label">直控调试</span>
-                  </button>
-                )
-              }
-              drawer={debugDrawer}
-            />
-          </section>
+          <section className="agent-card">{agentConsoleEl}</section>
         </div>
       </div>
+    </div>
+  );
 
+  // =========================================================================
+  // MODE 2 (iPhone) & MODE 4 (iPad): Fullscreen Landscape FPS Cockpit
+  // =========================================================================
+  const hudStickSize = viewport.layoutClass === "phone" ? 120 : 144;
+  const fpsFullscreenOverlay = hudDrivingOpen && (
+    <div
+      className={`driving-hud-overlay ${forceRotate90 ? "is-rotated-90" : ""} ${
+        viewport.layoutClass === "phone" ? "is-phone-hud" : "is-tablet-hud"
+      }`}
+      role="dialog"
+      aria-modal="true"
+      aria-label="全屏横屏 FPS 驾驶模式"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {/* Full-bleed live camera feed or 3D twin */}
+      <div className="driving-hud-stage">
+        {stageIs3d ? (
+          <div className="hero-3d">
+            <Beni3DViewport
+              fill
+              snap={snap}
+              colorMode="dark"
+              onOpenSettings={onOpenSettings}
+              onPartTap={handlePartTap}
+            />
+          </div>
+        ) : (
+          <div className="hero-media">{cameraMedia(false, true)}</div>
+        )}
+
+        {connected && !stageIs3d && (
+          <>
+            <svg className="osd-cross driving-hud-cross" viewBox="-17 -17 34 34" aria-hidden="true">
+              <path d="M0 -13V-4M0 4v9M-13 0h9M4 0h9" />
+            </svg>
+            {targets.length > 0 && (
+              <div className="osd-targets">
+                {targets.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`osd-target ${Number(t.target_state) === 1 ? "locked" : ""}`}
+                    style={{
+                      left: `${finite(Number(t.center_pos_x), 0.5) * 100}%`,
+                      top: `${finite(Number(t.center_pos_y), 0.5) * 100}%`,
+                      width: "16%",
+                      height: "28%",
+                    }}
+                    onClick={() => trackTarget(t.id)}
+                  >
+                    <i className="tl" />
+                    <i className="tr" />
+                    <i className="bl" />
+                    <i className="br" />
+                    <span className="osd-target-id">#{t.id}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Non-overlapping top frosted glass HUD strip */}
+      <header className="driving-hud-top">
+        <div className="driving-hud-top-left">
+          <button
+            type="button"
+            className="hud-chip-btn hud-exit-btn"
+            onClick={closeDrivingHud}
+            title="退出全屏横屏驾驶 (Esc)"
+          >
+            <Icon name="close" size={13} />
+            <span>退出</span>
+          </button>
+
+          <div className="driving-hud-views" role="tablist" aria-label="HUD 画面视图">
+            {(
+              [
+                ["main", "主摄"],
+                ["stereo", "双目"],
+                ["3d", "3D"],
+              ] as Array<[StageView, string]>
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={stageView === v}
+                className={`hud-chip-btn ${stageView === v ? "active" : ""}`}
+                onClick={() => selectStageView(v)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {connected && !stageIs3d && (
+            <button
+              type="button"
+              className={`hud-chip-btn ${previewLive ? "live" : ""}`}
+              onClick={previewLive ? stopPreview : startPreview}
+            >
+              <Icon name={previewLive ? "stop" : "play"} size={11} />
+              <span>{previewLive ? "停流" : "开流"}</span>
+            </button>
+          )}
+
+          {viewport.layoutClass !== "phone" &&
+            connected &&
+            MISSIONS.filter((m) => m.id !== "spotlight").map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`hud-chip-btn ${liveMission?.id === m.id ? "active" : ""}`}
+                onClick={() => void selectMission(m)}
+              >
+                {m.label}
+              </button>
+            ))}
+        </div>
+
+        {connected && (
+          <div className="driving-hud-telemetry" aria-label="实时遥测">
+            <span className="hud-stat">
+              <Glyph name="signal" size={12} />
+              {rtt !== null && rtt !== undefined ? `${rtt}ms` : "—"}
+            </span>
+            <span className={`hud-stat ${soc !== null && soc < 25 ? "warn" : ""}`}>
+              <Glyph name="battery" size={12} />
+              {soc !== null ? `${Math.round(soc)}%` : "—"}
+            </span>
+            <span className={`hud-stat ${obstacleWarn ? "warn" : ""}`}>
+              <Glyph name="radar" size={12} />
+              {obstacleText}
+            </span>
+            {previewLive && <span className="hud-stat">{displayFps ?? "—"} FPS</span>}
+          </div>
+        )}
+
+        <div className="driving-hud-top-right">
+          {!stageIs3d && (() => {
+            const isCover = resolveVideoFit(true) === "cover";
+            return (
+              <button
+                type="button"
+                className={`hud-chip-btn ${isCover ? "active" : ""}`}
+                aria-pressed={isCover}
+                onClick={() => toggleVideoFit(true)}
+                title={
+                  isCover
+                    ? "当前：铺满画面（裁切部分视野）· 点击切换为完整视野"
+                    : "当前：完整视野（保留全部视野）· 点击切换为铺满画面"
+                }
+              >
+                <Glyph name={isCover ? "fitFill" : "fitContain"} size={13} />
+                <span className="hud-btn-text">{isCover ? "铺满" : "完整"}</span>
+              </button>
+            );
+          })()}
+
+          {viewport.layoutClass !== "phone" && (
+            <button
+              type="button"
+              className={`hud-chip-btn ${hudAgentOpen ? "active" : ""}`}
+              onClick={() => setHudAgentOpen((v) => !v)}
+            >
+              <Icon name="sparkle" size={13} />
+              <span className="hud-btn-text">Agent 浮窗</span>
+            </button>
+          )}
+
+          {onToggleSafetyLock && (
+            <button
+              type="button"
+              className={`hud-chip-btn ${safetyLocked ? "" : "warn"}`}
+              disabled={safetyBusy || role !== "debug"}
+              onClick={onToggleSafetyLock}
+            >
+              <Glyph name={safetyLocked ? "lock" : "unlock"} size={13} />
+              <span className="hud-btn-text">{safetyLocked ? "已锁" : "已解"}</span>
+            </button>
+          )}
+
+          {paused && (
+            <button type="button" className="hud-chip-btn ok" onClick={() => void resumeFromPause()}>
+              解除暂停
+            </button>
+          )}
+
+          {onTriggerEstop && (
+            <button
+              type="button"
+              className="hud-estop-btn"
+              disabled={!connected}
+              onClick={() => {
+                triggerHaptic("error");
+                onTriggerEstop();
+              }}
+            >
+              <Icon name="octagon" size={14} stroke={2.2} />
+              <span>急停</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Top-left translucent AttitudeBall + telemetry */}
+      {connected && !stageIs3d && (
+        <div className="driving-hud-attitude" aria-hidden="true">
+          <div className="osd-attitude-glass">
+            <AttitudeBall rollDeg={rollDeg} pitchDeg={pitchDeg} size={viewport.layoutClass === "phone" ? 54 : 66} />
+            <div className="touch-att-meta">
+              <span>
+                R {signed(rollDeg)}° · P {signed(pitchDeg)}°
+              </span>
+              <strong>
+                {(velocityCms / 100).toFixed(2)} m/s · {POSTURE_OSD[posture]}
+              </strong>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Top-right collapsible 3D Digital Twin PiP (never blocks right thumb stick) */}
+      {!hudAgentOpen && renderCorner3dPip("dark", "is-hud-pip")}
+
+      {/* Mode 4 optional slide-over Agent floating panel */}
+      {viewport.layoutClass !== "phone" && hudAgentOpen && (
+        <aside className="agent-card hud-agent-float">
+          {renderAgentConsole({
+            compact: true,
+            onCollapse: () => {
+              triggerHaptic("light");
+              setHudAgentOpen(false);
+            },
+          })}
+        </aside>
+      )}
+
+      {/* Hint pill above controls */}
+      {(hint || driveBlock) && <div className="driving-hud-hint-float">{hint ?? driveBlock}</div>}
+
+      {/* Bottom FPS Controls: Left Move Stick + Right Direction/Look Stick + Arc Action Buttons */}
+      <div className="driving-hud-controls">
+        <div className="driving-hud-stick-col left">
+          {canDrive && !safetyLocked && (
+            <button
+              type="button"
+              className={`hud-boost-btn ${stickBoost ? "is-down" : ""}`}
+              {...boostPointerHandlers}
+            >
+              <Glyph name="bolt" size={13} />
+              <span>{stickBoost ? "BOOST 中" : "按住加速"}</span>
+            </button>
+          )}
+          <TouchJoystick
+            variant="hud"
+            label="位移"
+            axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+            disabled={!canDrive}
+            rotated90={forceRotate90}
+            size={hudStickSize}
+            onGrab={() => {
+              if (postureRef.current === "stowed") showHint("请先点右侧「站立」离开收纳", true);
+            }}
+            onChange={(vec) => {
+              moveStickRef.current = vec;
+            }}
+          />
+        </div>
+
+        <div className="driving-hud-right-cluster">
+          {/* FPS Arc Action Cluster (Right thumb quick posture + jump + voice mic) */}
+          <div className="fps-arc-cluster" role="group" aria-label="快捷姿态与语音">
+            <div className="fps-arc-row">
+              {quickMic && (
+                <button
+                  type="button"
+                  className={`fps-mic-btn ${
+                    quickMic.pttRecording ? "is-ptt" : quickMic.handsFreeOn ? "is-hf" : ""
+                  }`}
+                  aria-label="按住说话，单击切换免提"
+                  {...quickMic.handlers}
+                >
+                  <Icon
+                    name={quickMic.pttRecording || quickMic.handsFreeOn ? "waveform" : "mic"}
+                    size={16}
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                className={`fps-arc-btn primary ${jumping ? "firing" : ""} ${safetyLocked ? "locked" : ""}`}
+                disabled={!connected}
+                onClick={() => {
+                  if (posture === "stand") fireJump();
+                  else showHint("请先切换到「站立」再跳跃");
+                }}
+              >
+                <Glyph name={safetyLocked ? "lock" : "jump"} size={13} />
+                <span>跳跃</span>
+              </button>
+            </div>
+            <div className="fps-arc-row">
+              {(
+                [
+                  ["stand", "站立"],
+                  ["crouch", "蹲伏"],
+                  ["stowed", "收纳"],
+                ] as Array<[PostureState, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`fps-arc-btn ${posture === id ? "active" : ""}`}
+                  disabled={!connected}
+                  onClick={() => {
+                    if (posture !== id) requestPosture(id);
+                  }}
+                >
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="driving-hud-stick-col right">
+            <TouchJoystick
+              variant="hud"
+              label="方向 / 视角"
+              axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+              disabled={!canDrive}
+              rotated90={forceRotate90}
+              size={hudStickSize}
+              onChange={(vec) => {
+                gimbalStickRef.current = vec;
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Quick LED / Gestures / Speaker Sheet for iPhone & iPad touch layouts
+  const touchExtrasModal = touchExtrasOpen && (
+    <div className="modal-backdrop" onClick={() => setTouchExtrasOpen(false)}>
+      <div
+        className="modal-dialog touch-extras-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="眼灯、动作与扬声器控制"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <div>
+            <h2 className="sheet-title">机身直控</h2>
+            <div className="sheet-sub">眼灯表情、陪伴动作、扬声器播报与手动参数</div>
+          </div>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setTouchExtrasOpen(false)}>
+            关闭
+          </button>
+        </div>
+        <div className="modal-body">
+          <div className="deck-panel-tabs" role="tablist" aria-label="直控分组">
+            {(
+              [
+                ["led", "眼灯与动作"],
+                ["speaker", "扬声器"],
+                ["mode", "任务模式"],
+              ] as Array<[PanelTab, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={panelTab === id}
+                className={`deck-panel-tab ${panelTab === id ? "active" : ""}`}
+                onClick={() => setPanelTab(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="touch-extras-body">{panelBody}</div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {viewport.layoutClass === "phone"
+        ? phoneLayout
+        : viewport.layoutClass === "tablet"
+          ? tabletLayout
+          : desktopLayout}
+      {fpsFullscreenOverlay && typeof document !== "undefined"
+        ? createPortal(fpsFullscreenOverlay, document.body)
+        : fpsFullscreenOverlay}
+      {touchExtrasModal}
       {g7Report && (
         <div className="modal-backdrop" onClick={() => setG7Report(null)}>
           <div
@@ -2168,6 +3481,6 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

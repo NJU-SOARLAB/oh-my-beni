@@ -14,6 +14,11 @@ export {
 export {
   buildBeniAgentTools,
   buildBeniCompanionSystemPrompt,
+  buildCameraMeta,
+  loadLiveSoulMarkdown,
+  attachSilentActionGuidance,
+  parseLedPixelColor,
+  expandLedPixels,
   attachBeniAgentSession,
   apply as applyAgent,
   name as agentPluginName,
@@ -21,6 +26,8 @@ export {
   type BeniAgentConfig,
   type AgentToolDefinition,
   type BeniSessionHandle,
+  type CameraMeta,
+  type CompanionPromptOptions,
 } from "./agent.js";
 export {
   toConsoleDisplayItem,

@@ -52,10 +52,10 @@ dsh-setup: build-ts
 	node scripts/bootstrap_ohmybeni_dsh.mjs
 
 run-mock: build-rust build-ts
-	./target/debug/beni-daemon daemon --mock --host 127.0.0.1 --port 8765
+	./target/debug/beni-daemon daemon --mock --host 0.0.0.0 --port 8765
 
 run-mock-dsh: build-rust build-ts
-	./target/debug/beni-daemon daemon --mock --dsh --host 127.0.0.1 --port 8765
+	./target/debug/beni-daemon daemon --mock --dsh --host 0.0.0.0 --port 8765
 
 run-probe-mock: build-rust
 	./target/debug/beni-daemon probe --mock --sniff-secs 3 --test-voice

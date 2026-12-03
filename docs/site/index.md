@@ -51,6 +51,14 @@ features:
 
 <div class="sd-shot-grid">
   <div class="sd-shot-card">
+    <img src="/shots/dsh-agent-cockpit.png" alt="DeepSeek Harness Agent 控制台与视觉工具调用" />
+    <p><strong>DeepSeek Harness Agent 控制台</strong>：内置 <code>beni_stand_sit</code>、<code>beni_look</code> 图像附件回传与多轮口语回复，与主摄 HUD、3D 孪生共享同一状态（仿真演示视图）。</p>
+  </div>
+  <div class="sd-shot-card">
+    <img src="/shots/dsh-ipad-cockpit.png" alt="iPadOS 统一双摇杆与嵌入式 DSH 驾驶舱" />
+    <p><strong>iPadOS 嵌入式 DSH 驾驶舱</strong>：左上完整视野、右上 Agent 控制台、底部双摇杆与 3D 孪生一体化布局，支持离线内嵌 DSH 0.2.2-rc.5 与全屏 HUD 切换。</p>
+  </div>
+  <div class="sd-shot-card">
     <img src="/shots/dashboard-video-hud.png" alt="主摄实景画面叠加飞行姿态 HUD 与 3D 小窗" />
     <p><strong>主摄实景 + 飞行姿态 HUD</strong>：叠加人工地平线、姿态角、障碍距离、键帽驾驶与左下角 3D 小窗（为保护隐私，画面为校园实景演示流）。</p>
   </div>

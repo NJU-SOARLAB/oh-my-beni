@@ -6,20 +6,24 @@ import { describe, expect, it } from "vitest";
 import {
   applyAgent,
   applyConsoleBridge,
-  UtteranceMailbox,
-  formatPackagedUtterances,
-  formatRelativeAgeZh,
-  type PackagedUtteranceFlush,
   applyHost,
   attachBeniAgentSession,
   BeniEventBridge,
   BeniVoiceBridge,
   buildBeniAgentTools,
   buildBeniCompanionSystemPrompt,
+  buildCameraMeta,
+  formatPackagedUtterances,
+  formatRelativeAgeZh,
+  loadLiveSoulMarkdown,
+  expandLedPixels,
+  parseLedPixelColor,
   toConsoleDisplayItem,
   UdsBodyClient,
+  UtteranceMailbox,
   type CordisLikeContext,
   type DshExactFetchRoute,
+  type PackagedUtteranceFlush,
 } from "../src/index.js";
 import type { BodyEvent, BodyManifest, BodyState } from "@ohmybeni/protocol-ts";
 
@@ -535,6 +539,315 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
         name: "beni-main.jpg",
       },
     ]);
+  });
+
+  it("BeniVoiceBridge suppresses speech on [CONTINUE] and toConsoleDisplayItem hides speaking metadata", async () => {
+    const sock = makeTempSock();
+    const srv = await startMockUdsServer(sock);
+    const client = new UdsBodyClient({ udsPath: sock, role: "agent", autoReconnect: false, heartbeatMs: 0 });
+    await client.connect();
+
+    const voice = new BeniVoiceBridge(client, { onTruncationNotice() {} }, 50);
+    voice.onTurnStart();
+    await voice.onAssistantTextDelta("[CON");
+    await voice.onAssistantTextDelta("TINUE]");
+    const silentRes = await voice.onAssistantTurnEnd();
+    expect(silentRes).toBe("");
+    expect(voice.isStreaming()).toBe(false);
+
+    // Normal reply still streams cleanly
+    voice.onTurnStart();
+    await voice.onAssistantTextDelta("好的，我停下来听你说。");
+    const spokenRes = await voice.onAssistantTurnEnd();
+    expect(spokenRes).toBe("好的，我停下来听你说。");
+
+    // Console display strips hidden `[[beni-speaking:...]]` cue and formats `[CONTINUE]`
+    const userItem = toConsoleDisplayItem({
+      seq: 50,
+      type: "user/message",
+      data: {
+        source: { kind: "user" },
+        content: [{ type: "text", text: "[[beni-speaking:从前有颗小星星]]\n讲得不错" }],
+      },
+    });
+    expect(userItem?.text).toBe("讲得不错");
+
+    const contItem = toConsoleDisplayItem({
+      seq: 51,
+      type: "assistant/message",
+      data: { message: { content: [{ type: "text", text: "[CONTINUE]" }] } },
+    });
+    expect(contItem?.text).toBe("（继续当前播报）");
+
+    await client.dispose();
+    await srv.close();
+  });
+
+  it("buildCameraMeta and beni_look report factual camera geometry and sensor readings", async () => {
+    const standingMeta = buildCameraMeta(
+      "main",
+      {
+        mode: "READY",
+        digest: {
+          is_locked: 0,
+          body_height_mm: 108,
+          camera_lens_height_cm: 18.0,
+          camera_zoom_x: 1.0,
+          camera_eis_status: 1,
+          obstacle_cm: 0,
+          pitch_01deg: 0,
+          gimbal_01deg: -1758,
+          tracking_distance_cm: null,
+        },
+      },
+      960,
+      720,
+    );
+    expect(standingMeta.posture).toBe("standing");
+    expect(standingMeta.camera_lens_height_cm).toBe(18);
+    expect(standingMeta.frame_px).toBe("960x720");
+    expect(standingMeta.eis_active).toBe(true);
+    expect(standingMeta.forward_obstacle_cm).toBeNull();
+    expect(standingMeta.has_depth_map).toBe(false);
+
+    const foldedMeta = buildCameraMeta(
+      "main",
+      {
+        mode: "READY",
+        digest: {
+          is_locked: 1,
+          camera_zoom_x: 2.0,
+          camera_eis_status: 0,
+          obstacle_cm: 42,
+          tracking_distance_cm: 165,
+        },
+      },
+      960,
+      720,
+    );
+    expect(foldedMeta.posture).toBe("folded_sitting");
+    expect(foldedMeta.camera_lens_height_cm).toBe(12);
+    expect(foldedMeta.zoom_x).toBe(2);
+    expect(foldedMeta.forward_obstacle_cm).toBe(42);
+    expect(foldedMeta.tracking_horizontal_distance_cm).toBe(165);
+
+    const prompt = buildBeniCompanionSystemPrompt(
+      {
+        protocolVersion: "2.1",
+        robotId: "mondo-beni",
+        embodiment: "wheeled_biped",
+        localization: "relative",
+        modalities: ["vision"],
+        authorization: "per-skill",
+        envelopeEnforcement: { hz: 50, by: "daemon" },
+        frames: ["base_link"],
+        cameras: ["main"],
+        signals: [],
+        resources: ["camera"],
+        skills: [],
+        envelope: { maxSpeedCompanionMs: 0.4, minObstacleCm: 50 },
+        supervision: "attended",
+      },
+      true,
+    );
+    expect(prompt).toContain("Monocular Camera Scale Awareness");
+    expect(prompt).toContain("has_depth_map: false");
+
+    const fakeBody = {
+      look: async () => ({
+        state: {
+          mode: "READY" as const,
+          digest: {
+            is_locked: 0,
+            body_height_mm: 108,
+            camera_zoom_x: 1.0,
+            camera_eis_status: 1,
+            obstacle_cm: 0,
+          },
+        },
+        images: [
+          {
+            camera: "main",
+            mediaType: "image/jpeg" as const,
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+            width: 960,
+            height: 720,
+            capturedAtMs: Date.now(),
+          },
+        ],
+      }),
+    } as unknown as Parameters<typeof buildBeniAgentTools>[0];
+    const lookTool = buildBeniAgentTools(fakeBody, { companionMode: true }).find((t) => t.name === "beni_look")!;
+    const out = (await lookTool.execute({ camera: "main" })) as {
+      cameraMeta?: { camera_lens_height_cm: number; forward_obstacle_cm: number | null; has_depth_map: boolean };
+    };
+    expect(out.cameraMeta?.camera_lens_height_cm).toBe(18);
+    expect(out.cameraMeta?.forward_obstacle_cm).toBeNull();
+    expect(out.cameraMeta?.has_depth_map).toBe(false);
+  });
+
+  it("parseLedPixelColor and expandLedPixels support hex, rgb, named colors, and 1/2/7-item broadcast", () => {
+    expect(parseLedPixelColor("#ff0000")).toBe(0xff000000);
+    expect(parseLedPixelColor("#f0a")).toBe(0xff00aa00);
+    expect(parseLedPixelColor("#11223344")).toBe(0x11223344);
+    expect(parseLedPixelColor("rgb(0, 255, 128)")).toBe(0x00ff8000);
+    expect(parseLedPixelColor("purple")).toBe(0xb400ff00);
+    expect(parseLedPixelColor("红色")).toBe(0xff000000);
+
+    const solid = expandLedPixels({ color: "red" });
+    expect(solid).toHaveLength(14);
+    expect(solid.every((p) => p === 0xff000000)).toBe(true);
+
+    const singleArray = expandLedPixels({ pixels: ["#00ff00"] });
+    expect(singleArray).toHaveLength(14);
+    expect(singleArray.every((p) => p === 0x00ff0000)).toBe(true);
+
+    const dualEyes = expandLedPixels({ left_eye: "red", right_eye: "#0000ff" });
+    expect(dualEyes.slice(0, 7).every((p) => p === 0xff000000)).toBe(true);
+    expect(dualEyes.slice(7, 14).every((p) => p === 0x0000ff00)).toBe(true);
+
+    const twoItemArray = expandLedPixels({ pixels: ["#ff0000", "#0000ff"] });
+    expect(twoItemArray).toEqual(dualEyes);
+  });
+
+  it("beni_move_twist forwards closed-loop distance_m and calibrated angle_deg to move_twist goal", async () => {
+    const started: Array<{ skill: string; params: Record<string, unknown> }> = [];
+    const fakeBody = {
+      startGoal: async (skill: string, params: Record<string, unknown>) => {
+        started.push({ skill, params });
+        return { goalId: `g-${started.length}`, skill, status: "running" as const, startedAtMs: Date.now() };
+      },
+      awaitGoal: async (goalId: string) => ({
+        goalId,
+        skill: "move_twist",
+        status: "succeeded" as const,
+        startedAtMs: Date.now(),
+        result: {
+          mode: "closed_loop_distance",
+          actual_distance_cm: 50.4,
+          stopped_by: "target_reached",
+        },
+      }),
+    } as unknown as Parameters<typeof buildBeniAgentTools>[0];
+
+    const moveTool = buildBeniAgentTools(fakeBody, { companionMode: true }).find((t) => t.name === "beni_move_twist")!;
+    expect(moveTool).toBeDefined();
+
+    const distRes = (await moveTool.execute({ distance_m: 0.5 })) as {
+      status: string;
+      result?: { actual_distance_cm?: number; stopped_by?: string };
+    };
+    expect(started[0]).toEqual({ skill: "move_twist", params: { distance_m: 0.5 } });
+    expect(distRes.status).toBe("succeeded");
+    expect(distRes.result?.actual_distance_cm).toBe(50.4);
+    expect(distRes.result?.stopped_by).toBe("target_reached");
+
+    await moveTool.execute({ angle_deg: -90 });
+    expect(started[1]).toEqual({ skill: "move_twist", params: { angle_deg: -90 } });
+  });
+
+  it("injects live SOUL.md and robot_name cleanly without hardcoded self-name in SOUL.md", async () => {
+    const soul = loadLiveSoulMarkdown();
+    expect(soul).not.toContain("班尼");
+    expect(soul).toContain("动作-观察静默闭环");
+
+    const manifest: BodyManifest = {
+      protocolVersion: "2.1",
+      robotId: "mondo-beni",
+      embodiment: "wheeled_biped",
+      localization: "relative",
+      modalities: ["vision", "voice_egress"],
+      authorization: "per-skill",
+      envelopeEnforcement: { hz: 50, by: "daemon" },
+      frames: ["base_link"],
+      cameras: ["main"],
+      signals: [],
+      resources: ["base", "camera"],
+      skills: [],
+      envelope: { maxSpeedCompanionMs: 0.4, minObstacleCm: 50 },
+      supervision: "attended",
+    };
+
+    const promptSoul = buildBeniCompanionSystemPrompt(manifest, true, {
+      robotName: "团子",
+      soulMarkdown: "# SOUL.md\n自定义安静小狗人设",
+    });
+    expect(promptSoul).toContain("Name & Call-Name");
+    expect(promptSoul).toContain("「团子」");
+    expect(promptSoul).toContain("Persona & Soul (SOUL.md");
+    expect(promptSoul).toContain("自定义安静小狗人设");
+    expect(promptSoul).not.toContain("Silent Action-Observation Loop (DEFAULT ON");
+
+    let callIdx = 0;
+    const fakeBody = {
+      look: async () => ({
+        state: { mode: "READY" as const, digest: { is_locked: 0, obstacle_cm: 0 } },
+        images: [
+          {
+            camera: "main",
+            mediaType: "image/jpeg" as const,
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+            width: 960,
+            height: 720,
+            capturedAtMs: Date.now(),
+          },
+        ],
+      }),
+      startGoal: async (skill: string) => ({
+        id: `g-${++callIdx}`,
+        skill,
+        status: "running" as const,
+        startedAtMs: Date.now(),
+      }),
+      awaitGoal: async (id: string) => ({
+        goal: {
+          id,
+          skill: "move_twist",
+          status: "succeeded" as const,
+          result: { actual_distance_cm: 49.2, stopped_by: "target_reached" },
+        },
+        waitEndedBy: "completed",
+      }),
+    } as unknown as Parameters<typeof buildBeniAgentTools>[0];
+
+    const tools = buildBeniAgentTools(fakeBody, { companionMode: true });
+    const lookTool = tools.find((t) => t.name === "beni_look")!;
+    const moveTool = tools.find((t) => t.name === "beni_move_twist")!;
+
+    // Action/observation verbosity is delegated to SOUL.md (no hardcoded silent_observation/reply_guidance overrides)
+    const navLook = (await lookTool.execute({ camera: "main", purpose: "navigation_check" })) as {
+      purpose?: string;
+      silent_observation?: boolean;
+      cameraMeta?: { gimbal_yaw_reference?: string };
+    };
+    expect(navLook.purpose).toBe("navigation_check");
+    expect(navLook.silent_observation).toBeUndefined();
+    expect(navLook.cameraMeta?.gimbal_yaw_reference).toBe("imu_heading");
+
+    const okMove = (await moveTool.execute({ distance_m: 0.5 })) as {
+      silent_action_loop?: boolean;
+      reply_guidance?: string;
+    };
+    expect(okMove.silent_action_loop).toBeUndefined();
+    expect(okMove.reply_guidance).toBeUndefined();
+
+    // BeniVoiceBridge suppresses BOTH single- and double-bracket [SILENT]/[[CONTINUE]] directives without touching speech!
+    const sock = makeTempSock();
+    const srv = await startMockUdsServer(sock);
+    const client = new UdsBodyClient({ udsPath: sock, role: "agent", autoReconnect: false, heartbeatMs: 0 });
+    await client.connect();
+    const voice = new BeniVoiceBridge(client, { onTruncationNotice() {} }, 50);
+    voice.onTurnStart();
+    await voice.onAssistantTextDelta("[SIL");
+    await voice.onAssistantTextDelta("ENT]");
+    expect(await voice.onAssistantTurnEnd()).toBe("");
+    voice.onTurnStart();
+    await voice.onAssistantTextDelta("[[CON");
+    await voice.onAssistantTextDelta("TINUE]]");
+    expect(await voice.onAssistantTurnEnd()).toBe("");
+    expect(voice.isStreaming()).toBe(false);
+    await client.dispose();
+    await srv.close();
   });
 
   it("UtteranceMailbox coalesces 5 busy utterances into 1 structured turn with relative timestamps & speaker/tone", async () => {

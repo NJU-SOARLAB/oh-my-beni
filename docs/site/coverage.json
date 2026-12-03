@@ -3,9 +3,10 @@
     "section": "guide",
     "title_zh": "Day-1 真机 Bring-up 手册（G0–G10）",
     "title_en": "Day-1 Hardware Bring-Up Runbook (G0–G10)",
-    "translation_revision": 3,
+    "translation_revision": 5,
     "anchors": [
       "prerequisites",
+      "app-onboarding",
       "steps",
       "g7-audio-matrix",
       "troubleshooting"
@@ -28,7 +29,7 @@
     "section": "reference",
     "title_zh": "系统架构与设计",
     "title_en": "System Architecture & Design",
-    "translation_revision": 5,
+    "translation_revision": 6,
     "anchors": [
       "overview",
       "clawspine-decision",
@@ -83,6 +84,21 @@
       "parameters-and-code",
       "verification",
       "limitations"
+    ]
+  },
+  "reference/voice-tts-benchmark": {
+    "section": "reference",
+    "title_zh": "语音合成（TTS）实测对比与选型说明",
+    "title_en": "Voice Synthesis (TTS) Benchmark & Provider Selection",
+    "translation_revision": 1,
+    "anchors": [
+      "overview",
+      "provider-architecture",
+      "cost-and-compute",
+      "listening-benchmark",
+      "why-drop-local-models",
+      "implementation-and-roadmap",
+      "verification"
     ]
   },
   "spec/clawspine-upgrade-rfc": {

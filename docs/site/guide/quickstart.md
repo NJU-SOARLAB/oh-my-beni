@@ -1,6 +1,6 @@
 ---
 translationKey: guide/quickstart
-sourceRevision: 3
+sourceRevision: 5
 ---
 
 # Day-1 真机 Bring-up 手册（G0–G10）
@@ -20,12 +20,50 @@ sourceRevision: 3
    - **物理遥控器在手且已配对**——它是唯一真正带外的急停手段；运动测试必须在空旷地面进行，禁止在桌面起身或行驶。
    - 机器人与开发机接入同一局域网 Wi-Fi，路由器未开启 AP 隔离，且本机放行 **TCP 1024** 与 **UDP 1024**。
 2. **Mondo App 一次性配对（详见 `Beni-SDK/docs/MONDO SDK使用简介.md`）**：
-   - 近场直连机器人，进入 **「固件中心」→「设备信息」** 连续点击机器人信息卡片 **5 次** 打开隐藏入口。
-   - 进入 **「设备管理」→「SDK 设置」→「生成凭据」→「开始配网」→ 打开「SDK 功能」**，立即复制完整 JSON 并保存到被 `.gitignore` 忽略的 `secrets/beni-credentials.json`（私钥只展示一次，切勿提交到仓库）。
+   - 打开 Mondo App 并近场连上 Beni，进入 **「固件中心 → 设备信息」** 连续点击机器人信息卡片 **5 次** 打开隐藏入口。
+   - 进入 **「设备管理 → SDK 设置」**，依次点击 **「生成凭据」**、**「开始配网」** 并打开 **「SDK 功能」** 开关，立刻复制完整 JSON（私钥只展示一次，切勿提交到仓库）。使用 iOS / macOS App 时可在新手引导里直接粘贴保存；使用桌面命令行 `beni-daemon` 时保存到被 `.gitignore` 忽略的 `secrets/beni-credentials.json`。
 3. **开发机环境核查（macOS arm64 / Linux）**：
    - Rust 工具链（`rustc >= 1.85`）、Node.js `>= 22`、`ffmpeg`、`libopus` 与 OpenSSL 3（macOS 通过 `Makefile` 自动传入 `OPENSSL_DIR=/opt/homebrew/opt/openssl@3` 与 `PKG_CONFIG_PATH`）。
    - 关闭可能干扰局域网 ICE 候选地址的 VPN，并在 macOS 首次弹窗时立即允许 `beni-daemon` 接收传入网络连接（防止吃掉 SDP 后 30 秒建连窗口）。
    - 15 维 ESKF 轮足里程计与可加载定位说明见 [轮足里程计与可加载定位](../reference/odometry.md#overview)。
+
+## 用 App 引导完成首次配置 {#app-onboarding}
+
+iOS 与 macOS App 首次启动时会自动打开 7 页新手引导，把上面的局域网配对，以及 G7 之后语音对话和 Agent 所需的模型密钥按顺序配完。引导完成或点击「跳过引导」后，完成标记会直接保存在原生 `UserDefaults`（`ohmybeni.onboardingDone`）中——这是因为内嵌 `beni-daemon` 在 `8765` 端口被占用时会退避到临时端口，网页 `localStorage` 会随来源变化而重置。之后随时可在「设置」右上角点击「新手引导」重新打开；浏览器版 Dashboard 不会自动弹出，需要时在地址后追加 `?onboarding=1`。
+
+| 引导页 | 要做的事 | 对应本手册 |
+| --- | --- | --- |
+| 功能介绍（3 页） | 通过实时 3D Beni 动画（对话、驾驶、起身环顾）了解三块核心能力 | — |
+| 连接你的 Beni | 粘贴 Mondo App 导出的配对 JSON（可按需覆盖 IP），保存并连接真机 | 开始之前第 2 步、G0–G5 |
+| 选择基础模型服务 | 四选一并填入一个 API Key（必选），同时配好思考大脑与语音 | G7 之后的语音对话与 Agent |
+| 唤醒词与音色 | 录 2～3 遍唤醒词，试听并挑选音色（可选，可跳过） | G7 |
+| 准备好了 | 核对配置清单，点击四张功能入口卡之一开始使用 | — |
+
+![OhMyBeni 新手引导首屏：实时 3D Beni 动画与「喊一声，它就听见」功能介绍](/shots/onboarding-welcome.png)
+
+「选择基础模型服务」只需选一家服务并填入**一个密钥**，不再强制要求 DeepSeek 官方 Key。四种预设的大脑都是 DeepSeek-V4.1-Flash，按界面显示顺序如下：
+
+| 选项 | 需要的密钥 | 大脑路由 / 模型 | 语音识别与合成 |
+| --- | --- | --- | --- |
+| 阿里云百炼 Token Plan（推荐） | Token Plan 专属 Key（`sk-sp-…`） | `bailian` / `deepseek-v4.1-flash`（主机 `token-plan.cn-beijing.maas.aliyuncs.com`） | ASR：`qwen-audio-3.0-asr-flash`（托管于 `qwen-audio-3.0-realtime-plus`）；TTS：`qwen-audio-3.0-tts-plus`（音色 `longanlingxin` 默认 / `longanlufeng`） |
+| 阿里云百炼 | 百炼标准按量 API Key（`sk-…`） | `bailian` / `deepseek-v4.1-flash` | 百炼实时流式识别；TTS：`qwen-audio-3.1-tts-flash` |
+| DeepSeek 官方 | DeepSeek API Key（`sk-…`） | `deepseek-official` / `deepseek-flash` | DeepSeek 识别与合成 |
+| OpenRouter | OpenRouter API Key（`sk-or-…`） | `openrouter` / `deepseek/deepseek-v4.1-flash` | OpenRouter 识别与合成 |
+
+![OhMyBeni 新手引导「选择基础模型服务」页：已选中推荐的阿里云百炼 Token Plan 预设并显示单密钥输入框](/shots/onboarding-provider.png)
+
+使用时注意以下几点：
+
+- **Token Plan 与标准百炼共用密钥槽位**：`beni-daemon` 内只有一个百炼密钥槽位，也没有单独的 `bailian-token-plan` 路由或独立密钥字段。后台通过已配置的 `ws_base_url` 主机是否以 `token-plan.` 开头（`is_token_plan_url`）区分两者，并自动切换对应的对话地址、托管识别模型与合成音色；Token Plan 直接使用其云端识别与合成，不再回退到本机离线语音。由于 Token Plan 不提供 HTTP 批量识别接口和独立 ASR Socket，后台始终走托管实时转写（`qwen-audio-3.0-asr-flash` on `qwen-audio-3.0-realtime-plus`）。
+- **密钥只留在本机，切换无需重启 Agent**：选择 `bailian`（含 Token Plan）或 `openrouter` 时，内嵌 DSH 会把大脑请求发往 `beni-daemon` 的本机回环端点 `/api/brain/<route>/v1/chat/completions`；daemon 校验每次启动生成的回环令牌后，再附上真实密钥并流式转发上游响应，因此更换方案或密钥不需要重启 Agent。实现见 `apps/dashboard/src/baseProviders.ts`、`crates/beni-daemon/src/omni_realtime.rs`（`brain_upstream`、`handle_brain_proxy`）、`crates/beni-daemon/src/http_api.rs` 与 `packages/dsh-mobile-runtime/src/mobile-dsh-boot.mjs`（`brainProxyRoutes`）。
+- **重看引导不会覆盖手动语音配置**：引导只在你输入了新密钥或所选方案与当前生效方案不同时才写入配置。如果想让大脑和语音分别走不同厂商，先在引导里配好大脑，再到「设置 → 语音」里单独修改语音引擎。
+- **听觉守门员后端**：本机已有 DeepSeek Key 时保持 `deepseek`；没有 DeepSeek Key 时，两种百炼方案自动切为纯规则判定（`deterministic_only`），OpenRouter 方案切为 `gemini_audio`。
+
+**当前状态**：
+
+- **已验证（2026-12-03）**：使用真实 Token Plan Key 在 Token Plan OpenAI 兼容端点完成 `deepseek-v4.1-flash` 对话补全；在隔离启动的 `beni-daemon` 中应用 Token Plan 预设，使用 `longanlingxin` 与 `longanlufeng` 两个音色均完成语音合成，并正确转写了中文测试语音。在已安装的 macOS App 中，内嵌 DSH 已能列出并选用 `bailian` 与 `openrouter` 路由，回环代理对无令牌请求正确返回 HTTP `401`。
+- **尚未验证**：三种非 DeepSeek 预设在物理真机上的完整语音对话闭环；百炼标准端点上的模型名 `deepseek-v4.1-flash`（目前仅在 Token Plan 端点确认）；使用真实密钥的 OpenRouter 路由；以及物理 iPhone / iPad 上的新手引导实测（界面布局、麦克风录制唤醒词、真机配对）。
+- **已知限制**：`bailian` 与 `openrouter` 两条大脑路由目前仅注册在 iOS / macOS App 的内嵌 DSH 中；桌面端 `beni-daemon` 搭配外部 DSH profile 时仍仅提供 DeepSeek 官方路由。
 
 ## 闸门总览与解耦路径
 

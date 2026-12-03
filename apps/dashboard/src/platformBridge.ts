@@ -40,6 +40,9 @@ export interface OhMyBeniNativeBridge {
   openNativeSettings?: () => void;
   setDeepSeekApiKey?: (apiKey: string) => Promise<boolean> | void;
   hasDeepSeekApiKey?: boolean;
+  /** First-launch onboarding already finished or skipped (persisted natively, survives port changes). */
+  onboardingDone?: boolean;
+  setOnboardingDone?: () => void;
   systemTtsVoice?: {
     name: string;
     identifier: string;

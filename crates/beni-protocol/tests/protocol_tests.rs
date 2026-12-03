@@ -251,3 +251,39 @@ fn hms_sync_state_handles_snapshot_events_and_gap_detection() {
     assert!(hms.needs_resync);
     assert!(hms.has_fault(0xF0080004));
 }
+
+#[test]
+fn led_ctrl_oneway_encodes_seq_timestamp_and_packed_rgbw_data() {
+    let codec = BeniCodec::default();
+    let pixels: Vec<u32> = (0..14)
+        .map(|i| if i < 7 { 0xFF000000 } else { 0x00FF0000 })
+        .collect();
+    let wire = codec
+        .encode_envelope(
+            "/cmd/led/ctrl_oneway",
+            &json!({
+                "seq": 42u32,
+                "timestamp_us": 1_796_157_000_000u64,
+                "rgbw_data": pixels,
+            }),
+            None,
+        )
+        .expect("encode LedCtrlOneway");
+
+    // Envelope starts with tag 2 (`0x12`, data) and inside data tag 3 (`rgbw_data`) uses packed wire type 2 (`0x1a`)
+    assert_eq!(wire[0], 0x12);
+    assert!(
+        wire.contains(&0x1a),
+        "rgbw_data must use canonical proto3 packed tag 0x1a"
+    );
+
+    let dec = codec
+        .decode_envelope("/cmd/led/ctrl_oneway", &wire)
+        .expect("decode LedCtrlOneway");
+    assert_eq!(dec.data["seq"], json!(42));
+    assert_eq!(dec.data["timestamp_us"], json!(1_796_157_000_000u64));
+    let out = dec.data["rgbw_data"].as_array().expect("rgbw_data array");
+    assert_eq!(out.len(), 14);
+    assert_eq!(out[0], json!(0xFF000000u32));
+    assert_eq!(out[7], json!(0x00FF0000u32));
+}

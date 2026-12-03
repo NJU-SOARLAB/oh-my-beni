@@ -285,7 +285,7 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
         {!connected ? (
           <div className="notice">尚未连接机器人，当前无实时里程计与传感器数据。</div>
         ) : odom ? (
-          <div className="kv-matrix" style={{ gridTemplateColumns: `repeat(${eskf ? 4 : 3}, minmax(0, 1fr))` }}>
+          <div className="kv-matrix kv-responsive" style={{ gridTemplateColumns: `repeat(${eskf ? 4 : 3}, minmax(0, 1fr))` }}>
             <div className="kv-cell">
               <div className="kv-k">位置 X</div>
               <div className="kv-v">{odom.x.toFixed(3)} m</div>
@@ -424,7 +424,7 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
             </div>
           </div>
         ) : (
-          <div style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", overflow: "hidden" }}>
+          <div className="table-scroll-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -452,7 +452,7 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
 
         <div className="field">
           <span className="field-label">TxScheduler 通道拥塞治理</span>
-          <div className="kv-matrix" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+          <div className="kv-matrix kv-responsive" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
             <div className="kv-cell">
               <div className="kv-k">LED 限流丢弃</div>
               <div className="kv-v">{snap.tx_scheduler.dropped_led}</div>
@@ -551,7 +551,7 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
           </div>
         )}
 
-        <div className="kv-matrix" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", marginBottom: 14 }}>
+        <div className="kv-matrix kv-responsive" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", marginBottom: 14 }}>
           <div className="kv-cell">
             <div className="kv-k">DDS 域 / 命名空间</div>
             <div className="kv-v mono">

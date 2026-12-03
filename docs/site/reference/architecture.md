@@ -1,6 +1,6 @@
 ---
 translationKey: reference/architecture
-sourceRevision: 5
+sourceRevision: 6
 ---
 
 # OhMyBeni 系统架构与设计
@@ -147,6 +147,10 @@ Beni 硬件最大速度可达 8 m/s、转向 250°/s 且具备跳跃与四向空
 - **健康与隐私守门**：当 `robot_state != Active`、`is_locked == 1`、`is_paused == 1`、HMS 严重度 ≥ 2 或 `abnormal_flags != 0` 时禁止一切运动，仅允许语音播报；浏览器/Agent 心跳 200 ms 超时回中位；涉及未成年人的录像、拍照与视频帧上云默认关闭，优先使用板载 `/data/tracking/target_data` 做存在感判断。
 
 ## 共享契约与双界面架构 {#ui-and-dsh}
+
+![OhMyBeni 桌面端 DeepSeek Harness Agent 控制台与 beni_look 图像附件调用界面（仿真视图）](/shots/dsh-agent-cockpit.png)
+
+![OhMyBeni iPadOS 横屏统一双摇杆驾驶舱与嵌入式 DeepSeek Harness 控制台（仿真视图）](/shots/dsh-ipad-cockpit.png)
 
 ![OhMyBeni 独立 3D 数字孪生驾驶台与语音控制台（深色主题现场截图）](/shots/dashboard-cockpit-dark.png)
 

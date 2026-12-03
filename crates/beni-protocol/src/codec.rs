@@ -185,7 +185,7 @@ impl BeniCodec {
         &self.registry
     }
 
-    fn encode_scalar(
+    fn encode_scalar_value(
         &self,
         tag: u32,
         ftype: &str,
@@ -199,7 +199,6 @@ impl BeniCodec {
                     .as_bool()
                     .or_else(|| val.as_u64().map(|n| n != 0))
                     .ok_or_else(|| anyhow!("Expected bool at tag {tag}"))?;
-                encode_tag(tag, WIRE_VARINT, out);
                 encode_varint(u64::from(b), out);
             }
             "f32" => {
@@ -209,7 +208,6 @@ impl BeniCodec {
                 if !f.is_finite() {
                     bail!("Non-finite f32 rejected at tag {tag}");
                 }
-                encode_tag(tag, WIRE_32BIT, out);
                 out.extend_from_slice(&f.to_le_bytes());
             }
             "f64" => {
@@ -219,7 +217,6 @@ impl BeniCodec {
                 if !f.is_finite() {
                     bail!("Non-finite f64 rejected at tag {tag}");
                 }
-                encode_tag(tag, WIRE_64BIT, out);
                 out.extend_from_slice(&f.to_le_bytes());
             }
             "i8" | "i16" | "i32" | "i64" => {
@@ -227,8 +224,39 @@ impl BeniCodec {
                     .as_i64()
                     .ok_or_else(|| anyhow!("Expected signed int at tag {tag}"))?;
                 let wire = if zigzag { zigzag_encode(n) } else { n as u64 };
-                encode_tag(tag, WIRE_VARINT, out);
                 encode_varint(wire, out);
+            }
+            _ => {
+                let n = val
+                    .as_u64()
+                    .or_else(|| val.as_i64().map(|i| i as u64))
+                    .ok_or_else(|| anyhow!("Expected uint/enum at tag {tag}, got {val}"))?;
+                encode_varint(n, out);
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_scalar(
+        &self,
+        tag: u32,
+        ftype: &str,
+        val: &Value,
+        zigzag: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        match ftype {
+            "bool" | "i8" | "i16" | "i32" | "i64" => {
+                encode_tag(tag, WIRE_VARINT, out);
+                self.encode_scalar_value(tag, ftype, val, zigzag, out)?;
+            }
+            "f32" => {
+                encode_tag(tag, WIRE_32BIT, out);
+                self.encode_scalar_value(tag, ftype, val, zigzag, out)?;
+            }
+            "f64" => {
+                encode_tag(tag, WIRE_64BIT, out);
+                self.encode_scalar_value(tag, ftype, val, zigzag, out)?;
             }
             "bytes" | "string" => {
                 let raw = coerce_bytes(val)?;
@@ -236,12 +264,8 @@ impl BeniCodec {
             }
             _ => {
                 // Unsigned integers (u8/u16/u32/u64) & enums
-                let n = val
-                    .as_u64()
-                    .or_else(|| val.as_i64().map(|i| i as u64))
-                    .ok_or_else(|| anyhow!("Expected uint/enum at tag {tag}, got {val}"))?;
                 encode_tag(tag, WIRE_VARINT, out);
-                encode_varint(n, out);
+                self.encode_scalar_value(tag, ftype, val, zigzag, out)?;
             }
         }
         Ok(())
@@ -280,8 +304,17 @@ impl BeniCodec {
                 let arr = val
                     .as_array()
                     .ok_or_else(|| anyhow!("Repeated field {} expects array", f.name))?;
-                for item in arr {
-                    self.encode_scalar(f.tag, &f.field_type, item, use_zigzag, &mut out)?;
+                if f.field_type == "bytes" || f.field_type == "string" {
+                    for item in arr {
+                        self.encode_scalar(f.tag, &f.field_type, item, use_zigzag, &mut out)?;
+                    }
+                } else if !arr.is_empty() {
+                    // Canonical Protobuf 3 packed repeated scalar encoding (wire type 2)
+                    let mut packed = Vec::with_capacity(arr.len() * 5);
+                    for item in arr {
+                        self.encode_scalar_value(f.tag, &f.field_type, item, use_zigzag, &mut packed)?;
+                    }
+                    encode_len_delimited(f.tag, &packed, &mut out);
                 }
             } else if f.field_type == "bytes" {
                 let mut raw = coerce_bytes(val)?;
