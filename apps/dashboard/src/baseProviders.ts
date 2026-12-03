@@ -2,7 +2,7 @@ import type { OmniPublicStatus } from "./api";
 
 /**
  * One-key "base provider" presets used by the onboarding wizard. Each preset points the agent
- * brain (DSH worker) at a supported model on that provider and picks a matching voice stack.
+ * brain (DSH worker) at DeepSeek-V4.1-Flash on that provider and picks a matching voice stack.
  *
  * `workerProvider` must match the DSH route names in
  * `packages/dsh-mobile-runtime/src/mobile-dsh-boot.mjs` (`brainProxyRoutes`) and the daemon's
@@ -31,13 +31,13 @@ export const BASE_PROVIDERS: BaseProvider[] = [
     id: "bailian-token-plan",
     title: "阿里云百炼 Token Plan",
     badge: "推荐",
-    desc: "低延迟语音对话：Qwen3.6-Flash 大脑搭配百炼实时转写和语音合成。",
+    desc: "一份订阅全包：DeepSeek-V4.1-Flash 大脑，加上千问语音识别与合成，按月额度不怕超支。",
     keyLabel: "Token Plan 专属 API Key",
     keyPlaceholder: "sk-sp-…",
     keyUrl: "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
     keyUrlLabel: "Token Plan 说明页",
     workerProvider: "bailian",
-    workerModel: "qwen3.6-flash",
+    workerModel: "deepseek-v4.1-flash",
   },
   {
     id: "bailian",
@@ -128,7 +128,7 @@ export function buildBaseProviderPatch(
     // Token Plan is a Bailian account on its own host with its own model names; the daemon tells
     // the two apart by `ws_base_url` and derives the chat / ASR / TTS endpoints from it.
     const tokenPlan = id === "bailian-token-plan";
-    if (tokenPlan) patch.worker_reasoning_effort = "off";
+    if (tokenPlan) patch.worker_reasoning_effort = "low";
     if (key) patch.api_key = key;
     patch.ws_base_url = tokenPlan ? TOKEN_PLAN_WS_URL : BAILIAN_WS_URL;
     patch.model = tokenPlan ? "qwen-audio-3.0-realtime-plus" : "qwen-audio-3.1-realtime-flash";

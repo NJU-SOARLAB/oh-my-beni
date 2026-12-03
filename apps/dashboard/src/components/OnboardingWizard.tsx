@@ -696,7 +696,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         选择基础模型服务 <span className="onb-badge req">必选</span>
       </h2>
       <p className="onb-lead">
-        选一家并填入它的 API Key，Beni 的思考大脑和语音就一起配好了。Token Plan 默认使用 Qwen3.6-Flash。
+        选一家并填入它的 API Key，Beni 的思考大脑和语音就一起配好了。四种方案的大脑都是 DeepSeek-V4.1-Flash。
       </p>
       <div className="onb-options" role="radiogroup" aria-label="基础模型服务">
         {BASE_PROVIDERS.map((o) => {
@@ -896,7 +896,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       {
         tone: brainReady ? "ok" : "danger",
         label: "基础模型",
-        value: brainReady ? `${brain.title} · ${omni?.worker_model || brain.workerModel}` : "未配置密钥",
+        value: brainReady ? `${brain.title} · DeepSeek-V4.1-Flash` : "未配置密钥",
       },
       { tone: voiceReady ? "ok" : "warn", label: "语音服务", value: voiceReady ? providerName : `${providerName}（未就绪）` },
       {
