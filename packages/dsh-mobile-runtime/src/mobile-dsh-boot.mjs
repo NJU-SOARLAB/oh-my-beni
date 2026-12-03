@@ -171,29 +171,27 @@ class MobileFileUploadsService extends Service {
  * `BASE_PROVIDERS` (apps/dashboard/src/baseProviders.ts).
  */
 function brainProxyRoutes(daemonUrl) {
-  const route = (id, displayName, thinkingFormat, modelId) => ({
+  const route = (id, displayName, thinkingFormat, ...models) => ({
     [id]: {
       displayName,
       api: "openai-completions",
       baseURL: `${daemonUrl}/api/brain/${id}/v1`,
       apiKeyEnv: "OHMYBENI_OMNI_BRIDGE_TOKEN",
       compat: { thinkingFormat },
-      models: [
-        {
-          id: modelId,
-          name: "DeepSeek-V4.1-Flash",
+      models: models.map(([id, name]) => ({
+          id,
+          name,
           contextWindow: 1000000,
           maxTokens: 32768,
           input: ["text", "image"],
           reasoningEfforts: { off: null, low: "low", high: "high" },
-        },
-      ],
+        })),
     },
   });
   return {
     // Also serves Bailian Token Plan: the daemon picks the upstream host from its Bailian config.
-    ...route("bailian", "阿里云百炼", "qwen", "deepseek-v4.1-flash"),
-    ...route("openrouter", "OpenRouter", "openrouter", "deepseek/deepseek-v4.1-flash"),
+    ...route("bailian", "阿里云百炼", "qwen", ["deepseek-v4.1-flash", "DeepSeek-V4.1-Flash"], ["qwen3.6-flash", "Qwen3.6-Flash"]),
+    ...route("openrouter", "OpenRouter", "openrouter", ["deepseek/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash"]),
   };
 }
 

@@ -187,6 +187,7 @@ const WORKER_MODELS: Array<{ value: string; label: string }> = [
   { value: "deepseek-official::deepseek-flash", label: "DeepSeek-V4.1-Flash（Official）" },
   { value: "deepseek-account::deepseek-flash", label: "DeepSeek-V4.1-Flash（Account）" },
   { value: "deepseek-official::deepseek-v4-pro", label: "DeepSeek-V4-Pro（深度规划）" },
+  { value: "bailian::qwen3.6-flash", label: "Qwen3.6-Flash（百炼 Token Plan 低延迟）" },
   { value: "bailian::deepseek-v4.1-flash", label: "DeepSeek-V4.1-Flash（阿里云百炼 / Token Plan）" },
   { value: "openrouter::deepseek/deepseek-v4.1-flash", label: "DeepSeek-V4.1-Flash（OpenRouter）" },
 ];
