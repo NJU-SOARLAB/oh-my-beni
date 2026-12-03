@@ -25,9 +25,9 @@
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
   <b>简体中文</b> &nbsp;·&nbsp;
-  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest">下载 macOS App (v0.1.0)</a> &nbsp;·&nbsp;
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>下载 Release（macOS v0.1.0）</b></a> &nbsp;·&nbsp;
+  <a href="#2-build-by-your-own自行编译-iphone--ipad--macos--android">Build by Your Own</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/zh/">项目主页</a> &nbsp;·&nbsp;
-  <a href="https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html">多端编译指南</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/docs/">文档站</a>
 </p>
 
@@ -37,33 +37,34 @@
 
 Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。我们把底层通信（TLS 1.3 PSK、Zenoh、WebRTC H.265）、音视频、里程计和安全保护收进同一套 Rust 实时底座（`beni-daemon` / `crates/beni-mobile-ffi`），直接打包进原生 **macOS** 与 **iPhone / iPad** 应用（也支持 Linux 命令行部署），让你同时使用 **实景 HUD 与 3D 驾驶舱**、**内嵌 DeepSeek Harness / ClawSpine 语音智能体** 和 **原生 ROS 2 话题**，彼此互不抢占连接。
 
-<p align="center">
-  <img src="docs/site/public/architecture-zh.png" width="940" alt="OhMyBeni 系统架构图">
-</p>
-
 ---
 
-## 快速上手（`v0.1.0`）
+## 下载与安装（`v0.1.0`）
 
-目前推荐通过**原生 App** 使用 OhMyBeni：Apple Silicon Mac 可直接下载我们预编译的 **`v0.1.0` Mac App** 开箱即用；也可按设备自行编译 **macOS / iPhone / iPad** 应用，或把提示词发给你的 Coding Agent 编译 **Android** APK。完整分步说明见 **[安装与多端构建指南](https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html)**。
+优先推荐直接从 **GitHub Releases** 下载开箱即用的 **macOS 预编译 App（`v0.1.0`）**；其他平台或需定制源码时按下方 **Build by Your Own** 路径自行编译。完整图文说明见 **[安装与多端构建指南](https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html)**。
 
-| 平台 | 推荐方式 | 说明 |
-| --- | --- | --- |
-| **macOS（Apple Silicon，15.0+）** | **[直接下载预编译 `v0.1.0` DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)**（或本地脚本编译） | 零依赖自包含安装包，内置 Rust 守护进程、ROS 2 DDS、便携 Node.js、DSH `0.2.2-rc.5`、离线唤醒与 7 页新手引导 |
-| **iPhone / iPad（iOS / iPadOS 18.0+）** | **自行编译**（`bash scripts/ios/build_ios_all.sh`） | 现成的一键 CLI 编译与真机直装路径，无需手动打开 Xcode |
-| **Android（13+ / arm64-v8a）** | **交给 Coding Agent 编译**（直接复制下方提示词） | 复用仓库现有的 `crates/beni-mobile-ffi`、`apps/dashboard` 与 `packages/dsh-mobile-runtime` |
-| **Linux / 命令行开发机** | **源码编译**（`make all` 与 `beni-daemon`） | 无界面后台服务、M2 线级仿真器、Day-1 只读探针与 ROS 2 DDS 桥接 |
+### 1. 直接下载预编译 Release（macOS Apple Silicon · 开箱即用）
 
-### 1. 开箱即用：下载预编译 macOS App（`v0.1.0`）
+- **GitHub Releases**：**[https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**（`v0.1.0`）
+- **DMG 直链下载**：**[`OhMyBeni-0.1.0-macOS-arm64.dmg`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg)**（[`.sha256`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg.sha256)）—— 面向 Apple Silicon（`arm64`）、macOS 15.0+ 的零依赖自包含安装包，内置 Rust 守护进程、ROS 2 DDS、便携 Node.js、DSH `0.2.2-rc.5`、离线唤醒与 7 页新手引导。
 
-1. 前往 **[GitHub Releases（`v0.1.0`）](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)**（或 **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**）下载 `OhMyBeni-0.1.0-macOS-arm64.dmg`，打开后将 `OhMyBeni.app` 拖入 `Applications`。
+1. 打开 `OhMyBeni-0.1.0-macOS-arm64.dmg`，将 `OhMyBeni.app` 拖入 `Applications`。
 2. `v0.1.0` 为 ad-hoc 签名（暂未做 Apple 公证），首次打开前在终端执行一次去隔离命令：
    ```bash
    xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
    ```
 3. 启动 `OhMyBeni.app`，允许**局域网**与**麦克风**权限，按自动弹出的 **7 页新手引导** 粘贴 Mondo App 配对 JSON、填入一个模型密钥（推荐阿里云百炼 Token Plan）并按需录制唤醒词即可使用。
 
-### 2. 自行编译：macOS、iPhone 与 iPad（现成编译路径）
+### 2. Build by Your Own（自行编译 iPhone / iPad / macOS / Android）
+
+| 平台 | 构建方式 | 说明 |
+| --- | --- | --- |
+| **macOS（Apple Silicon，15.0+）** | `bash scripts/macos/build_macos_all.sh` | 现成一键脚本，产出 `.app` + `.dmg` 并自动安装到 `/Applications` 与 Dock |
+| **iPhone / iPad（iOS / iPadOS 18.0+）** | `bash scripts/ios/build_ios_all.sh` | 现成一键 CLI 编译与真机直装路径，无需手动打开 Xcode |
+| **Android（13+ / arm64-v8a）** | **复制下方提示词发给你的 Coding Agent** | 直接复用 `crates/beni-mobile-ffi`、`apps/dashboard` 与 `packages/dsh-mobile-runtime` |
+| **Linux / 命令行开发机** | `make all` 与 `beni-daemon` | 无界面后台服务、M2 线级仿真器、Day-1 只读探针与 ROS 2 DDS 桥接 |
+
+#### macOS、iPhone 与 iPad（现成编译路径）
 
 先克隆仓库及锁定的 Submodule（`NJU-SOARLAB/ClawSpine@v0.2.0` 与 `Mondo-Robotics/Beni-SDK`）：
 
@@ -88,7 +89,7 @@ npm install
   ```
   个人 Apple ID 签名与 Bundle ID 调整说明见 [iPhone / iPad 编译文档](https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html#build-ios)。
 
-### 3. Android：复制提示词交给你的 Coding Agent 编译
+#### Android（复制提示词交给你的 Coding Agent 编译）
 
 `v0.1.0` 暂未预编译 Android APK，但底层 Rust FFI（`crates/beni-mobile-ffi`）、触屏驾驶舱（`apps/dashboard`）与纯 JS 嵌入式 DSH（`packages/dsh-mobile-runtime`）已就绪。克隆仓库后，直接把以下提示词发给你的 Coding Agent（Claude Code、Codex、Antigravity、Cursor 等）即可：
 
@@ -101,7 +102,7 @@ npm install
 4. 验证与交付：构建 APK，确认应用正常启动并加载首次引导页，最后汇报 APK 路径、已验证项与未验证局限。
 ```
 
-### 4. Linux / 命令行服务、离线仿真与 ROS 2
+#### Linux / 命令行服务、离线仿真与 ROS 2
 
 在 Linux 或开发机上直接运行 CLI 守护进程或无硬件 M2 仿真器（需 Rust `>= 1.85`、Node.js `>= 22`、OpenSSL 3、`libopus`、`pkg-config` 及可选 `ffmpeg`）：
 
@@ -120,7 +121,11 @@ TMPDIR=/tmp make verify
 
 ---
 
-## 核心能力
+## 系统架构与核心能力
+
+<p align="center">
+  <img src="docs/site/public/architecture-zh.png" width="940" alt="OhMyBeni 系统架构图">
+</p>
 
 - **开箱即用的原生多端应用与 7 页新手引导**：macOS 预编译发布与 iPhone/iPad 通用原生构建，首次启动可视化引导完成 SDK 配对、单密钥模型预设（百炼 Token Plan / 百炼 / DeepSeek / OpenRouter）与唤醒词录制。
 - **解决单连接限制，多端同时在线**：由 `beni-daemon` 独占机器人的局域网端口（`TCP/UDP 1024`）并统一管理急停与工作模式，驾驶舱、AI 智能体与 ROS 2 节点同时在线互不打架。

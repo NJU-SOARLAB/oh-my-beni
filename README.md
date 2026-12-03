@@ -25,9 +25,9 @@
 <p align="center">
   <b>English</b> &nbsp;·&nbsp;
   <a href="README.zh.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest">Download macOS App (v0.1.0)</a> &nbsp;·&nbsp;
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>Download Release (macOS v0.1.0)</b></a> &nbsp;·&nbsp;
+  <a href="#2-build-by-your-own-iphone--ipad--macos--android">Build by Your Own</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/">Project Website</a> &nbsp;·&nbsp;
-  <a href="https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html">Build Yourself</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/docs/en/">Docs</a>
 </p>
 
@@ -37,33 +37,34 @@
 
 Beni's stock firmware permits only one LAN SDK session at a time. OhMyBeni puts a single Rust real-time engine (`beni-daemon` / `crates/beni-mobile-ffi`) in charge of TLS 1.3 PSK auth, Zenoh, WebRTC H.265 video, audio, odometry, and safety limits—embedded directly inside native **macOS** and **iPhone / iPad** apps (or run as a Linux/CLI daemon)—so your **3D & HUD cockpit**, **embedded DeepSeek Harness / ClawSpine voice agent**, and **standard ROS 2 tools** run concurrently without fighting over the robot connection.
 
-<p align="center">
-  <img src="docs/site/public/architecture-en.png" width="940" alt="OhMyBeni System Architecture">
-</p>
-
 ---
 
-## Get Started (`v0.1.0`)
+## Download & Install (`v0.1.0`)
 
-The recommended way to use OhMyBeni is through a **native app**—either download our **prebuilt macOS Release (`v0.1.0`)** out of the box, or **build natively for your platform** (iPhone, iPad, macOS, or Android). Full instructions live in the **[Install & Build Apps Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)**.
+Start with the **prebuilt macOS Release (`v0.1.0`)** out of the box, or **build by your own** for iPhone, iPad, macOS, Android, or Linux. Full step-by-step documentation lives in the **[Install & Build Apps Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)**.
 
-| Platform | Recommended Approach | Details |
-| --- | --- | --- |
-| **macOS (Apple Silicon, 15.0+)** | **[Download prebuilt `v0.1.0` DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)** (or build locally) | Self-contained app bundling Rust daemon, ROS 2 DDS, portable Node.js, DeepSeek Harness `0.2.2-rc.5`, offline KWS & 7-page onboarding |
-| **iPhone / iPad (iOS / iPadOS 18.0+)** | **Build Yourself** (`bash scripts/ios/build_ios_all.sh`) | Proven one-command CLI build & direct install to connected iPhones/iPads without opening Xcode |
-| **Android (13+ / arm64-v8a)** | **Build with Your Coding Agent** (prompt below) | Reuse `crates/beni-mobile-ffi`, `apps/dashboard`, and `packages/dsh-mobile-runtime` via your Agent |
-| **Linux / CLI Workstation** | **Source build** (`make all` & `beni-daemon`) | Headless daemon, M2 simulator, Day-1 hardware `probe`, and ROS 2 DDS bridge |
+### 1. Download Prebuilt Release (macOS Apple Silicon · Out of the Box)
 
-### 1. Out of the Box: Prebuilt macOS App (`v0.1.0`)
+- **GitHub Releases**: **[https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** (`v0.1.0`)
+- **Direct DMG Download**: **[`OhMyBeni-0.1.0-macOS-arm64.dmg`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg)** ([`.sha256`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg.sha256)) — Apple Silicon (`arm64`), macOS 15.0+, self-contained (bundles Rust daemon, ROS 2 DDS, portable Node.js, DeepSeek Harness `0.2.2-rc.5`, offline KWS & 7-page onboarding wizard; zero Homebrew/toolchain install needed).
 
-1. Download **`OhMyBeni-0.1.0-macOS-arm64.dmg`** from **[GitHub Releases (`v0.1.0`)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)** (or **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**) and drag `OhMyBeni.app` to `Applications`.
+1. Open `OhMyBeni-0.1.0-macOS-arm64.dmg` and drag `OhMyBeni.app` to `Applications`.
 2. Because `v0.1.0` is ad-hoc signed (not Apple-notarized yet), clear Gatekeeper quarantine once in Terminal before launching:
    ```bash
    xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
    ```
-3. Open `OhMyBeni.app`, allow **Local Network** and **Microphone** access, and complete the automatic **7-page onboarding wizard** (paste Mondo App pairing JSON, enter one model API key—Alibaba Bailian Token Plan recommended—and optionally record your wake word).
+3. Launch `OhMyBeni.app`, allow **Local Network** and **Microphone** permissions, and complete the automatic **7-page onboarding wizard** (Mondo App pairing JSON, one-key model provider—Alibaba Bailian Token Plan recommended—and optional wake-word recording).
 
-### 2. Build Yourself: macOS, iPhone & iPad (Proven Build Paths)
+### 2. Build by Your Own (iPhone / iPad / macOS / Android)
+
+| Platform | How to Build | Notes |
+| --- | --- | --- |
+| **macOS (Apple Silicon, 15.0+)** | `bash scripts/macos/build_macos_all.sh` | Proven one-command script; outputs `.app` + `.dmg` and installs to `/Applications` & Dock |
+| **iPhone / iPad (iOS / iPadOS 18.0+)** | `bash scripts/ios/build_ios_all.sh` | Proven one-command CLI build & direct install to connected iPhones/iPads without opening Xcode |
+| **Android (13+ / arm64-v8a)** | **Send the prompt below to your Coding Agent** | Reuses `crates/beni-mobile-ffi`, `apps/dashboard`, and `packages/dsh-mobile-runtime` |
+| **Linux / CLI Workstation** | `make all` & `beni-daemon` | Headless daemon, M2 simulator, Day-1 hardware `probe`, and ROS 2 DDS bridge |
+
+#### macOS, iPhone & iPad (Proven Build Paths)
 
 First clone with pinned submodules (`NJU-SOARLAB/ClawSpine@v0.2.0` and `Mondo-Robotics/Beni-SDK`):
 
@@ -88,7 +89,7 @@ npm install
   ```
   See the [iOS/iPadOS signing & Bundle ID notes](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html#build-ios) if you use a personal Apple ID.
 
-### 3. Android: Send This Prompt to Your Coding Agent
+#### Android (Send This Prompt to Your Coding Agent)
 
 We do not publish a prebuilt Android APK in `v0.1.0`, but the shared Rust FFI (`crates/beni-mobile-ffi`), responsive cockpit (`apps/dashboard`), and embedded DSH runtime (`packages/dsh-mobile-runtime`) are already ready. Clone the repo and paste this prompt into your Coding Agent (Claude Code, Codex, Antigravity, Cursor, etc.):
 
@@ -101,7 +102,7 @@ Add a native Android app under `apps/android/` (Kotlin + Gradle, minSdk 33, `arm
 4. Verification: Build the APK, verify the app starts cleanly with the embedded daemon and first-launch onboarding wizard, and report the APK path, verified checks, and any remaining limitations.
 ```
 
-### 4. Linux / CLI Daemon, Simulator & ROS 2
+#### Linux / CLI Daemon, Simulator & ROS 2
 
 To run headless on Linux or explore offline with the built-in wire-level M2 simulator (requires Rust `>= 1.85`, Node.js `>= 22`, OpenSSL 3, `libopus`, `pkg-config`, and optional `ffmpeg`):
 
@@ -120,7 +121,11 @@ TMPDIR=/tmp make verify
 
 ---
 
-## What It Does
+## Architecture & What It Does
+
+<p align="center">
+  <img src="docs/site/public/architecture-en.png" width="940" alt="OhMyBeni System Architecture">
+</p>
 
 - **Native macOS & Universal iPhone/iPad apps + 7-page onboarding**: First launch walks through Mondo SDK pairing, one-key model & voice setup (Alibaba Bailian Token Plan, Bailian, DeepSeek Official, or OpenRouter), and wake-word recording.
 - **One robot connection, many tools at once**: `beni-daemon` owns Beni's sole LAN SDK slot (`TCP/UDP 1024`) and safety/pause authority so your cockpit, embedded AI agent, and ROS 2 nodes operate concurrently.
