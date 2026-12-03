@@ -207,25 +207,34 @@ a {
 
 .hero-cta-wrap {
   margin-top: 30px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
 }
 
-.btn-primary {
+.btn-primary,
+.btn-secondary {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   padding: 14px 28px;
   border-radius: 10px;
-  background: var(--accent-coral);
-  color: #ffffff;
   font-family: var(--font-display);
   font-size: var(--fs-body);
   font-weight: 600;
   letter-spacing: -0.01em;
-  box-shadow: 0 10px 30px rgba(240, 90, 50, 0.34);
   transition:
     background-color 180ms var(--ease-out),
+    border-color 180ms var(--ease-out),
     transform 180ms var(--ease-out),
     box-shadow 180ms var(--ease-out);
+}
+
+.btn-primary {
+  background: var(--accent-coral);
+  color: #ffffff;
+  box-shadow: 0 10px 30px rgba(240, 90, 50, 0.34);
 }
 
 .btn-primary:hover {
@@ -234,13 +243,29 @@ a {
   box-shadow: 0 14px 36px rgba(240, 90, 50, 0.44);
 }
 
-.btn-primary svg {
+.btn-secondary {
+  background: rgba(15, 23, 42, 0.56);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.btn-secondary:hover {
+  background: rgba(30, 41, 59, 0.78);
+  border-color: rgba(34, 211, 238, 0.52);
+  transform: translateY(-2px);
+}
+
+.btn-primary svg,
+.btn-secondary svg {
   width: 18px;
   height: 18px;
   transition: transform 180ms var(--ease-out);
 }
 
-.btn-primary:hover svg {
+.btn-primary:hover svg,
+.btn-secondary:hover svg {
   transform: translateX(3px);
 }
 
@@ -560,10 +585,10 @@ a {
   color: var(--accent);
 }
 
-/* Quickstart & Documentation Handoff */
+/* Install & Build Paths Handoff */
 .start-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
   gap: 52px;
   align-items: start;
 }
@@ -572,50 +597,82 @@ a {
   min-width: 0;
 }
 
-.terminal-box {
+.install-paths {
+  display: grid;
+  gap: 18px;
+}
+
+.install-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 26px 28px;
   border-radius: 14px;
   border: 1px solid var(--border-dark);
   background: #0d172a;
-  overflow: hidden;
+  transition: border-color 180ms var(--ease-out), transform 180ms var(--ease-out);
 }
 
-.terminal-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-dark);
+.install-card.is-featured {
+  border-color: rgba(240, 90, 50, 0.45);
+  background:
+    radial-gradient(80% 90% at 100% 0%, rgba(240, 90, 50, 0.14) 0%, transparent 70%),
+    #0d172a;
+}
+
+.install-card:hover {
+  border-color: rgba(34, 211, 238, 0.48);
+  transform: translateY(-2px);
+}
+
+.install-card.is-featured:hover {
+  border-color: rgba(240, 90, 50, 0.72);
+}
+
+.install-badge {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: rgba(8, 145, 178, 0.14);
+  color: var(--accent-bright);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.install-card.is-featured .install-badge {
+  border-color: rgba(240, 90, 50, 0.36);
+  background: rgba(240, 90, 50, 0.16);
+  color: #fdba74;
+}
+
+.install-card h3 {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.install-card p {
   font-size: var(--fs-sm);
+  line-height: 1.65;
   color: var(--ink-on-dark-muted);
 }
 
-.copy-btn {
-  appearance: none;
-  border: 1px solid var(--border-dark);
-  background: transparent;
-  color: var(--ink-on-dark);
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-family: var(--font-body);
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+.install-actions {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
 }
 
-.copy-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.36);
-}
-
-.terminal-code {
-  padding: 20px;
-  font-family: var(--font-mono);
-  font-size: 0.9rem;
-  line-height: 1.7;
-  color: #e2e8f0;
-  overflow-x: auto;
-  white-space: pre;
+.install-note {
+  font-size: 0.82rem;
+  color: #94a3b8;
 }
 
 .docs-directory {

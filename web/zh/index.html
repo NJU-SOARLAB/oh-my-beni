@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OhMyBeni | 面向 Mondo Beni 的开源跨平台 Rust 实时机器人工程栈</title>
-  <meta name="description" content="南京大学 SOARLAB 面向 Mondo Beni 轮足陪伴机器人打造的开源跨平台 Rust 实时底座、全双工语音、15 维 ESKF 定位、3D 数字孪生驾驶舱、具身智能体与原生 ROS 2 DDS 桥接。" />
+  <meta name="description" content="下载开箱即用的 macOS 预编译 App（v0.1.0），或按平台自行编译 iPhone / iPad / macOS / Android 应用。南京大学 SOARLAB 打造的跨平台 Rust 实时底座、全双工语音、15 维 ESKF 定位、3D 驾驶舱、内嵌 DeepSeek Harness 与原生 ROS 2 DDS 桥接。" />
   <link rel="icon" type="image/png" href="../favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,7 +21,7 @@
       <nav class="nav-links" aria-label="主导航">
         <a class="nav-hide-sm" href="#architecture">系统架构</a>
         <a class="nav-hide-sm" href="#cockpit">实时界面</a>
-        <a class="nav-hide-sm" href="#capabilities">核心能力</a>
+        <a class="nav-hide-sm" href="#get-started">下载与构建</a>
         <a class="nav-docs" href="../docs/">文档站</a>
         <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
         <a class="lang-switch" href="../" lang="en">EN</a>
@@ -33,10 +33,16 @@
     <section class="hero">
       <div class="container hero-inner">
         <h1>面向 Mondo Beni 的开源实时开发套件</h1>
-        <p class="hero-lead">一个跨平台 Rust 后台服务，把实景 HUD 与 3D 驾驶舱、全双工语音、15 维 ESKF 定位、具身智能体和原生 ROS 2 全部接通。</p>
+        <p class="hero-lead">直接下载开箱即用的 macOS 预编译 App（v0.1.0），或按平台自行编译 iPhone / iPad / macOS / Android 应用——一套跨平台 Rust 底座统一接通实景 HUD、3D 驾驶舱、全双工语音智能体、15 维 ESKF 定位与原生 ROS 2。</p>
         <div class="hero-cta-wrap">
-          <a class="btn-primary" href="../docs/">
-            <span>进入工程文档站</span>
+          <a class="btn-primary" href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest" target="_blank" rel="noopener">
+            <span>下载 macOS App (v0.1.0)</span>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+          <a class="btn-secondary" href="../docs/guide/apps.html">
+            <span>Build Yourself（iPhone / iPad / macOS / Android）</span>
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
@@ -62,8 +68,8 @@
     <section id="architecture" class="section section-light">
       <div class="container">
         <div class="section-head">
-          <h2>一个后台服务，解决单连接互抢</h2>
-          <p>Mondo Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。OhMyBeni 用一个 Rust 后台服务统一管好加密建连、音视频、里程计与安全保护，让浏览器驾驶舱、AI 智能体和 ROS 2 节点可以同时在线。</p>
+          <h2>一套 Rust 底座，原生多端同时在线</h2>
+          <p>Mondo Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。OhMyBeni 把加密建连、音视频、里程计与安全保护收进同一套 Rust 底座，直接内嵌进 macOS 与 iPhone/iPad 原生应用，让驾驶舱、AI 智能体和 ROS 2 节点可以同时在线。</p>
         </div>
 
         <div class="arch-frame is-zoomable" role="button" tabindex="0"
@@ -85,8 +91,8 @@
     <section id="cockpit" class="section section-stone">
       <div class="container">
         <div class="section-head">
-          <h2>浏览器里看实景、聊语音、查协议</h2>
-          <p>所有页面都直接连本地 Rust 后台，不需要先装 DeepSeek Harness。开箱支持主摄实景 HUD、3D 数字孪生、握手诊断、ROS 2 话题监控以及全部 89 项 SDK 协议调试。</p>
+          <h2>横跨 macOS、iPhone 与 iPad 的实时驾驶舱</h2>
+          <p>首次启动自带 7 页可视化配置向导，几分钟完成配对、单密钥模型预设与唤醒词录制；开箱体验实景 HUD、内嵌 DeepSeek Harness 智能体、iPad 双摇杆触屏驾驶舱、ROS 2 话题监控与全部 89 项 SDK 协议调试。</p>
         </div>
 
         <div class="segmented-bar" role="tablist" aria-label="Dashboard 界面切换">
@@ -95,21 +101,25 @@
             data-alt="主摄实景画面叠加飞行姿态 HUD 与 3D 小窗"
             data-desc="主摄实景叠加航空式姿态地平线 HUD、障碍距离、键帽状态、驾驶面板与左下角 3D 数字孪生小窗（为保护隐私，画面为校园实景演示流）。">实景视频 + HUD</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
-            data-src="../shots/dashboard-cockpit-dark.png"
-            data-alt="OhMyBeni 3D 数字孪生驾驶舱深色主题"
-            data-desc="实时关节驱动的 Three.js 3D Beni 数字孪生、WASD 与 IJKL 键帽驾驶、14-LED 眼灯与陪伴动作预设，以及免提语音控制台。">3D 驾驶舱（深色）</button>
+            data-src="../shots/dsh-agent-cockpit.png"
+            data-alt="macOS 桌面端内嵌 DeepSeek Harness Agent 控制台"
+            data-desc="独立 macOS App 内嵌 DeepSeek Harness 0.2.2-rc.5 Agent 控制台，支持 beni_look 实时视觉看图、动作工具调用与多轮口语交互。">macOS Agent</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
-            data-src="../shots/dashboard-cockpit-light.png"
-            data-alt="OhMyBeni 3D 数字孪生驾驶舱浅色主题"
-            data-desc="高对比浅色界面，共享同一条实时 WebSocket 状态流、安全锁控制与全双工语音对话回路。">3D 驾驶舱（浅色）</button>
+            data-src="../shots/dsh-ipad-cockpit.png"
+            data-alt="iPadOS 统一双摇杆与嵌入式 DSH 驾驶舱"
+            data-desc="通用 iPhone / iPad 原生 App，横屏整合完整主摄视野、底部双摇杆、3D 数字孪生与嵌入式 DeepSeek Harness 控制台。">iPadOS 驾驶舱</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="../shots/onboarding-welcome.png"
+            data-alt="OhMyBeni 首次启动 7 页新手引导与实时 3D Beni 动画"
+            data-desc="内置 7 页首次启动配置向导，配实时 3D Beni 动画，按步骤完成 Mondo SDK 配对、一键模型与语音服务配置及唤醒词录制。">首次启动引导</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/telemetry-handshake-eskf.png"
             data-alt="真机握手管线与 15 维 ESKF 定位监控"
-            data-desc="真机 375 ms G1 至 G5 建连各阶段耗时、可运行期热切换的 15 维 ESKF 轮足里程计、49 条 HMS 故障字典与发送队列监控。">ESKF 与握手管线</button>
+            data-desc="真机 375 ms G1 至 G5 建连各阶段耗时、可运行期热切换的 15 维 ESKF 轮足里程计、49 条 HMS 故障字典与发送队列监控。">ESKF 与握手</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/ros2-dds-monitor.png"
             data-alt="纯 Rust ROS 2 DDS 桥接实时监控"
-            data-desc="纯 Rust 原生 RTPS/DDS 监控面板，实时展示 36 路标准 ROS 2 话题、主摄压缩图像帧率与外部节点发现，宿主机无需安装 C++ ROS 2。">ROS 2 实时监控</button>
+            data-desc="纯 Rust 原生 RTPS/DDS 监控面板，实时展示 36 路标准 ROS 2 话题、主摄压缩图像帧率与外部节点发现，宿主机无需安装 C++ ROS 2。">ROS 2 监控</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="../shots/protocol-lab-89-topics.png"
             data-alt="89 主题协议实验室与脱敏抓包"
@@ -133,14 +143,14 @@
       <div class="container">
         <div class="section-head">
           <h2>面向真实机器人的工程设计</h2>
-          <p>在 macOS arm64 与 Linux 上完整验证，覆盖内置线级仿真器与 Mondo Beni 真机联调。</p>
+          <p>原生覆盖 Apple Silicon macOS 与通用 iPhone / iPad，共享 C-FFI 支持由 Coding Agent 快速编译 Android，并兼容 Linux 命令行部署。</p>
         </div>
 
         <div class="pillars-grid">
           <article class="pillar-item">
-            <h3>一句话就能打断的全双工语音</h3>
-            <p>内置纯 Rust 16 kHz 声学回声消除（AEC）、48 kHz Opus 音频播报与分层实时语音接入（Qwen Omni 与 DeepSeek），喊停后 10 ms 内触发本地快停。</p>
-            <p class="pillar-meta">crates/beni-aec · packages/clawspine-beni</p>
+            <h3>全双工语音、离线唤醒与一句话快停</h3>
+            <p>内置纯 Rust 16 kHz 声学回声消除（AEC）、Sherpa-ONNX 离线关键词唤醒与 48 kHz Opus 播报，支持百炼 Token Plan / 百炼 / DeepSeek / OpenRouter 一键单密钥接入，喊停 10 ms 内本地快停。</p>
+            <p class="pillar-meta">crates/beni-aec · crates/beni-kws · packages/clawspine-beni</p>
           </article>
 
           <article class="pillar-item">
@@ -151,7 +161,7 @@
 
           <article class="pillar-item">
             <h3>不装 ROS 2 也能接 ROS 2 生态</h3>
-            <p>基于 ros2-client 与 rustdds 的纯 Rust 桥接，直接提供 36 路标准话题（17 发布 / 19 订阅），兼容 Humble 与 Jazzy，实测与 CycloneDDS、RViz2 和 Nav2 双向互通。</p>
+            <p>基于 ros2-client 与 rustdds 的纯 Rust 桥接，直接提供 36 路标准话题（17 发布 / 19 订阅），兼容 Humble 与 Jazzy，已直接打包进 macOS 独立 App 与命令行服务。</p>
             <p class="pillar-meta">crates/beni-ros2-bridge · macOS arm64 与 Linux</p>
           </article>
 
@@ -167,68 +177,55 @@
     <section id="get-started" class="section section-dark">
       <div class="container">
         <div class="section-head">
-          <h2>五分钟离线跑通，深入完整工程文档</h2>
-          <p>不需要物理硬件就能用内置仿真器体验实景 HUD、3D 驾驶舱、语音链路、ESKF 定位与 ROS 2 桥接，也可以直接连接局域网真机。</p>
+          <h2>获取 OhMyBeni v0.1.0</h2>
+          <p>推荐直接下载我们预编译的 macOS App 开箱使用，或根据你的设备进入 Build Yourself 指南自行编译。</p>
         </div>
 
         <div class="start-grid">
-          <div>
-            <div class="segmented-bar" role="tablist" aria-label="启动模式">
-              <button class="seg-tab" type="button" role="tab" aria-selected="true" data-cmd-tab
-                data-target="tpl-mock" data-label="无硬件 M2 线级仿真体验">离线仿真</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
-                data-target="tpl-real" data-label="局域网连接 Mondo Beni 真机">连接真机</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
-                data-target="tpl-ros2" data-label="ROS 2 命令行直接观测">ROS 2 终端</button>
-            </div>
-
-            <div class="terminal-box">
-              <div class="terminal-bar">
-                <span id="quickstart-label">无硬件 M2 线级仿真体验</span>
-                <button id="copy-cmd" class="copy-btn" type="button" data-idle="复制" data-copied="已复制">复制</button>
+          <div class="install-paths">
+            <article class="install-card is-featured">
+              <span class="install-badge">v0.1.0 Release · 开箱即用</span>
+              <h3>下载预编译 macOS App</h3>
+              <p>面向 Apple Silicon Mac（macOS 15.0+）的独立自包含 DMG 安装包，内置 Rust 守护进程、ROS 2 DDS 桥接、便携 Node.js、DeepSeek Harness 0.2.2-rc.5、离线唤醒模型与首次启动 7 页配置向导，零环境依赖。</p>
+              <div class="install-actions">
+                <a class="btn-primary" href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest" target="_blank" rel="noopener">
+                  <span>前往 macOS Release 下载 (v0.1.0)</span>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </a>
+                <span class="install-note">含 SHA-256 校验与首次打开说明</span>
               </div>
-              <pre class="terminal-code"><code id="quickstart-code">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
-cd oh-my-beni
-npm install && make all
+            </article>
 
-# 启动内置 M2 仿真机器人 + Web 驾驶舱
-make run-mock
-# 浏览器打开 http://127.0.0.1:8765</code></pre>
-            </div>
-
-            <template id="tpl-mock">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
-cd oh-my-beni
-npm install && make all
-
-# 启动内置 M2 仿真机器人 + Web 驾驶舱
-make run-mock
-# 浏览器打开 http://127.0.0.1:8765</template>
-
-            <template id="tpl-real"># 1. 只读探针验证局域网建连、遥测与语音播报（不动底盘）
-./target/debug/beni-daemon probe \
-  --credentials secrets/beni_pairing.json \
-  --sniff-secs 10 --test-voice
-
-# 2. 启动常驻守护进程 + Dashboard + 原生 ROS 2 DDS 桥接
-cargo build --release -p beni-daemon
-./target/release/beni-daemon daemon \
-  --credentials secrets/beni_pairing.json \
-  --host 127.0.0.1 --port 8765 --ros2</template>
-
-            <template id="tpl-ros2">export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID=0
-
-ros2 node list --no-daemon
-ros2 topic list -t --no-daemon
-ros2 topic echo --once --no-daemon /beni/status</template>
+            <article class="install-card">
+              <span class="install-badge">iPhone · iPad · macOS · Android</span>
+              <h3>Build Yourself（按平台自行编译）</h3>
+              <p>iPhone、iPad（iOS / iPadOS 18.0+）与 macOS 均已提供成熟的一键源码编译与真机安装路径；Android 只需将指南里的提示词直接发给你的 Coding Agent，即可基于共享 Rust FFI 与前端底座自动编译 APK。</p>
+              <div class="install-actions">
+                <a class="btn-secondary" href="../docs/guide/apps.html">
+                  <span>查看 Build Yourself 完整指南</span>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </a>
+              </div>
+            </article>
           </div>
 
           <div>
             <div class="docs-directory">
+              <a class="doc-row" href="../docs/guide/apps.html">
+                <div>
+                  <strong>安装与多端构建指南（v0.1.0）</strong>
+                  <span>macOS Release 下载、iPhone/iPad/macOS 编译路径与 Android Agent 提示词</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
               <a class="doc-row" href="../docs/guide/quickstart.html">
                 <div>
-                  <strong>Day-1 真机 Bring-up 手册</strong>
-                  <span>G0 至 G10 验收清单、配对凭据、只读探针与安全规范</span>
+                  <strong>Day-1 真机上手与新手引导</strong>
+                  <span>7 页配置向导、G0–G10 验收清单、配对凭据与安全规范</span>
                 </div>
                 <span class="doc-arrow" aria-hidden="true">→</span>
               </a>
@@ -242,7 +239,7 @@ ros2 topic echo --once --no-daemon /beni/status</template>
               <a class="doc-row" href="../docs/reference/architecture.html">
                 <div>
                   <strong>系统架构与设计</strong>
-                  <span>单客户端权威、传输栈拆解与全双工语音闭环</span>
+                  <span>单客户端权威、移动端 FFI、传输栈拆解与全双工语音闭环</span>
                 </div>
                 <span class="doc-arrow" aria-hidden="true">→</span>
               </a>
@@ -250,13 +247,6 @@ ros2 topic echo --once --no-daemon /beni/status</template>
                 <div>
                   <strong>15 维 ESKF 轮足里程计</strong>
                   <span>运动学模型、卡方打滑门控与 MuJoCo 4.0 仿真对比</span>
-                </div>
-                <span class="doc-arrow" aria-hidden="true">→</span>
-              </a>
-              <a class="doc-row" href="../docs/reference/connection-pitfalls.html">
-                <div>
-                  <strong>真机建连与视频预览排坑</strong>
-                  <span>TLS PSK、WebRTC Offer 清理与固件差异实录</span>
                 </div>
                 <span class="doc-arrow" aria-hidden="true">→</span>
               </a>
@@ -270,7 +260,7 @@ ros2 topic echo --once --no-daemon /beni/status</template>
             </div>
 
             <div class="docs-cta-row">
-              <a class="btn-primary" href="../docs/">
+              <a class="btn-secondary" href="../docs/">
                 <span>打开完整文档站</span>
                 <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
                   <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -292,9 +282,10 @@ ros2 topic echo --once --no-daemon /beni/status</template>
         <span>南京大学 SOARLAB 基于 GNU LGPL-3.0-or-later 协议开源发布。</span>
       </div>
       <div class="footer-links">
+        <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest" target="_blank" rel="noopener">Releases (v0.1.0)</a>
+        <a href="../docs/guide/apps.html">Build Yourself</a>
         <a href="../docs/">工程文档站</a>
         <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://www.soar-lab.org/zh/open-source/" target="_blank" rel="noopener">SOARLAB 开源页</a>
         <a href="../" lang="en">English</a>
       </div>
     </div>

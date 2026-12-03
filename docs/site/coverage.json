@@ -1,9 +1,24 @@
 {
+  "guide/apps": {
+    "section": "guide",
+    "title_zh": "安装与多端构建指南（macOS / iOS / Android）",
+    "title_en": "Install & Build Apps (macOS / iOS / Android)",
+    "translation_revision": 1,
+    "anchors": [
+      "platforms",
+      "macos-release",
+      "build-macos",
+      "build-ios",
+      "build-android",
+      "versioning",
+      "troubleshooting"
+    ]
+  },
   "guide/quickstart": {
     "section": "guide",
     "title_zh": "Day-1 真机 Bring-up 手册（G0–G10）",
     "title_en": "Day-1 Hardware Bring-Up Runbook (G0–G10)",
-    "translation_revision": 5,
+    "translation_revision": 6,
     "anchors": [
       "prerequisites",
       "app-onboarding",
@@ -29,7 +44,7 @@
     "section": "reference",
     "title_zh": "系统架构与设计",
     "title_en": "System Architecture & Design",
-    "translation_revision": 6,
+    "translation_revision": 7,
     "anchors": [
       "overview",
       "clawspine-decision",

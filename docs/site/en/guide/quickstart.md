@@ -1,11 +1,11 @@
 ---
 translationKey: guide/quickstart
-sourceRevision: 5
+sourceRevision: 6
 ---
 
 # Day-1 Hardware Bring-Up Runbook (G0–G10)
 
-This runbook walks engineers through bringing up a physical **Mondo Beni** robot for the first time across eleven verifiable gates (**G0 to G10**)—covering LAN pairing and authentication, Zenoh/WebRTC session establishment, telemetry decoding, **speaking via the SDK (G7)**, camera preview (G8), and gated slow-speed driving (G10). Current status: **pre-provisioned hardware bring-up procedure**; empirical protocol observations and workarounds verified on real hardware are documented in [Hardware Connection & Video Preview Pitfalls](../reference/connection-pitfalls.md#overview).
+This runbook walks engineers through bringing up a physical **Mondo Beni** robot for the first time across eleven verifiable gates (**G0 to G10**)—covering LAN pairing and authentication, Zenoh/WebRTC session establishment, telemetry decoding, **speaking via the SDK (G7)**, camera preview (G8), and gated slow-speed driving (G10). For the fastest start, download the prebuilt **macOS App (`v0.1.0`)** or build natively for iPhone, iPad, macOS, or Android in [Install & Build Apps](./apps.md#platforms), then follow [First-Launch Setup in the App](#app-onboarding) below. Current status: **G1–G8a verified on physical hardware**; empirical protocol observations and workarounds are documented in [Hardware Connection & Video Preview Pitfalls](../reference/connection-pitfalls.md#overview).
 
 ## What You Will Learn
 
@@ -29,7 +29,7 @@ This runbook walks engineers through bringing up a physical **Mondo Beni** robot
 
 ## First-Launch Setup in the App {#app-onboarding}
 
-The iOS and macOS apps open a 7-page onboarding wizard automatically on first launch, walking through the LAN pairing above and the model key required for voice conversation and the Agent after G7. Once finished or skipped, the completion flag is persisted natively in `UserDefaults` (`ohmybeni.onboardingDone`) because the embedded `beni-daemon` falls back to an ephemeral port whenever `8765` is busy, which changes the WebView origin and would reset `localStorage`. You can reopen the wizard at any time from the **「新手引导」** (*Onboarding*) button at the top right of Settings; the browser dashboard never opens it automatically unless `?onboarding=1` is appended to the URL.
+After installing the prebuilt macOS App (`v0.1.0`) or building the iPhone / iPad / macOS app from source (see [Install & Build Apps](./apps.md#macos-release)), the app opens a 7-page onboarding wizard automatically on first launch, walking through the LAN pairing above and the model key required for voice conversation and the Agent after G7. Once finished or skipped, the completion flag is persisted natively in `UserDefaults` (`ohmybeni.onboardingDone`) because the embedded `beni-daemon` falls back to an ephemeral port whenever `8765` is busy, which changes the WebView origin and would reset `localStorage`. You can reopen the wizard at any time from the **「新手引导」** (*Onboarding*) button at the top right of Settings; the browser dashboard never opens it automatically unless `?onboarding=1` is appended to the URL.
 
 | Wizard page | What you do | Maps to this runbook |
 | --- | --- | --- |

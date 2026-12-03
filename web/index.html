@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OhMyBeni | Open-Source Real-Time Robotics Stack for Mondo Beni</title>
-  <meta name="description" content="Cross-platform Rust real-time engine, full-duplex voice companion, 15-state ESKF wheel-legged odometry, 3D digital twin cockpit, embodied agent plugins, and native ROS 2 DDS bridge for Mondo Beni." />
+  <meta name="description" content="Download the prebuilt macOS App (v0.1.0) or build natively for iPhone, iPad, macOS, and Android. Cross-platform Rust core, full-duplex voice, 15-state ESKF odometry, 3D cockpit, embedded DeepSeek Harness, and native ROS 2 DDS bridge for Mondo Beni." />
   <link rel="icon" type="image/png" href="./favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,7 +21,7 @@
       <nav class="nav-links" aria-label="Primary navigation">
         <a class="nav-hide-sm" href="#architecture">Architecture</a>
         <a class="nav-hide-sm" href="#cockpit">Cockpit</a>
-        <a class="nav-hide-sm" href="#capabilities">Capabilities</a>
+        <a class="nav-hide-sm" href="#get-started">Download</a>
         <a class="nav-docs" href="./docs/en/">Docs</a>
         <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
         <a class="lang-switch" href="./zh/" lang="zh-CN">中文</a>
@@ -33,10 +33,16 @@
     <section class="hero">
       <div class="container hero-inner">
         <h1>Open real-time stack for Mondo Beni</h1>
-        <p class="hero-lead">One cross-platform Rust daemon unlocks full-duplex voice, 15-state ESKF odometry, a 3D digital twin cockpit, embodied agents, and native ROS 2.</p>
+        <p class="hero-lead">Run the prebuilt macOS App (v0.1.0) out of the box or build natively for iPhone, iPad, macOS, and Android—powered by one cross-platform Rust core with full-duplex voice, 15-state ESKF odometry, 3D HUD cockpit, embedded DeepSeek Harness, and native ROS 2.</p>
         <div class="hero-cta-wrap">
-          <a class="btn-primary" href="./docs/en/">
-            <span>Read documentation</span>
+          <a class="btn-primary" href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest" target="_blank" rel="noopener">
+            <span>Download macOS App (v0.1.0)</span>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+          <a class="btn-secondary" href="./docs/en/guide/apps.html">
+            <span>Build Yourself (iOS / iPadOS / macOS / Android)</span>
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
@@ -62,8 +68,8 @@
     <section id="architecture" class="section section-light">
       <div class="container">
         <div class="section-head">
-          <h2>One Rust daemon, every interface unlocked</h2>
-          <p>Mondo Beni firmware allows only one LAN SDK session at a time. OhMyBeni places a resident Rust daemon in charge of TLS 1.3 PSK, Zenoh, WebRTC, audio, and safety arbitration so your cockpit, embodied agent, and ROS 2 nodes work concurrently without fighting for the socket.</p>
+          <h2>One Rust core, native apps &amp; every interface unlocked</h2>
+          <p>Mondo Beni firmware allows only one LAN SDK session at a time. OhMyBeni places a resident Rust core in charge of TLS 1.3 PSK, Zenoh, WebRTC, audio, and safety arbitration—embedded directly inside the macOS and iOS/iPadOS apps so your cockpit, embodied agent, and ROS 2 nodes work concurrently without fighting for the socket.</p>
         </div>
 
         <div class="arch-frame is-zoomable" role="button" tabindex="0"
@@ -85,8 +91,8 @@
     <section id="cockpit" class="section section-stone">
       <div class="container">
         <div class="section-head">
-          <h2>Inspect, talk, and drive on real hardware</h2>
-          <p>Every view runs directly against the local daemon with zero DeepSeek Harness dependency, covering 3D kinematics, live handshake diagnostics, native ROS 2 DDS traffic, and all 89 SDK topics.</p>
+          <h2>Inspect, talk, and drive across macOS, iPhone, and iPad</h2>
+          <p>First-launch 7-page onboarding sets up pairing, one-key model providers, and wake words in minutes—unlocking the live camera HUD, embedded DeepSeek Harness Agent, dual-stick iPadOS cockpit, ROS 2 DDS monitor, and all 89 SDK topics.</p>
         </div>
 
         <div class="segmented-bar" role="tablist" aria-label="Dashboard views">
@@ -95,13 +101,17 @@
             data-alt="OhMyBeni main camera feed with attitude HUD and mini 3D digital twin"
             data-desc="Live main camera feed overlaid with an aviation-style attitude HUD, obstacle clearance, keyboard driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).">Camera + HUD</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
-            data-src="./shots/dashboard-cockpit-dark.png"
-            data-alt="OhMyBeni 3D digital twin cockpit in dark theme"
-            data-desc="Live Three.js 3D Beni digital twin with attitude HUD, tactile WASD and IJKL controls, 14-LED eye presets, companion gestures, and voice console.">3D cockpit (dark)</button>
+            data-src="./shots/dsh-agent-cockpit.png"
+            data-alt="OhMyBeni macOS desktop Agent console with vision tool calls"
+            data-desc="Embedded DeepSeek Harness 0.2.2-rc.5 Agent console running inside the standalone macOS app with live beni_look vision attachment and posture control.">macOS Agent</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
-            data-src="./shots/dashboard-cockpit-light.png"
-            data-alt="OhMyBeni 3D digital twin cockpit in light theme"
-            data-desc="High-contrast light workspace sharing the exact same real-time WebSocket stream, safety lock controls, and instant hands-free voice loop.">3D cockpit (light)</button>
+            data-src="./shots/dsh-ipad-cockpit.png"
+            data-alt="OhMyBeni Universal iPadOS dual-stick cockpit with embedded DeepSeek Harness"
+            data-desc="Universal iPhone and iPad native app combining unobstructed camera view, dual-stick touch controls, 3D twin, and embedded DeepSeek Harness.">iPadOS cockpit</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
+            data-src="./shots/onboarding-welcome.png"
+            data-alt="OhMyBeni first-launch 7-page onboarding wizard with animated 3D Beni"
+            data-desc="Built-in 7-page first-launch wizard featuring live animated 3D Beni scenes, Mondo SDK pairing, one-key base model setup, and wake-word recording.">First-launch wizard</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="./shots/telemetry-handshake-eskf.png"
             data-alt="Live hardware handshake pipeline and 15-state ESKF telemetry monitor"
@@ -109,11 +119,11 @@
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="./shots/ros2-dds-monitor.png"
             data-alt="Pure-Rust ROS 2 DDS bridge live topic monitor"
-            data-desc="Native RTPS and DDS monitor showing 36 standard ROS 2 topics, live compressed main camera stream rates, and external peer discovery with zero C++ ROS 2 install.">ROS 2 DDS monitor</button>
+            data-desc="Native RTPS and DDS monitor showing 36 standard ROS 2 topics, live compressed main camera stream rates, and external peer discovery with zero C++ ROS 2 install.">ROS 2 DDS</button>
           <button class="seg-tab" type="button" role="tab" aria-selected="false" data-shot-tab
             data-src="./shots/protocol-lab-89-topics.png"
             data-alt="89-topic protocol lab and sanitized sniffer"
-            data-desc="Search all 89 SDK topics by T0 to T3 risk tier, decode live explicit-zero Protobuf payloads into JSON, and capture sanitized wire traffic.">89-topic protocol lab</button>
+            data-desc="Search all 89 SDK topics by T0 to T3 risk tier, decode live explicit-zero Protobuf payloads into JSON, and capture sanitized wire traffic.">89-topic lab</button>
         </div>
 
         <div class="gallery-stage is-zoomable" id="gallery-zoom" role="button" tabindex="0"
@@ -133,14 +143,14 @@
       <div class="container">
         <div class="section-head">
           <h2>Built for real-time reliability</h2>
-          <p>Designed and verified on macOS arm64 and Linux across both a wire-level M2 simulator and physical Mondo Beni hardware.</p>
+          <p>Native apps for Apple Silicon macOS and Universal iPhone/iPad, shared C-FFI ready for Agent-built Android apps, plus Linux CLI support.</p>
         </div>
 
         <div class="pillars-grid">
           <article class="pillar-item">
-            <h3>Full-duplex voice that stops on a word</h3>
-            <p>A pure-Rust 16 kHz dual-mode DSP acoustic echo canceller pairs with 48 kHz Opus downlink pacing and layered dual-brain voice (Qwen Omni and DeepSeek), triggering local stop-word fast pause in under 10 ms.</p>
-            <p class="pillar-meta">crates/beni-aec · packages/clawspine-beni</p>
+            <h3>Full-duplex voice, offline wake words &amp; fast stop</h3>
+            <p>A pure-Rust 16 kHz DSP acoustic echo canceller pairs with Sherpa-ONNX offline wake-word spotting, 48 kHz Opus playback, one-key cloud providers (Bailian Token Plan, Bailian, DeepSeek, OpenRouter), and sub-10 ms local stop-word braking.</p>
+            <p class="pillar-meta">crates/beni-aec · crates/beni-kws · packages/clawspine-beni</p>
           </article>
 
           <article class="pillar-item">
@@ -151,7 +161,7 @@
 
           <article class="pillar-item">
             <h3>Native ROS 2 without installing ROS 2</h3>
-            <p>Pure-Rust RTPS/DDS bridge built on ros2-client and rustdds exposes 36 standard topics (17 publish, 19 subscribe) compatible with Humble and Jazzy, verified bidirectionally against CycloneDDS, RViz2, and Nav2.</p>
+            <p>Pure-Rust RTPS/DDS bridge built on ros2-client and rustdds exposes 36 standard topics (17 publish, 19 subscribe) compatible with Humble and Jazzy—bundled straight into the macOS app and CLI daemon.</p>
             <p class="pillar-meta">crates/beni-ros2-bridge · macOS arm64 &amp; Linux</p>
           </article>
 
@@ -167,68 +177,55 @@
     <section id="get-started" class="section section-dark">
       <div class="container">
         <div class="section-head">
-          <h2>Start in five minutes, then dive into the docs</h2>
-          <p>Try the full 3D cockpit, voice pipeline, ESKF odometry, and ROS 2 bridge offline with the built-in wire-level simulator, or connect straight to a physical robot over LAN.</p>
+          <h2>Get OhMyBeni v0.1.0</h2>
+          <p>Start immediately with our prebuilt Apple Silicon macOS release, or follow our Build Yourself guide for iPhone, iPad, macOS, and Android.</p>
         </div>
 
         <div class="start-grid">
-          <div>
-            <div class="segmented-bar" role="tablist" aria-label="Launch mode">
-              <button class="seg-tab" type="button" role="tab" aria-selected="true" data-cmd-tab
-                data-target="tpl-mock" data-label="Zero-hardware M2 simulator">Mock simulator</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
-                data-target="tpl-real" data-label="Physical Mondo Beni over LAN">Real robot</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-cmd-tab
-                data-target="tpl-ros2" data-label="Connect from ROS 2 CLI">ROS 2 terminal</button>
-            </div>
-
-            <div class="terminal-box">
-              <div class="terminal-bar">
-                <span id="quickstart-label">Zero-hardware M2 simulator</span>
-                <button id="copy-cmd" class="copy-btn" type="button" data-idle="Copy" data-copied="Copied">Copy</button>
+          <div class="install-paths">
+            <article class="install-card is-featured">
+              <span class="install-badge">v0.1.0 Release · Out of the Box</span>
+              <h3>Download prebuilt macOS App</h3>
+              <p>Self-contained DMG for Apple Silicon Macs (macOS 15.0+). Bundles the Rust daemon, ROS 2 DDS bridge, portable Node.js, DeepSeek Harness 0.2.2-rc.5, offline wake words, and the first-launch onboarding wizard—no toolchain install needed.</p>
+              <div class="install-actions">
+                <a class="btn-primary" href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest" target="_blank" rel="noopener">
+                  <span>Download macOS DMG (v0.1.0)</span>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </a>
+                <span class="install-note">Includes SHA-256 &amp; first-open note</span>
               </div>
-              <pre class="terminal-code"><code id="quickstart-code">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
-cd oh-my-beni
-npm install && make all
+            </article>
 
-# Start built-in M2 mock robot + 3D &amp; HUD Dashboard
-make run-mock
-# Open http://127.0.0.1:8765</code></pre>
-            </div>
-
-            <template id="tpl-mock">git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
-cd oh-my-beni
-npm install && make all
-
-# Start built-in M2 mock robot + 3D &amp; HUD Dashboard
-make run-mock
-# Open http://127.0.0.1:8765</template>
-
-            <template id="tpl-real"># 1. Verify LAN handshake, telemetry, and voice (non-motion)
-./target/debug/beni-daemon probe \
-  --credentials secrets/beni_pairing.json \
-  --sniff-secs 10 --test-voice
-
-# 2. Launch resident daemon + Dashboard + native ROS 2 DDS
-cargo build --release -p beni-daemon
-./target/release/beni-daemon daemon \
-  --credentials secrets/beni_pairing.json \
-  --host 127.0.0.1 --port 8765 --ros2</template>
-
-            <template id="tpl-ros2">export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID=0
-
-ros2 node list --no-daemon
-ros2 topic list -t --no-daemon
-ros2 topic echo --once --no-daemon /beni/status</template>
+            <article class="install-card">
+              <span class="install-badge">iPhone · iPad · macOS · Android</span>
+              <h3>Build Yourself</h3>
+              <p>Proven one-command build and deploy pipelines are ready for iPhone, iPad (iOS/iPadOS 18.0+), and macOS. On Android, simply paste our ready-made prompt into your Coding Agent to compile an APK directly on top of the shared Rust FFI and cockpit.</p>
+              <div class="install-actions">
+                <a class="btn-secondary" href="./docs/en/guide/apps.html">
+                  <span>Open Build Yourself Guide</span>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </a>
+              </div>
+            </article>
           </div>
 
           <div>
             <div class="docs-directory">
+              <a class="doc-row" href="./docs/en/guide/apps.html">
+                <div>
+                  <strong>Install &amp; Build Apps (v0.1.0)</strong>
+                  <span>macOS release, iPhone/iPad/macOS scripts &amp; Android Agent prompt</span>
+                </div>
+                <span class="doc-arrow" aria-hidden="true">→</span>
+              </a>
               <a class="doc-row" href="./docs/en/guide/quickstart.html">
                 <div>
-                  <strong>Day-1 hardware bring-up</strong>
-                  <span>G0 to G10 checklist, credentials, probe, and safety checks</span>
+                  <strong>Day-1 bring-up &amp; app onboarding</strong>
+                  <span>7-page setup wizard, G0–G10 checklist, credentials &amp; safety</span>
                 </div>
                 <span class="doc-arrow" aria-hidden="true">→</span>
               </a>
@@ -242,7 +239,7 @@ ros2 topic echo --once --no-daemon /beni/status</template>
               <a class="doc-row" href="./docs/en/reference/architecture.html">
                 <div>
                   <strong>System architecture</strong>
-                  <span>Single-client authority, transport stack, and voice loop</span>
+                  <span>Single-client authority, mobile FFI, transport stack &amp; voice loop</span>
                 </div>
                 <span class="doc-arrow" aria-hidden="true">→</span>
               </a>
@@ -250,13 +247,6 @@ ros2 topic echo --once --no-daemon /beni/status</template>
                 <div>
                   <strong>15-state ESKF wheel-legged odometry</strong>
                   <span>Kinematics, chi-square slip gating, and MuJoCo benchmarks</span>
-                </div>
-                <span class="doc-arrow" aria-hidden="true">→</span>
-              </a>
-              <a class="doc-row" href="./docs/en/reference/connection-pitfalls.html">
-                <div>
-                  <strong>Connection &amp; H.265 preview pitfalls</strong>
-                  <span>Real-robot TLS PSK, SDP sanitization, and firmware notes</span>
                 </div>
                 <span class="doc-arrow" aria-hidden="true">→</span>
               </a>
@@ -270,7 +260,7 @@ ros2 topic echo --once --no-daemon /beni/status</template>
             </div>
 
             <div class="docs-cta-row">
-              <a class="btn-primary" href="./docs/en/">
+              <a class="btn-secondary" href="./docs/en/">
                 <span>Open full documentation</span>
                 <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
                   <path d="M4.5 10h11m0 0-4.2-4.2M15.5 10l-4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -292,9 +282,10 @@ ros2 topic echo --once --no-daemon /beni/status</template>
         <span>Released under GNU LGPL-3.0-or-later by SOARLAB at Nanjing University.</span>
       </div>
       <div class="footer-links">
+        <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest" target="_blank" rel="noopener">Releases (v0.1.0)</a>
+        <a href="./docs/en/guide/apps.html">Build Yourself</a>
         <a href="./docs/en/">Documentation</a>
         <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://www.soar-lab.org/open-source/" target="_blank" rel="noopener">SOARLAB Open Source</a>
         <a href="./zh/" lang="zh-CN">简体中文</a>
       </div>
     </div>

@@ -45,38 +45,6 @@
     tab.addEventListener("click", () => selectGalleryTab(idx, true));
   });
 
-  // Segmented quickstart command tabs
-  const cmdTabs = document.querySelectorAll("[data-cmd-tab]");
-  const cmdCode = document.getElementById("quickstart-code");
-  const cmdLabel = document.getElementById("quickstart-label");
-  cmdTabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      cmdTabs.forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
-      const targetId = tab.getAttribute("data-target");
-      const tpl = targetId ? document.getElementById(targetId) : null;
-      if (cmdCode && tpl) cmdCode.textContent = tpl.textContent.trim();
-      if (cmdLabel) cmdLabel.textContent = tab.getAttribute("data-label") || "";
-    });
-  });
-
-  // Copy terminal snippet
-  const copyBtn = document.getElementById("copy-cmd");
-  if (copyBtn && cmdCode) {
-    copyBtn.addEventListener("click", async () => {
-      const copiedText = copyBtn.getAttribute("data-copied") || "Copied";
-      const idleText = copyBtn.getAttribute("data-idle") || "Copy";
-      try {
-        await navigator.clipboard.writeText(cmdCode.textContent || "");
-        copyBtn.textContent = copiedText;
-        window.setTimeout(() => {
-          copyBtn.textContent = idleText;
-        }, 1600);
-      } catch (_err) {
-        copyBtn.textContent = idleText;
-      }
-    });
-  }
-
   // Click-to-zoom lightbox for all screenshots & architecture diagrams
   const lightbox = document.getElementById("lightbox");
   const lightboxStage = document.getElementById("lightbox-stage");

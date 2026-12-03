@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">OhMyBeni</h1>
-<h3 align="center">Open-Source Cross-Platform Rust Stack for the Mondo Beni Wheel-Legged Robot</h3>
+<h3 align="center">Open-Source Cross-Platform Rust Stack &amp; Native Apps for the Mondo Beni Robot</h3>
 
 <p align="center">
   <a href="https://www.soar-lab.org/">
@@ -12,10 +12,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0%20macOS-f05a32?style=flat-square" alt="Release v0.1.0 macOS"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-LGPL--3.0-147d70?style=flat-square" alt="License: LGPL-3.0"></a>
   <a href="https://www.soar-lab.org/oh-my-beni/"><img src="https://img.shields.io/badge/Website-OhMyBeni-0f172a?style=flat-square" alt="Project Website"></a>
   <a href="https://www.soar-lab.org/oh-my-beni/docs/en/"><img src="https://img.shields.io/badge/Docs-VitePress-2563eb?style=flat-square" alt="Documentation"></a>
-  <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20TypeScript-ea580c?style=flat-square" alt="Rust + TypeScript">
+  <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Linux-ea580c?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/ROS%202-Pure--Rust%20DDS-047857?style=flat-square" alt="Pure-Rust ROS 2 DDS">
   <a href="https://github.com/NJU-SOARLAB/ClawSpine"><img src="https://img.shields.io/badge/ClawSpine-v0.2.0%20(DSH%200.2.2--rc.5)-6d28d9?style=flat-square" alt="ClawSpine v0.2.0"></a>
   <a href="https://github.com/NJU-SOARLAB/oh-my-beni/actions/workflows/ci.yml"><img src="https://github.com/NJU-SOARLAB/oh-my-beni/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -24,17 +25,17 @@
 <p align="center">
   <b>English</b> &nbsp;·&nbsp;
   <a href="README.zh.md">简体中文</a> &nbsp;·&nbsp;
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest">Download macOS App (v0.1.0)</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/">Project Website</a> &nbsp;·&nbsp;
-  <a href="https://www.soar-lab.org/oh-my-beni/docs/en/">Documentation</a> &nbsp;·&nbsp;
-  <a href="https://www.soar-lab.org/oh-my-beni/docs/en/guide/quickstart.html">Hardware Bring-Up</a> &nbsp;·&nbsp;
-  <a href="https://www.soar-lab.org/oh-my-beni/docs/en/guide/ros2.html">ROS 2 Guide</a>
+  <a href="https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html">Build Yourself</a> &nbsp;·&nbsp;
+  <a href="https://www.soar-lab.org/oh-my-beni/docs/en/">Docs</a>
 </p>
 
 ---
 
-**OhMyBeni** (`oh-my-beni`) is an open-source macOS and Linux toolkit for the **Mondo Beni** wheel-legged robot, built by **SOARLAB at Nanjing University**.
+**OhMyBeni** (`oh-my-beni`) is an open-source multi-platform control, voice-companion, and robotics engineering stack for the **Mondo Beni** wheel-legged robot, developed by **SOARLAB at Nanjing University**.
 
-Beni's stock firmware only allows one LAN SDK client at a time. OhMyBeni puts a single Rust background service (`beni-daemon`) in charge of the robot connection—handling TLS 1.3 PSK auth, Zenoh, WebRTC H.265 video, audio, odometry, and safety limits—so you can run a **3D web cockpit**, a **DeepSeek Harness / ClawSpine voice agent**, and **standard ROS 2 tools** side by side without fighting over the robot socket.
+Beni's stock firmware permits only one LAN SDK session at a time. OhMyBeni puts a single Rust real-time engine (`beni-daemon` / `crates/beni-mobile-ffi`) in charge of TLS 1.3 PSK auth, Zenoh, WebRTC H.265 video, audio, odometry, and safety limits—embedded directly inside native **macOS** and **iPhone / iPad** apps (or run as a Linux/CLI daemon)—so your **3D & HUD cockpit**, **embedded DeepSeek Harness / ClawSpine voice agent**, and **standard ROS 2 tools** run concurrently without fighting over the robot connection.
 
 <p align="center">
   <img src="docs/site/public/architecture-en.png" width="940" alt="OhMyBeni System Architecture">
@@ -42,15 +43,92 @@ Beni's stock firmware only allows one LAN SDK client at a time. OhMyBeni puts a 
 
 ---
 
+## Get Started (`v0.1.0`)
+
+The recommended way to use OhMyBeni is through a **native app**—either download our **prebuilt macOS Release (`v0.1.0`)** out of the box, or **build natively for your platform** (iPhone, iPad, macOS, or Android). Full instructions live in the **[Install & Build Apps Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)**.
+
+| Platform | Recommended Approach | Details |
+| --- | --- | --- |
+| **macOS (Apple Silicon, 15.0+)** | **[Download prebuilt `v0.1.0` DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)** (or build locally) | Self-contained app bundling Rust daemon, ROS 2 DDS, portable Node.js, DeepSeek Harness `0.2.2-rc.5`, offline KWS & 7-page onboarding |
+| **iPhone / iPad (iOS / iPadOS 18.0+)** | **Build Yourself** (`bash scripts/ios/build_ios_all.sh`) | Proven one-command CLI build & direct install to connected iPhones/iPads without opening Xcode |
+| **Android (13+ / arm64-v8a)** | **Build with Your Coding Agent** (prompt below) | Reuse `crates/beni-mobile-ffi`, `apps/dashboard`, and `packages/dsh-mobile-runtime` via your Agent |
+| **Linux / CLI Workstation** | **Source build** (`make all` & `beni-daemon`) | Headless daemon, M2 simulator, Day-1 hardware `probe`, and ROS 2 DDS bridge |
+
+### 1. Out of the Box: Prebuilt macOS App (`v0.1.0`)
+
+1. Download **`OhMyBeni-0.1.0-macOS-arm64.dmg`** from **[GitHub Releases (`v0.1.0`)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)** (or **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**) and drag `OhMyBeni.app` to `Applications`.
+2. Because `v0.1.0` is ad-hoc signed (not Apple-notarized yet), clear Gatekeeper quarantine once in Terminal before launching:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
+   ```
+3. Open `OhMyBeni.app`, allow **Local Network** and **Microphone** access, and complete the automatic **7-page onboarding wizard** (paste Mondo App pairing JSON, enter one model API key—Alibaba Bailian Token Plan recommended—and optionally record your wake word).
+
+### 2. Build Yourself: macOS, iPhone & iPad (Proven Build Paths)
+
+First clone with pinned submodules (`NJU-SOARLAB/ClawSpine@v0.2.0` and `Mondo-Robotics/Beni-SDK`):
+
+```bash
+git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
+cd oh-my-beni
+npm install
+```
+
+- **macOS (Apple Silicon, macOS 15.0+, Xcode + Rust >= 1.85 + Node >= 22)**:
+  ```bash
+  brew install openssl@3 opus pkg-config cmake
+  bash scripts/macos/build_macos_all.sh
+  # Outputs apps/macos/build/Release/OhMyBeni.app & OhMyBeni-macOS-arm64.dmg (pass --no-install to skip /Applications & Dock)
+  ```
+- **iPhone & iPad (Universal iOS / iPadOS 18.0+, Xcode signed into an Apple ID + device with Developer Mode)**:
+  ```bash
+  rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+  brew install cmake
+  bash scripts/ios/build_ios_all.sh
+  # Compiles BeniMobile.xcframework, fetches NodeMobile, stages DSH/KWS, and installs onto paired iPhones/iPads via CLI
+  ```
+  See the [iOS/iPadOS signing & Bundle ID notes](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html#build-ios) if you use a personal Apple ID.
+
+### 3. Android: Send This Prompt to Your Coding Agent
+
+We do not publish a prebuilt Android APK in `v0.1.0`, but the shared Rust FFI (`crates/beni-mobile-ffi`), responsive cockpit (`apps/dashboard`), and embedded DSH runtime (`packages/dsh-mobile-runtime`) are already ready. Clone the repo and paste this prompt into your Coding Agent (Claude Code, Codex, Antigravity, Cursor, etc.):
+
+```text
+Add a native Android app under `apps/android/` (Kotlin + Gradle, minSdk 33, `arm64-v8a`) in this OhMyBeni repository and compile an installable APK (if an Android device is connected via `adb`, also install it with `adb install -r`). Reuse the existing cross-platform core rather than rewriting protocol or UI code:
+
+1. Rust Core & JNI Bridge: Reference `crates/beni-mobile-ffi/include/beni_mobile.h` and `apps/ios/Sources/BeniDaemonBridge.swift`. Cross-compile `crates/beni-mobile-ffi` for `aarch64-linux-android` (statically linked against Android arm64 OpenSSL 3) and expose JNI bindings covering `beni_mobile_start`, `beni_mobile_http_port`, `beni_mobile_dsh_env_json`, `beni_mobile_push_decoded_jpeg`, `beni_mobile_complete_tts`, `beni_mobile_complete_asr`, `beni_mobile_register_embedded_dsh`, `beni_mobile_on_lifecycle`, and `beni_mobile_stop`, packaging `libbeni_mobile_ffi.so` into `jniLibs/arm64-v8a/`.
+2. Staged Assets & WebView Cockpit: Build `packages/protocol-ts`, `packages/clawspine-beni`, and `apps/dashboard`; bundle `apps/dashboard/dist`, `SOUL.md`, and `models/kws` (from `scripts/fetch_sherpa_kws.sh`) into app-private storage and export `BENI_KWS_MODEL_DIR` before boot. Mirror `apps/ios/Sources/CockpitWebView.swift` using a full-screen Android `WebView` pointing at `http://127.0.0.1:<port>/` with a compatible `window.__OHMYBENI_NATIVE__` bridge (`platform: "android"`, haptics, orientation lock, mic toggle, key/voice prefs, and `ohmybeni.onboardingDone` persisted in `SharedPreferences`).
+3. Hardware Video, Audio & Embedded DSH: Mirror `apps/ios/Sources/VideoToolboxDecoder.swift` with Android `MediaCodec` (`video/hevc`) pushing JPEGs to `beni_mobile_push_decoded_jpeg`; wire `INTERNET`, `ACCESS_NETWORK_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `RECORD_AUDIO`, foreground-service permissions, mic capture, and optional Android `TextToSpeech` / `SpeechRecognizer`; mirror `apps/ios/Sources/EmbeddedDshRuntime.swift` using `nodejs-mobile` for Android `arm64-v8a` to run `packages/dsh-mobile-runtime/src/mobile-dsh-boot.mjs`.
+4. Verification: Build the APK, verify the app starts cleanly with the embedded daemon and first-launch onboarding wizard, and report the APK path, verified checks, and any remaining limitations.
+```
+
+### 4. Linux / CLI Daemon, Simulator & ROS 2
+
+To run headless on Linux or explore offline with the built-in wire-level M2 simulator (requires Rust `>= 1.85`, Node.js `>= 22`, OpenSSL 3, `libopus`, `pkg-config`, and optional `ffmpeg`):
+
+```bash
+# Built-in M2 mock robot + browser cockpit at http://127.0.0.1:8765
+make all && make run-mock
+
+# Connect to a real robot over LAN (export pairing JSON from Mondo App to gitignored secrets/beni_pairing.json)
+./target/debug/beni-daemon probe --credentials secrets/beni_pairing.json --sniff-secs 10 --test-voice
+cargo build --release -p beni-daemon
+./target/release/beni-daemon daemon --credentials secrets/beni_pairing.json --host 127.0.0.1 --port 8765 --ros2
+
+# Run full verification suite
+TMPDIR=/tmp make verify
+```
+
+---
+
 ## What It Does
 
-- **One robot connection, many tools at once**: `beni-daemon` owns Beni's sole LAN SDK slot (`TCP/UDP 1024`) and keeps safety/pause state in one place. Your browser cockpit, AI agent, and ROS 2 nodes all talk to the local daemon simultaneously.
-- **Native Rust protocol, video, and 50 Hz control**: Works cleanly on macOS arm64 and Linux. Covers all **89 SDK topics** and 49 HMS fault codes from a single `spec/topics.yaml`, decodes the `960×720 @ 60 fps` H.265 main camera into a live MJPEG feed, and schedules 50 Hz driving, 14-LED animations, and audio without stalling the link.
-- **Full-duplex voice with fast stop**: Includes 48 kHz Opus speaker playback, a pure-Rust acoustic echo canceller (`crates/beni-aec`) for barge-in, hands-free wake words, dual-brain voice integration (Qwen Omni / DeepSeek), and a `< 10 ms` local stop-word brake.
-- **Wheel-legged odometry that resists slip**: `crates/beni-odom` fuses 100 Hz IMU data with 50 Hz joint encoders in a 15-state ESKF using `Open-Beni` geometry, rejects wheel slip with a chi-square gate, and lets you hot-swap in external VIO/SLAM at runtime.
-- **ROS 2 without installing C++ ROS 2**: `crates/beni-ros2-bridge` speaks native RTPS/DDS in pure Rust across **36 standard topics** (17 publish, 19 subscribe), tested bidirectionally with ROS 2 Humble (`rmw_cyclonedds_cpp`, `rclpy`, `ros2cli`) and ready for RViz2 and Nav2.
-- **Browser cockpit and protocol debugger**: `apps/dashboard` runs straight off `beni-daemon` (no DeepSeek Harness required) with a live camera + attitude HUD, a Three.js 3D digital twin, WASD/IJKL driving, 14-LED presets, handshake timing, a ROS 2 traffic monitor, and an 89-topic Protobuf inspector.
-- **Practical safety guards**: Separates `debug`, `guardian`, `agent`, and `child-surface` roles with per-role tokens, enforces companion speed caps and a 200 ms deadman stop, and ensures anyone can trigger pause while **voice commands can never clear an active pause**.
+- **Native macOS & Universal iPhone/iPad apps + 7-page onboarding**: First launch walks through Mondo SDK pairing, one-key model & voice setup (Alibaba Bailian Token Plan, Bailian, DeepSeek Official, or OpenRouter), and wake-word recording.
+- **One robot connection, many tools at once**: `beni-daemon` owns Beni's sole LAN SDK slot (`TCP/UDP 1024`) and safety/pause authority so your cockpit, embedded AI agent, and ROS 2 nodes operate concurrently.
+- **Native Rust protocol, H.265 video & 50 Hz control**: Covers all **89 SDK topics** and 49 HMS fault codes from `spec/topics.yaml`, decodes `960×720 @ 60 fps` H.265 (VideoToolbox on Apple platforms, FFmpeg on CLI), and schedules 50 Hz driving, 14-LED eye animations, and audio.
+- **Full-duplex voice, offline wake words & fast stop**: Pairs 48 kHz Opus downlink, pure-Rust acoustic echo cancellation (`crates/beni-aec`), Sherpa-ONNX offline wake-word spotting + Silero VAD (`crates/beni-kws`), and a `< 10 ms` local stop-word brake.
+- **Slip-resilient wheel-legged odometry**: `crates/beni-odom` fuses 100 Hz IMU with 50 Hz seven-joint encoders in a 15-state ESKF with chi-square slip gating and runtime hot-swap to external VIO/SLAM.
+- **Pure-Rust ROS 2 DDS bridge**: `crates/beni-ros2-bridge` exposes **36 standard ROS 2 topics** (17 publish, 19 subscribe) without installing C++ ROS 2, verified bidirectionally with ROS 2 Humble (`rmw_cyclonedds_cpp`, `rclpy`, `ros2cli`).
+- **Hardware-first safety guards**: Four-role token isolation (`debug`, `guardian`, `agent`, `child-surface`), companion speed clamps, 200 ms deadman stop, and strict rule that **voice can never clear an active pause**.
 
 ---
 
@@ -61,36 +139,36 @@ Beni's stock firmware only allows one LAN SDK client at a time. OhMyBeni puts a 
     <td width="50%" valign="top">
       <img src="docs/site/public/shots/dashboard-video-hud.png" alt="Live Main Camera View with Attitude HUD and Mini 3D Twin">
       <br>
-      <sub><b>Main Camera + Attitude HUD</b>: Artificial horizon, pitch/roll/yaw readout, obstacle clearance, keyboard overlay, driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).</sub>
+      <sub><b>Main Camera + Attitude HUD</b>: Artificial horizon, pitch/roll/yaw readout, obstacle clearance, driving deck, and mini 3D twin (scenic campus demo feed shown for privacy).</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/site/public/shots/dashboard-cockpit-dark.png" alt="OhMyBeni 3D Digital Twin & Voice Cockpit">
+      <img src="docs/site/public/shots/dsh-agent-cockpit.png" alt="macOS Desktop DeepSeek Harness Agent Console">
       <br>
-      <sub><b>3D Digital Twin &amp; Voice Cockpit</b>: Live Three.js Beni model driven by joint telemetry, 14-LED &amp; gesture triggers, and voice console (supports both dark and light themes).</sub>
+      <sub><b>macOS Embedded Agent Cockpit</b>: Built-in DeepSeek Harness 0.2.2-rc.5 console with live <code>beni_look</code> vision tool calls and posture control.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/site/public/shots/dsh-ipad-cockpit.png" alt="Universal iPadOS Dual-Stick Cockpit with Embedded DSH">
+      <br>
+      <sub><b>Universal iPhone / iPad App</b>: Touch-first dual-stick cockpit, live camera view, 3D twin, and embedded DeepSeek Harness on iPadOS &amp; iOS.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/site/public/shots/onboarding-welcome.png" alt="First-Launch 7-Page Onboarding Wizard with 3D Beni">
+      <br>
+      <sub><b>7-Page First-Launch Wizard</b>: Live animated 3D Beni scenes guiding SDK pairing, one-key base model setup, and wake-word recording.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/site/public/shots/telemetry-handshake-eskf.png" alt="Hardware G1-G5 Handshake, 15-State ESKF & HMS Monitor">
       <br>
-      <sub><b>Handshake Diagnostics &amp; 15-State ESKF</b>: Real-robot 375 ms G1–G5 stage timing, runtime-swappable odometry backend, HMS fault monitor, and scheduler status.</sub>
+      <sub><b>Handshake Diagnostics &amp; 15-State ESKF</b>: Real-robot 375 ms G1–G5 stage timing, hot-swappable odometry backend, HMS fault monitor, and scheduler status.</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/site/public/shots/ros2-dds-monitor.png" alt="Pure-Rust ROS 2 DDS Bridge Live Monitor">
       <br>
-      <sub><b>ROS 2 DDS Live Monitor</b>: Real-time topic rates, TX/RX counters, compressed camera feed, and external ROS 2 peer discovery.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/site/public/shots/protocol-lab-89-topics.png" alt="89-Topic Protocol Lab & Sanitized Live Sniffer">
-      <br>
-      <sub><b>89-Topic Protocol Lab</b>: Filter SDK topics by T0–T3 risk level, inspect decoded Protobuf JSON payloads, and surface undocumented firmware keys.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/site/public/images/eskf-vs-baseline-mujoco.png" alt="15-State ESKF vs Kinematic Baseline in MuJoCo 4.0">
-      <br>
-      <sub><b>ESKF MuJoCo 4.0 Benchmark</b>: Cuts trajectory error (ATE) by 2–9× over kinematic dead-reckoning across noisy Open-Beni rollouts.</sub>
+      <sub><b>ROS 2 DDS Live Monitor</b>: Real-time topic rates across 36 standard topics, compressed camera feed, and external ROS 2 peer discovery.</sub>
     </td>
   </tr>
 </table>
@@ -101,105 +179,32 @@ Beni's stock firmware only allows one LAN SDK client at a time. OhMyBeni puts a 
 
 | Path | Language | What's Inside |
 | --- | --- | --- |
-| [`crates/beni-protocol`](crates/beni-protocol) | Rust | Single-source `spec/topics.yaml` (89 topics, 49 HMS codes), explicit-zero Protobuf, 64-bit joystick framing, binocular SEI parser, BodyProtocol 2.1 types |
+| [`apps/macos`](apps/macos) | Swift / AppKit | Standalone Apple Silicon macOS App (`v0.1.0` prebuilt DMG) embedding Rust daemon, ROS 2 DDS, portable Node.js DSH, KWS & VideoToolbox |
+| [`apps/ios`](apps/ios) | Swift / SwiftUI | Universal iPhone & iPad App (iOS / iPadOS 18.0+) embedding `BeniMobile.xcframework`, `NodeMobile.xcframework`, KWS & VideoToolbox |
+| [`apps/dashboard`](apps/dashboard) | TypeScript / React | Responsive 3D & HUD cockpit, 7-page onboarding wizard, ROS 2 monitor, and 89-topic Protocol Lab |
+| [`crates/beni-mobile-ffi`](crates/beni-mobile-ffi) | Rust / C-FFI | Shared embedded daemon C-FFI library (`include/beni_mobile.h`) powering macOS, iOS/iPadOS, and Android builds |
+| [`crates/beni-daemon`](crates/beni-daemon) | Rust | Resident daemon, Day-1 hardware `probe`, wire-level `mock` robot, audio/video hubs, safety governor, ROS 2 manager, UDS & HTTP/WS API |
+| [`crates/beni-protocol`](crates/beni-protocol) | Rust | Single-source `spec/topics.yaml` (89 topics, 49 HMS codes), explicit-zero Protobuf, 64-bit joystick framing, binocular SEI, BodyProtocol 2.1 |
 | [`crates/beni-transport`](crates/beni-transport) | Rust | OpenSSL 3 TLS 1.3 external PSK, `zenoh 1.10` loopback pump, `str0m 0.26` WebRTC with `recvonly` SDP cleanup |
 | [`crates/beni-aec`](crates/beni-aec) | Rust | Pure-Rust 16 kHz DSP acoustic echo cancellation and full-duplex barge-in detector |
-| [`crates/beni-odom`](crates/beni-odom) | Rust | Pluggable wheel-legged odometry (`wheel_eskf` 15-state ESKF, `wheel_kinematic`, and `external` VIO passthrough) |
-| [`crates/beni-daemon`](crates/beni-daemon) | Rust | Resident daemon, Day-1 hardware `probe`, wire-level `mock` robot, audio/video hubs, safety limits, managed ROS 2 bridge, UDS & Axum HTTP/WS API |
-| [`crates/beni-ros2-bridge`](crates/beni-ros2-bridge) | Rust | Pure-Rust native ROS 2 DDS bridge (36 standard topics; runs embedded in `beni-daemon` or standalone) |
+| [`crates/beni-kws`](crates/beni-kws) | Rust | Sherpa-ONNX offline streaming keyword spotting + Silero VAD voice endpointing |
+| [`crates/beni-odom`](crates/beni-odom) | Rust | Pluggable wheel-legged odometry (`wheel_eskf` 15-state ESKF, `wheel_kinematic`, `external` VIO passthrough) |
+| [`crates/beni-ros2-bridge`](crates/beni-ros2-bridge) | Rust | Pure-Rust native ROS 2 DDS bridge (36 standard topics; embedded or standalone) |
+| [`packages/dsh-mobile-runtime`](packages/dsh-mobile-runtime) | TypeScript / JS | Pure-JS embedded DeepSeek Harness `0.2.2-rc.5` runtime & loopback brain proxy for native apps |
+| [`packages/clawspine-beni`](packages/clawspine-beni) | TypeScript | DeepSeek Harness / ClawSpine v2.1 embodied agent plugin (`UdsBodyClient`, `BeniEventBridge`, `BeniVoiceBridge`) |
 | [`packages/protocol-ts`](packages/protocol-ts) | TypeScript | Shared TypeScript protocol constants, risk tiers, and BodyProtocol 2.1 contracts |
-| [`packages/clawspine-beni`](packages/clawspine-beni) | TypeScript | DeepSeek Harness / ClawSpine v2.1 embodied agent plugin (`insert`-only `cordis.patch.yml`, `UdsBodyClient`, `BeniEventBridge`, `BeniVoiceBridge`) |
-| [`apps/dashboard`](apps/dashboard) | TypeScript / React | 3D cockpit, camera + attitude HUD, live ROS 2 monitor, and 89-topic Protocol Lab |
-| [`web`](web) | HTML / CSS / JS | Dedicated bilingual project website ([soar-lab.org/oh-my-beni](https://www.soar-lab.org/oh-my-beni/)) |
-| [`docs/site`](docs/site) | VitePress | Bilingual documentation site ([soar-lab.org/oh-my-beni/docs/en/](https://www.soar-lab.org/oh-my-beni/docs/en/)) |
-| [`third_party/ClawSpine`](third_party/ClawSpine) | Git Submodule | Public [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine) pinned to verified **`v0.2.0`** (`DSH 0.2.2-rc.5` ABI) |
-| [`third_party/Beni-SDK`](third_party/Beni-SDK) | Git Submodule | Upstream [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) protocol docs used by `scripts/extract_topics.py` |
+| [`web`](web) & [`docs/site`](docs/site) | HTML / VitePress | Bilingual project website ([soar-lab.org/oh-my-beni](https://www.soar-lab.org/oh-my-beni/)) and docs ([soar-lab.org/oh-my-beni/docs/en/](https://www.soar-lab.org/oh-my-beni/docs/en/)) |
+| [`third_party/ClawSpine`](third_party/ClawSpine) & [`Beni-SDK`](third_party/Beni-SDK) | Git Submodules | Pinned [`NJU-SOARLAB/ClawSpine@v0.2.0`](https://github.com/NJU-SOARLAB/ClawSpine) (`DSH 0.2.2-rc.5`) and [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK) |
 
 ---
 
-## Quickstart
-
-### 1. Clone with Matched Submodules
-
-```bash
-git clone --recurse-submodules https://github.com/NJU-SOARLAB/oh-my-beni.git
-cd oh-my-beni
-
-# If you already cloned without --recurse-submodules:
-make submodules
-make check-submodules
-```
-
-### 2. Prerequisites (macOS arm64 / Linux)
-
-- **Rust** `>= 1.85` (Edition 2024) and **Node.js** `>= 22`
-- **System libraries**: OpenSSL 3, `libopus`, `pkg-config`, and `ffmpeg` (used for H.265 decoding; gracefully skipped if missing)
-  - macOS: `brew install openssl@3 opus pkg-config ffmpeg` (`Makefile` exports `OPENSSL_DIR` and `PKG_CONFIG_PATH` automatically)
-  - Ubuntu / Debian: `sudo apt install libssl-dev libopus-dev pkg-config ffmpeg`
-
-### 3. Try Everything Without Hardware (Built-in Simulator)
-
-Run the wire-level M2 mock robot to explore the 3D cockpit, voice console, ESKF odometry, ROS 2 bridge, and 89-topic inspector right on your laptop:
-
-```bash
-npm install
-make all
-make run-mock
-# Open http://127.0.0.1:8765
-
-# Or enable the built-in ROS 2 DDS bridge on an isolated domain:
-./target/debug/beni-daemon daemon --mock --ros2 --ros2-domain-id 77 --host 127.0.0.1 --port 8765
-```
-
-### 4. Connect to a Real Mondo Beni
-
-1. Turn on LAN SDK mode in the Mondo App, export the pairing JSON, and save it to the gitignored path `secrets/beni_pairing.json` (**private keys are shown once—never commit them**).
-2. Run the non-motion hardware probe first to verify handshake, telemetry, and speaker TTS:
-
-```bash
-./target/debug/beni-daemon probe \
-  --credentials secrets/beni_pairing.json \
-  --sniff-secs 10 --test-voice
-```
-
-3. Start the daemon (add `--dsh` to launch managed DeepSeek Harness `0.2.2-rc.5` and `--ros2` for the native DDS bridge):
-
-```bash
-cargo build --release -p beni-daemon
-./target/release/beni-daemon daemon \
-  --credentials secrets/beni_pairing.json \
-  --host 127.0.0.1 --port 8765 --ros2
-```
-
-Open `http://127.0.0.1:8765` (you can also paste credentials and LAN IP directly under **Settings → Robot Connection**).
-
-### 5. Observe from ROS 2
-
-```bash
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID=0
-# On macOS loopback, bind lo0 explicitly (use wlan0/eth0 across LAN)
-export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo0"/></Interfaces></General></Domain></CycloneDDS>'
-
-ros2 node list --no-daemon
-ros2 topic list -t --no-daemon
-ros2 topic echo --once --no-daemon /beni/status
-```
-
-### 6. Run Tests
-
-```bash
-TMPDIR=/tmp make verify
-```
-
----
-
-## Hardware Verification Status
+## Hardware Verification Status (`v0.1.0`)
 
 | Area | Automated / Sim | Real Mondo Beni Hardware |
 | --- | --- | --- |
 | G1–G6 LAN Handshake (TLS 1.3 PSK / Zenoh / WebRTC / Telemetry) | Passing | **Verified** (375–495 ms total, 8–11 ms RTT) |
 | G8a Main Camera H.265 Decode & Live MJPEG | Passing | **Verified** (`960×720 @ 60 fps`) |
+| Onboarding Wizard & One-Key Token Plan Brain/ASR/TTS | Passing | Onboarding accepted; full spoken robot conversation for non-DeepSeek presets & iPhone/iPad onboarding pending |
 | G7 Speaker TTS, Dual-Brain Voice & Pure-Rust AEC | Passing | Voice loop live; cross-device AEC edge tuning ongoing |
 | 15-State ESKF Odometry (`crates/beni-odom`) | Passing (10 MuJoCo 4.0 scenes) | Field encoder sign & tire radius calibration pending |
 | Pure-Rust ROS 2 DDS Bridge (36 Topics) | Passing (ROS 2 Humble 14/14 bidirectional) | Real-robot read-only verified; live motion & RViz2 check pending |
@@ -209,18 +214,18 @@ TMPDIR=/tmp make verify
 
 ---
 
-## Website & Documentation
+## Releases, Website & Documentation
 
-Browse the **[OhMyBeni Project Website](https://www.soar-lab.org/oh-my-beni/)** for an overview, or go straight to the full documentation at **[https://www.soar-lab.org/oh-my-beni/docs/en/](https://www.soar-lab.org/oh-my-beni/docs/en/)**:
-
-- [Day-1 Hardware Bring-Up Runbook (G0–G10)](https://www.soar-lab.org/oh-my-beni/docs/en/guide/quickstart.html)
-- [ROS 2 Integration & Usage Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/ros2.html)
-- [System Architecture & Design](https://www.soar-lab.org/oh-my-beni/docs/en/reference/architecture.html)
-- [Hardware Connection & Video Preview Pitfalls (G0–G8)](https://www.soar-lab.org/oh-my-beni/docs/en/reference/connection-pitfalls.html)
-- [Wheel-Legged Odometry & 15-State ESKF](https://www.soar-lab.org/oh-my-beni/docs/en/reference/odometry.html)
-- [ROS 2 DDS Bridge Architecture & Verification](https://www.soar-lab.org/oh-my-beni/docs/en/reference/ros2-bridge.html)
-- [ClawSpine Universal Upgrade RFC](https://www.soar-lab.org/oh-my-beni/docs/en/spec/clawspine-upgrade-rfc.html)
-- [ADR Register & Beni Protocol Audit](https://www.soar-lab.org/oh-my-beni/docs/en/spec/adr-and-protocol.html)
+- **Latest Release**: **[OhMyBeni `v0.1.0` (macOS Apple Silicon DMG)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** · Release notes & history in [`CHANGELOG.md`](CHANGELOG.md)
+- **Project Website**: **[soar-lab.org/oh-my-beni](https://www.soar-lab.org/oh-my-beni/)**
+- **Documentation (`docs/site`)**: **[soar-lab.org/oh-my-beni/docs/en/](https://www.soar-lab.org/oh-my-beni/docs/en/)**
+  - [Install & Build Apps (macOS Release, iPhone/iPad, Android Agent Prompt)](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)
+  - [Day-1 Hardware Bring-Up & App Onboarding (G0–G10)](https://www.soar-lab.org/oh-my-beni/docs/en/guide/quickstart.html)
+  - [ROS 2 Integration & Usage Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/ros2.html)
+  - [System Architecture & Design](https://www.soar-lab.org/oh-my-beni/docs/en/reference/architecture.html)
+  - [Hardware Connection & Video Preview Pitfalls (G0–G8)](https://www.soar-lab.org/oh-my-beni/docs/en/reference/connection-pitfalls.html)
+  - [Wheel-Legged Odometry & 15-State ESKF](https://www.soar-lab.org/oh-my-beni/docs/en/reference/odometry.html)
+  - [ADR Register & Beni Protocol Audit](https://www.soar-lab.org/oh-my-beni/docs/en/spec/adr-and-protocol.html)
 
 ---
 
