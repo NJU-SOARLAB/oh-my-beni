@@ -1,6 +1,7 @@
 export * from "./uds-body-client.js";
 export * from "./event-bridge.js";
 export * from "./voice-bridge.js";
+export * from "./utterance-mailbox.js";
 export {
   createBeniHost,
   resolveDefaultUdsPath,

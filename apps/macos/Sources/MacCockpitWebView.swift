@@ -1,0 +1,377 @@
+import AppKit
+import SwiftUI
+import WebKit
+import os.log
+
+struct MacCockpitWebView: NSViewRepresentable {
+    let url: URL
+    let reloadNonce: Int
+    let onHaptic: (String) -> Void
+    let onMicActive: (Bool) -> Void
+    let onSetDeepSeekApiKey: (String) -> Void
+    let onSetSystemVoicePrefs: (Bool?, Bool?) -> Void
+    let onOpenSettings: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    // Import only on the local cockpit origin. The port is assigned by the embedded daemon.
+    private static let personalSamplesKey = "ohmybeni.personalWakeTemplates"
+
+    private static func refreshPersonalSamples(_ controller: WKUserContentController, url: URL) {
+        let bridge = controller.userScripts.first
+        controller.removeAllUserScripts()
+        if let bridge { controller.addUserScript(bridge) }
+        guard url.scheme == "http", url.host == "127.0.0.1", let port = url.port,
+              let samples = UserDefaults.standard.array(forKey: personalSamplesKey),
+              !samples.isEmpty,
+              let json = try? JSONSerialization.data(withJSONObject: samples) else { return }
+        let script = """
+        (() => {
+          if (location.origin !== "http://127.0.0.1:\(port)") return;
+          const bridge = window.__OHMYBENI_NATIVE__;
+          if (!bridge) return;
+          const bytes = Uint8Array.from(atob("\(json.base64EncodedString())"), c => c.charCodeAt(0));
+          bridge.personalWakeTemplates = JSON.parse(new TextDecoder().decode(bytes));
+          bridge.forgetPersonalWakeTemplates = ids => {
+            bridge.personalWakeTemplates = bridge.personalWakeTemplates.filter(t => !ids.includes(t.id));
+            window.webkit.messageHandlers.ohmybeni.postMessage({ type: "forgetPersonalWakeTemplates", ids });
+          };
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.websiteDataStore = .default()
+        config.preferences.isElementFullscreenEnabled = true
+
+        let contentController = WKUserContentController()
+        contentController.add(context.coordinator, name: "ohmybeni")
+
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        let appVersion = "\(shortVer) (\(buildVer))"
+        let osVer = ProcessInfo.processInfo.operatingSystemVersion
+        let osVersion = "\(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
+        let hasKey = MacKeychainStore.hasDeepSeekApiKey() ? "true" : "false"
+        let sysVoiceJson: String = {
+            guard let info = MacNativeAudioManager.resolvedChineseVoiceInfo(),
+                  let data = try? JSONSerialization.data(withJSONObject: [
+                      "name": info.name,
+                      "identifier": info.identifier,
+                      "quality": info.quality,
+                      "is_neural": info.isNeural,
+                  ]),
+                  let str = String(data: data, encoding: .utf8)
+            else { return "null" }
+            return str
+        }()
+
+        let bridgeScript = """
+        (function() {
+          if (window.__OHMYBENI_NATIVE__) return;
+          const post = (payload) => {
+            try {
+              window.webkit?.messageHandlers?.ohmybeni?.postMessage(payload);
+            } catch (_) {}
+          };
+          window.__OHMYBENI_NATIVE__ = {
+            platform: "macos",
+            appVersion: "\(appVersion)",
+            osVersion: "\(osVersion)",
+            hasDeepSeekApiKey: \(hasKey),
+            systemTtsVoice: \(sysVoiceJson),
+            capabilities: {
+              hardwareVideoDecoder: true,
+              nativeAudioCapture: true,
+              systemTts: true,
+              systemAsr: true,
+              embeddedDsh: true,
+              remoteTunnel: false,
+              localRos2: true
+            },
+            haptic: function(style) {
+              post({ type: "haptic", style: String(style || "light") });
+            },
+            setOrientationLock: function(mode) {
+              post({ type: "orientation", mode: String(mode || "auto") });
+            },
+            setNativeMicActive: function(active) {
+              post({ type: "mic", active: Boolean(active) });
+              return Promise.resolve(true);
+            },
+            setDeepSeekApiKey: function(apiKey) {
+              post({ type: "setDeepSeekApiKey", apiKey: String(apiKey || "") });
+              this.hasDeepSeekApiKey = Boolean(String(apiKey || "").trim());
+              return Promise.resolve(true);
+            },
+            setSystemVoicePrefs: function(prefs) {
+              post({
+                type: "setSystemVoicePrefs",
+                useSystemTts: typeof prefs?.useSystemTts === "boolean" ? prefs.useSystemTts : null,
+                useSystemAsr: typeof prefs?.useSystemAsr === "boolean" ? prefs.useSystemAsr : null
+              });
+            },
+            openNativeSettings: function() {
+              post({ type: "openSettings" });
+            }
+          };
+        })();
+        """
+
+        let userScript = WKUserScript(
+            source: bridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        contentController.addUserScript(userScript)
+        Self.refreshPersonalSamples(contentController, url: url)
+        config.userContentController = contentController
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsMagnification = false
+        webView.setValue(false, forKey: "drawsBackground")
+        #if DEBUG
+        webView.isInspectable = true
+        #endif
+
+        context.coordinator.loadedUrl = url
+        context.coordinator.lastReloadNonce = reloadNonce
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        if context.coordinator.loadedUrl != url {
+            Self.refreshPersonalSamples(webView.configuration.userContentController, url: url)
+            context.coordinator.loadedUrl = url
+            context.coordinator.lastReloadNonce = reloadNonce
+            webView.load(URLRequest(url: url))
+        } else if context.coordinator.lastReloadNonce != reloadNonce {
+            context.coordinator.lastReloadNonce = reloadNonce
+            webView.reload()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "ohmybeni")
+        nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+        var parent: MacCockpitWebView
+        private let logger = Logger(subsystem: "com.soarlab.ohmybeni.macos", category: "WebView")
+        var loadedUrl: URL?
+        var lastReloadNonce: Int = 0
+
+        init(_ parent: MacCockpitWebView) {
+            self.parent = parent
+        }
+
+        // MARK: - WKScriptMessageHandler
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            guard message.name == "ohmybeni", let dict = message.body as? [String: Any] else { return }
+            let type = dict["type"] as? String ?? ""
+            switch type {
+            case "haptic":
+                parent.onHaptic(dict["style"] as? String ?? "light")
+            case "mic":
+                parent.onMicActive(dict["active"] as? Bool ?? false)
+            case "setDeepSeekApiKey":
+                parent.onSetDeepSeekApiKey(dict["apiKey"] as? String ?? "")
+            case "setSystemVoicePrefs":
+                let tts = dict["useSystemTts"] as? Bool
+                let asr = dict["useSystemAsr"] as? Bool
+                parent.onSetSystemVoicePrefs(tts, asr)
+            case "forgetPersonalWakeTemplates":
+                let origin = message.frameInfo.securityOrigin
+                guard message.frameInfo.isMainFrame, origin.protocol == "http",
+                      origin.host == "127.0.0.1", origin.port == parent.url.port,
+                      let ids = dict["ids"] as? [String],
+                      let saved = UserDefaults.standard.array(forKey: MacCockpitWebView.personalSamplesKey) as? [[String: Any]]
+                else { return }
+                let remaining = saved.filter { !ids.contains($0["id"] as? String ?? "") }
+                UserDefaults.standard.set(remaining, forKey: MacCockpitWebView.personalSamplesKey)
+                MacCockpitWebView.refreshPersonalSamples(userContentController, url: parent.url)
+            case "openSettings":
+                parent.onOpenSettings()
+            default:
+                break
+            }
+        }
+
+        // MARK: - WKUIDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
+        ) {
+            if origin.host == "127.0.0.1" || origin.host == "localhost" {
+                decisionHandler(.grant)
+            } else {
+                decisionHandler(.prompt)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let targetUrl = navigationAction.request.url {
+                NSWorkspace.shared.open(targetUrl)
+            }
+            return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runOpenPanelWith parameters: WKOpenPanelParameters,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping @MainActor ([URL]?) -> Void
+        ) {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = parameters.allowsDirectories
+            panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            panel.resolvesAliases = true
+
+            if let window = webView.window {
+                panel.beginSheetModal(for: window) { response in
+                    completionHandler(response == .OK ? panel.urls : nil)
+                }
+            } else {
+                panel.begin { response in
+                    completionHandler(response == .OK ? panel.urls : nil)
+                }
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping @MainActor () -> Void
+        ) {
+            let alert = NSAlert()
+            alert.messageText = "OhMyBeni"
+            alert.informativeText = message
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "确定")
+            if let window = webView.window {
+                alert.beginSheetModal(for: window) { _ in completionHandler() }
+            } else {
+                alert.runModal()
+                completionHandler()
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping @MainActor (Bool) -> Void
+        ) {
+            let alert = NSAlert()
+            alert.messageText = "OhMyBeni"
+            alert.informativeText = message
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "确定")
+            alert.addButton(withTitle: "取消")
+            if let window = webView.window {
+                alert.beginSheetModal(for: window) { resp in
+                    completionHandler(resp == .alertFirstButtonReturn)
+                }
+            } else {
+                let resp = alert.runModal()
+                completionHandler(resp == .alertFirstButtonReturn)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptTextInputPanelWithPrompt prompt: String,
+            defaultText: String?,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping @MainActor (String?) -> Void
+        ) {
+            let alert = NSAlert()
+            alert.messageText = "OhMyBeni"
+            alert.informativeText = prompt
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "确定")
+            alert.addButton(withTitle: "取消")
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+            input.stringValue = defaultText ?? ""
+            alert.accessoryView = input
+            if let window = webView.window {
+                alert.beginSheetModal(for: window) { resp in
+                    completionHandler(resp == .alertFirstButtonReturn ? input.stringValue : nil)
+                }
+            } else {
+                let resp = alert.runModal()
+                completionHandler(resp == .alertFirstButtonReturn ? input.stringValue : nil)
+            }
+        }
+
+        // MARK: - WKNavigationDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            if navigationAction.navigationType == .linkActivated,
+               let url = navigationAction.request.url,
+               let host = url.host,
+               host != "127.0.0.1" && host != "localhost" && (url.scheme == "http" || url.scheme == "https")
+            {
+                NSWorkspace.shared.open(url)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            logger.error("WebView navigation error: \(error.localizedDescription, privacy: .public)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            logger.error("WebView provisional navigation error: \(error.localizedDescription, privacy: .public)")
+            let target = loadedUrl
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak webView] in
+                if let target, let webView, webView.url == nil {
+                    webView.load(URLRequest(url: target))
+                }
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            logger.warning("WebView WebContent process terminated — reloading cockpit cleanly")
+            if let target = loadedUrl {
+                webView.load(URLRequest(url: target))
+            } else {
+                webView.reload()
+            }
+        }
+    }
+}

@@ -5,6 +5,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   applyAgent,
+  applyConsoleBridge,
+  UtteranceMailbox,
+  formatPackagedUtterances,
+  formatRelativeAgeZh,
+  type PackagedUtteranceFlush,
   applyHost,
   attachBeniAgentSession,
   BeniEventBridge,
@@ -530,5 +535,440 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
         name: "beni-main.jpg",
       },
     ]);
+  });
+
+  it("UtteranceMailbox coalesces 5 busy utterances into 1 structured turn with relative timestamps & speaker/tone", async () => {
+    let clock = 1_700_000_000_000;
+    const flushes: PackagedUtteranceFlush[] = [];
+    let cancels = 0;
+
+    const mailbox = new UtteranceMailbox(
+      {
+        now: () => clock,
+        onFlush: async (pkg) => {
+          flushes.push(pkg);
+        },
+        onCancelTurn: () => {
+          cancels += 1;
+        },
+      },
+      { ttlMs: 35_000, idleCoalesceMs: 400 },
+    );
+
+    // Session is currently running a long motion/tool turn
+    mailbox.onTurnStart();
+    expect(mailbox.isRunning()).toBe(true);
+
+    const inputs = [
+      { dt: 0, speaker: "爸爸", tone: "平静", text: "往前走一点" },
+      { dt: 3_000, speaker: "爸爸", tone: "平静", text: "再往前一点" },
+      { dt: 6_000, speaker: "小明", tone: "开心", text: "走过来找我" },
+      { dt: 9_000, speaker: "爸爸", tone: "严肃", text: "小心前面的电线" },
+      { dt: 10_000, speaker: "爸爸", tone: "催促", text: "算了别走了，坐下吧" },
+    ];
+    for (const item of inputs) {
+      clock += item.dt === 0 ? 0 : 3_000;
+      const res = mailbox.enqueue({
+        text: item.text,
+        speaker: item.speaker,
+        tone: item.tone,
+      });
+      expect(res.accepted).toBe(true);
+      expect(res.queued).toBe(true);
+    }
+
+    // ZERO prompts fired while busy!
+    expect(flushes).toHaveLength(0);
+    expect(cancels).toBe(0);
+    expect(mailbox.pendingCount()).toBe(5);
+
+    // 2 seconds later, active turn finishes -> ALL 5 utterances flush as ONE packaged turn!
+    clock += 2_000;
+    mailbox.onTurnEnd();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(flushes).toHaveLength(1);
+    expect(flushes[0].count).toBe(5);
+    expect(flushes[0].coalesced).toBe(true);
+    expect(flushes[0].promptText).toContain("[[beni-coalesced:5]]");
+    expect(flushes[0].promptText).toContain("[14秒前 爸爸] 往前走一点");
+    expect(flushes[0].promptText).toContain("[8秒前 小明·开心] 走过来找我");
+    expect(flushes[0].promptText).toContain("[2秒前 爸爸·催促] 算了别走了，坐下吧");
+
+    const st = mailbox.status();
+    expect(st.totalCoalescedTurns).toBe(1);
+    expect(st.totalCoalescedUtterances).toBe(5);
+    expect(st.totalDroppedExpired).toBe(0);
+
+    // toConsoleDisplayItem strips internal marker and exposes coalescedCount badge
+    const display = toConsoleDisplayItem({
+      seq: 88,
+      type: "user/message",
+      data: {
+        source: { kind: "user" },
+        content: [{ type: "text", text: flushes[0].promptText }],
+      },
+    });
+    expect(display?.coalescedCount).toBe(5);
+    expect(display?.text).not.toContain("[[beni-coalesced:5]]");
+    expect(display?.text).toContain("[2秒前 爸爸·催促] 算了别走了，坐下吧");
+
+    mailbox.dispose();
+  });
+
+  it("UtteranceMailbox prunes TTL-expired stale utterances and drops all-expired batches without firing a turn", async () => {
+    let clock = 2_000_000_000_000;
+    const flushes: PackagedUtteranceFlush[] = [];
+
+    const mailbox = new UtteranceMailbox(
+      {
+        now: () => clock,
+        onFlush: async (pkg) => {
+          flushes.push(pkg);
+        },
+        onCancelTurn: () => {},
+      },
+      { ttlMs: 35_000, idleCoalesceMs: 0 },
+    );
+
+    // Case 1: Mix of stale (>35s) and fresh utterances
+    mailbox.onTurnStart();
+    mailbox.enqueue({ text: "两分钟前的旧指令", speaker: "爸爸" });
+    clock += 40_000; // 40s passes -> first utterance expired
+    mailbox.enqueue({ text: "现在的新指令", speaker: "小明", tone: "好奇" });
+    clock += 2_000;
+    mailbox.onTurnEnd();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(flushes).toHaveLength(1);
+    expect(flushes[0].count).toBe(1);
+    expect(flushes[0].droppedExpired).toBe(1);
+    expect(flushes[0].promptText).toContain("现在的新指令");
+    expect(flushes[0].promptText).not.toContain("两分钟前的旧指令");
+
+    // Case 2: ALL buffered utterances expire during a 2-minute turn -> 0 LLM calls!
+    mailbox.enqueue({ text: "这条也会过期", speaker: "爸爸" });
+    clock += 120_000;
+    mailbox.onTurnEnd();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(flushes).toHaveLength(1); // still 1, NO second flush fired!
+    expect(mailbox.status().totalDroppedExpired).toBe(2);
+    expect(mailbox.pendingCount()).toBe(0);
+
+    // Case 3: Utterance arriving with already-stale receivedAtMs is immediately dropped
+    const staleRes = mailbox.enqueue({ text: "迟到太久", receivedAtMs: clock - 60_000 });
+    expect(staleRes.accepted).toBe(false);
+    expect(staleRes.droppedExpired).toBe(1);
+
+    mailbox.dispose();
+  });
+
+  it("UtteranceMailbox preempts active turns on INTERRUPT_AND_DISPATCH and supports fallback flush", async () => {
+    let clock = 3_000_000_000_000;
+    const flushes: PackagedUtteranceFlush[] = [];
+    let cancels = 0;
+
+    const mailbox = new UtteranceMailbox(
+      {
+        now: () => clock,
+        onFlush: async (pkg) => {
+          flushes.push(pkg);
+        },
+        onCancelTurn: () => {
+          cancels += 1;
+        },
+      },
+      { ttlMs: 35_000, idleCoalesceMs: 400, preemptFallbackMs: 60 },
+    );
+
+    mailbox.onTurnStart();
+    mailbox.enqueue({ text: "往前走半米", speaker: "爸爸" });
+    clock += 4_000;
+
+    // Preempt arrives while busy -> cancels active turn immediately
+    const preRes = mailbox.enqueue({
+      text: "算了别走了，直接坐下吧",
+      speaker: "爸爸",
+      tone: "催促",
+      priority: "preempt",
+    });
+    expect(preRes.accepted).toBe(true);
+    expect(preRes.preempted).toBe(true);
+    expect(cancels).toBe(1);
+    expect(flushes).toHaveLength(0);
+
+    // Runtime emits turn/end -> immediately flushes packaged intent with latest override
+    mailbox.onTurnEnd();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(flushes).toHaveLength(1);
+    expect(flushes[0].preempted).toBe(true);
+    expect(flushes[0].count).toBe(2);
+    expect(flushes[0].promptText).toContain("算了别走了，直接坐下吧");
+
+    // Preempt fallback timer: even if runtime never emits turn/end after cancel, fallback flushes cleanly!
+    clock += 1_000;
+    mailbox.enqueue({ text: "快停下来看看门口", speaker: "爸爸", priority: "preempt" });
+    expect(cancels).toBe(2);
+    await new Promise((r) => setTimeout(r, 95));
+    expect(flushes).toHaveLength(2);
+    expect(flushes[1].preempted).toBe(true);
+    expect(flushes[1].promptText).toContain("快停下来看看门口");
+
+    mailbox.dispose();
+  });
+
+  it("UtteranceMailbox merges rapid idle utterances within idleCoalesceMs and bypasses for urgent/console", async () => {
+    const flushes: PackagedUtteranceFlush[] = [];
+    const mailbox = new UtteranceMailbox(
+      {
+        onFlush: async (pkg) => {
+          flushes.push(pkg);
+        },
+        onCancelTurn: () => {},
+      },
+      { ttlMs: 35_000, idleCoalesceMs: 55 },
+    );
+
+    // Two rapid normal voice fragments 20ms apart -> merged into ONE turn!
+    const r1 = mailbox.enqueue({ text: "往前走一点", speaker: "小明" });
+    expect(r1.queued).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    const r2 = mailbox.enqueue({ text: "然后左转看看", speaker: "小明" });
+    expect(r2.queued).toBe(true);
+    expect(r2.coalesced).toBe(true);
+    expect(flushes).toHaveLength(0);
+
+    await new Promise((r) => setTimeout(r, 85));
+    expect(flushes).toHaveLength(1);
+    expect(flushes[0].count).toBe(2);
+    expect(flushes[0].coalesced).toBe(true);
+    mailbox.onTurnEnd();
+
+    // Urgent utterance bypasses idle debounce immediately (0 ms)
+    const rUrgent = mailbox.enqueue({ text: "现在几点了", priority: "urgent" });
+    expect(rUrgent.queued).toBe(false);
+    await rUrgent.flushPromise;
+    expect(flushes).toHaveLength(2);
+    expect(flushes[1].count).toBe(1);
+
+    // Formatting sanity checks
+    expect(formatRelativeAgeZh(500)).toBe("刚刚");
+    expect(formatRelativeAgeZh(12_000)).toBe("12秒前");
+    expect(formatRelativeAgeZh(75_000)).toBe("1分15秒前");
+    const singlePlain = formatPackagedUtterances(
+      [{ id: "1", text: "你好", receivedAtMs: 1000, priority: "normal" }],
+      1200,
+    );
+    expect(singlePlain.promptText).toBe("你好");
+
+    // System prompt includes BENI-29 coalesced mailbox rule
+    const prompt = buildBeniCompanionSystemPrompt(
+      {
+        protocolVersion: "2.1",
+        robotId: "mondo-beni",
+        embodiment: "wheeled_biped",
+        localization: "relative",
+        modalities: ["voice_egress"],
+        authorization: "per-skill",
+        envelopeEnforcement: { hz: 50, by: "daemon" },
+        frames: ["base_link"],
+        cameras: ["main"],
+        signals: [],
+        resources: ["base"],
+        skills: [],
+        envelope: { maxSpeedCompanionMs: 0.4, minObstacleCm: 50 },
+        supervision: "attended",
+      },
+      true,
+    );
+    expect(prompt).toContain("Coalesced Utterance Mailbox");
+    expect(prompt).toContain("latest unified intent");
+
+    mailbox.dispose();
+  });
+
+  it("ConsoleBridge HTTP routes wire UtteranceMailbox (/prompt, /mailbox, /mailbox/config, /state, /cancel)", async () => {
+    const sentPrompts: Array<{ text: string; mode: string }> = [];
+    let cancelCalls = 0;
+    let pushFrame: ((frame: { type: string; event?: Record<string, unknown> }) => void) | null = null;
+    let seq = 1;
+
+    const fakeSessionController = {
+      async create() {
+        return { sessionId: "sess-mb-1", agentPreset: "beni-companion" };
+      },
+      async prompt(input: Record<string, unknown>) {
+        const content = (input.content as Array<{ text?: string }>) ?? [];
+        sentPrompts.push({ text: content[0]?.text ?? "", mode: String(input.mode ?? "") });
+        return { ok: true };
+      },
+      cancel() {
+        cancelCalls += 1;
+      },
+      follow() {
+        const queue: Array<{ type: string; records?: Array<Record<string, unknown>>; event?: Record<string, unknown> }> = [
+          { type: "snapshot", records: [] },
+        ];
+        let resolveNext: (() => void) | null = null;
+        pushFrame = (frame) => {
+          queue.push(frame);
+          resolveNext?.();
+          resolveNext = null;
+        };
+        return {
+          async *[Symbol.asyncIterator]() {
+            while (true) {
+              if (queue.length > 0) {
+                yield queue.shift()!;
+              } else {
+                await new Promise<void>((res) => {
+                  resolveNext = res;
+                });
+              }
+            }
+          },
+        };
+      },
+      async events() {
+        return { records: [], hasMore: false };
+      },
+      async projections() {
+        return { values: { agentPreset: "beni-companion", sessionListMetadata: { blank: false } } };
+      },
+      async modelCatalog() {
+        return { groups: [] };
+      },
+      async selectModel() {
+        return { selected: null };
+      },
+      async list() {
+        return { items: [{ sessionId: "sess-mb-1", running: false }] };
+      },
+    };
+
+    const cleanups: Array<() => void> = [];
+    let consoleUrl = "";
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      const line = args.map(String).join(" ");
+      const m = /ohmybeni-console:\s*(http:\/\/127\.0\.0\.1:\d+)/.exec(line);
+      if (m) consoleUrl = m[1];
+    };
+    const prevDshHome = process.env.DSH_HOME;
+    const tmpDshHome = fs.mkdtempSync(path.join(os.tmpdir(), "ohmybeni-cb-test-"));
+    process.env.DSH_HOME = tmpDshHome;
+    try {
+      applyConsoleBridge(
+        {
+          sessionController: fakeSessionController,
+          effect(cb) {
+            const stop = cb();
+            if (typeof stop === "function") cleanups.push(stop);
+            return () => {};
+          },
+        } as unknown as Parameters<typeof applyConsoleBridge>[0],
+        { port: 0, token: "test-tok", mailbox: { ttlMs: 35_000, idleCoalesceMs: 40 } },
+      );
+
+      for (let i = 0; i < 40 && !consoleUrl; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(consoleUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      const headers = { "content-type": "application/json", "x-ohmybeni-console-token": "test-tok" };
+
+      // 1. Update mailbox config live
+      const cfgResp = await fetch(`${consoleUrl}/mailbox/config`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ttl_secs: 45, idle_coalesce_ms: 50 }),
+      });
+      expect(cfgResp.status).toBe(200);
+      const cfgJson = (await cfgResp.json()) as { mailbox: { config: { ttlSecs: number; idleCoalesceMs: number } } };
+      expect(cfgJson.mailbox.config.ttlSecs).toBe(45);
+      expect(cfgJson.mailbox.config.idleCoalesceMs).toBe(50);
+
+      // 2. First typed console prompt sends immediately and creates session
+      const p1 = await fetch(`${consoleUrl}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "往前走一米" }),
+      });
+      expect(p1.status).toBe(200);
+      expect(sentPrompts).toHaveLength(1);
+      expect(sentPrompts[0].text).toBe("往前走一米");
+
+      // Simulate DSH turn/start + user/assistant events
+      pushFrame?.({ type: "event", event: { seq: seq++, type: "turn/start", data: { turn: 1 } } });
+      pushFrame?.({
+        type: "event",
+        event: {
+          seq: seq++,
+          type: "assistant/message",
+          data: { message: { content: [{ type: "text", text: "好的，正在往前走。" }] } },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 3. While busy, two voice utterances buffer in mailbox instead of calling sessionController.prompt!
+      const v1 = await fetch(`${consoleUrl}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "向左转一点", speaker: "爸爸", source: "voice" }),
+      });
+      const v1Json = (await v1.json()) as { queued: boolean; pendingCount: number };
+      expect(v1Json.queued).toBe(true);
+      expect(v1Json.pendingCount).toBe(1);
+
+      const v2 = await fetch(`${consoleUrl}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "算了别转了，直接坐下", speaker: "爸爸", tone: "催促", source: "voice" }),
+      });
+      const v2Json = (await v2.json()) as { queued: boolean; pendingCount: number; coalesced: boolean };
+      expect(v2Json.queued).toBe(true);
+      expect(v2Json.pendingCount).toBe(2);
+      expect(v2Json.coalesced).toBe(true);
+      expect(sentPrompts).toHaveLength(1); // still only 1!
+
+      // Check GET /state exposes mailbox & recentTurns for Gatekeeper
+      const stResp = await fetch(`${consoleUrl}/state`, { headers });
+      const stJson = (await stResp.json()) as {
+        running: boolean;
+        mailbox: { pendingCount: number };
+        recentTurns: Array<{ role: string; text: string }>;
+      };
+      expect(stJson.running).toBe(true);
+      expect(stJson.mailbox.pendingCount).toBe(2);
+      expect(stJson.recentTurns.some((t) => t.role === "assistant" && t.text.includes("正在往前走"))).toBe(true);
+
+      // 4. Turn ends -> both voice utterances flush as ONE coalesced turn!
+      pushFrame?.({ type: "event", event: { seq: seq++, type: "turn/end", data: { turn: 1 } } });
+      await new Promise((r) => setTimeout(r, 35));
+      expect(sentPrompts).toHaveLength(2);
+      expect(sentPrompts[1].text).toContain("[[beni-coalesced:2]]");
+      expect(sentPrompts[1].text).toContain("算了别转了，直接坐下");
+
+      // 5. POST /cancel clears buffered utterances too
+      pushFrame?.({ type: "event", event: { seq: seq++, type: "turn/start", data: { turn: 2 } } });
+      await new Promise((r) => setTimeout(r, 15));
+      await fetch(`${consoleUrl}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "会被取消清除的指令", source: "voice" }),
+      });
+      const cancelResp = await fetch(`${consoleUrl}/cancel`, { method: "POST", headers, body: "{}" });
+      const cancelJson = (await cancelResp.json()) as { accepted: boolean; clearedPending: number };
+      expect(cancelJson.accepted).toBe(true);
+      expect(cancelJson.clearedPending).toBe(1);
+      expect(cancelCalls).toBe(1);
+    } finally {
+      console.log = origLog;
+      if (prevDshHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prevDshHome;
+      for (const stop of cleanups) stop();
+      fs.rmSync(tmpDshHome, { recursive: true, force: true });
+    }
   });
 });

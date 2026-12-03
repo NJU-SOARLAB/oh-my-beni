@@ -2,10 +2,12 @@
 resolver = "2"
 members = [
     "crates/beni-aec",
+    "crates/beni-kws",
     "crates/beni-protocol",
     "crates/beni-odom",
     "crates/beni-transport",
     "crates/beni-daemon",
+    "crates/beni-mobile-ffi",
     "crates/beni-ros2-bridge",
 ]
 
@@ -17,6 +19,7 @@ authors = ["SOARLAB@NJU"]
 
 [workspace.dependencies]
 beni-aec = { path = "crates/beni-aec" }
+beni-kws = { path = "crates/beni-kws" }
 realfft = "3.4"
 anyhow = "1.0"
 thiserror = "2.0"

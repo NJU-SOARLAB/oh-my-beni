@@ -4,24 +4,61 @@
 //! - Offline macOS `say` TTS fallback + OpenAI-compatible HTTP TTS + 1 kHz calibration tone
 //! - Streaming `SpeechChannel` sentence chunker + instant barge-in cancellation returning `spokenText`!
 
-use crate::omni_realtime::OmniRealtimeManager;
-use anyhow::{anyhow, bail, Context, Result};
+use crate::omni_realtime::{OmniRealtimeManager, SynthesizedTts};
+#[cfg(any(feature = "desktop-tts", feature = "ffmpeg-video"))]
+use anyhow::Context;
+use anyhow::{anyhow, bail, Result};
 use beni_transport::BeniClientSession;
 use opus::{Application, Bitrate, Channels, Encoder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::f32::consts::PI;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+#[cfg(any(feature = "desktop-tts", feature = "ffmpeg-video"))]
 use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tracing::{debug, info, warn};
+
+/// Pluggable platform-native offline TTS synthesizer (e.g. iOS `AVSpeechSynthesizer` -> 48 kHz mono PCM16).
+pub trait SystemTtsProvider: Send + Sync {
+    fn label(&self) -> &str {
+        "system-tts"
+    }
+    fn synthesize_pcm48k<'a>(
+        &'a self,
+        text: &'a str,
+        voice: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>>;
+}
+
+/// Pluggable platform-native offline ASR recognizer (e.g. iOS 26 `SpeechAnalyzer` / `SFSpeechRecognizer`).
+pub trait SystemAsrProvider: Send + Sync {
+    fn label(&self) -> &str {
+        "system-asr"
+    }
+    fn transcribe_pcm16k<'a>(
+        &'a self,
+        pcm16k_le: &'a [u8],
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>>;
+}
 
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
 pub const OPUS_FRAME_MS: u16 = 20;
 pub const OPUS_FRAME_SAMPLES: usize = 960; // 48000 * 0.020
 pub const OPUS_MAX_FRAME_BYTES: usize = 960;
+
+/// Resolved platform-native system TTS voice metadata (reported by macOS/iOS Swift host).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SystemTtsVoiceInfo {
+    pub name: String,
+    pub identifier: String,
+    pub quality: String,
+    pub is_neural: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioLeaseStatus {
@@ -176,18 +213,20 @@ pub async fn synthesize_text_to_pcm(text: &str, cfg: &TtsConfig) -> Result<(Vec<
     }
 
     // 2. macOS offline `say` -> ffmpeg 48kHz mono s16le (zero-network reliability!)
-    #[cfg(target_os = "macos")]
-    if provider == "macos_say" || provider == "auto" {
+    #[cfg(all(target_os = "macos", feature = "desktop-tts"))]
+    if provider == "macos_say" || provider == "system" || provider == "auto" {
         match synthesize_macos_say(clean, &cfg.macos_voice).await {
             Ok(pcm) => return Ok((pcm, format!("macos-say({})", cfg.macos_voice))),
-            Err(e) if provider == "auto" => warn!("macOS say TTS failed, falling back: {e}"),
+            Err(e) if provider == "auto" || provider == "system" => {
+                warn!("macOS say TTS failed, falling back: {e}")
+            }
             Err(e) => return Err(e),
         }
     }
 
     // 3. Linux offline `espeak-ng` -> ffmpeg 48kHz mono s16le
-    #[cfg(target_os = "linux")]
-    if provider == "espeak" || provider == "auto" {
+    #[cfg(all(target_os = "linux", feature = "desktop-tts"))]
+    if provider == "espeak" || provider == "system" || provider == "auto" {
         if let Ok(pcm) = synthesize_espeak(clean).await {
             return Ok((pcm, "espeak-ng".into()));
         }
@@ -204,7 +243,7 @@ async fn synthesize_http_tts(text: &str, url: &str, cfg: &TtsConfig) -> Result<V
         "model": cfg.http_model,
         "voice": cfg.http_voice,
         "input": text,
-        "response_format": "mp3"
+        "response_format": "wav"
     }));
     if let Some(key) = &cfg.http_api_key {
         req = req.bearer_auth(key);
@@ -214,7 +253,7 @@ async fn synthesize_http_tts(text: &str, url: &str, cfg: &TtsConfig) -> Result<V
     transcode_bytes_to_pcm48k(&audio_bytes).await
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "desktop-tts"))]
 async fn synthesize_macos_say(text: &str, voice: &str) -> Result<Vec<i16>> {
     let tmp = std::env::temp_dir().join(format!("ohmybeni-say-{}.aiff", uuid::Uuid::new_v4()));
     let status = Command::new("say")
@@ -244,7 +283,7 @@ async fn synthesize_macos_say(text: &str, voice: &str) -> Result<Vec<i16>> {
     transcode_bytes_to_pcm48k(&bytes).await
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop-tts"))]
 async fn synthesize_espeak(text: &str) -> Result<Vec<i16>> {
     let output = Command::new("espeak-ng")
         .args(["-v", "zh", "--stdout", text])
@@ -256,59 +295,197 @@ async fn synthesize_espeak(text: &str) -> Result<Vec<i16>> {
     transcode_bytes_to_pcm48k(&output.stdout).await
 }
 
-async fn transcode_bytes_to_pcm(input: &[u8], sample_rate: u32) -> Result<Vec<u8>> {
-    use tokio::io::AsyncWriteExt;
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            "pipe:0",
-            "-f",
-            "s16le",
-            "-acodec",
-            "pcm_s16le",
-            "-ac",
-            "1",
-            "-ar",
-            &sample_rate.to_string(),
-            "pipe:1",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .with_context(|| format!("Failed to spawn ffmpeg for {sample_rate}Hz mono PCM conversion"))?;
+/// Pure-Rust zero-dependency RIFF/WAVE PCM16 decoder with linear resampling (used on iOS/Android
+/// where `ffmpeg` subprocesses are unavailable, and as a zero-overhead fast path on desktop).
+fn decode_wav_pcm16_mono(input: &[u8], target_rate: u32) -> Option<Vec<u8>> {
+    if input.len() < 44 || &input[0..4] != b"RIFF" || &input[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut channels: u16 = 0;
+    let mut src_rate: u32 = 0;
+    let mut bits_per_sample: u16 = 0;
+    let mut audio_format: u16 = 0;
+    let mut data_slice: Option<&[u8]> = None;
 
-    // Write stdin concurrently while wait_with_output() drains stdout/stderr so large (>64KB) inputs never deadlock!
-    let input_owned = input.to_vec();
-    let writer = child.stdin.take().map(|mut stdin| {
-        tokio::spawn(async move {
-            let _ = stdin.write_all(&input_owned).await;
-            let _ = stdin.shutdown().await;
-        })
-    });
-    let out = child.wait_with_output().await?;
-    if let Some(w) = writer {
-        let _ = w.await;
+    while pos + 8 <= input.len() {
+        let id = &input[pos..pos + 4];
+        let len = u32::from_le_bytes([input[pos + 4], input[pos + 5], input[pos + 6], input[pos + 7]]) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(len).min(input.len());
+        if id == b"fmt " && body_end - body_start >= 16 {
+            audio_format = u16::from_le_bytes([input[body_start], input[body_start + 1]]);
+            channels = u16::from_le_bytes([input[body_start + 2], input[body_start + 3]]);
+            src_rate = u32::from_le_bytes([
+                input[body_start + 4],
+                input[body_start + 5],
+                input[body_start + 6],
+                input[body_start + 7],
+            ]);
+            bits_per_sample = u16::from_le_bytes([input[body_start + 14], input[body_start + 15]]);
+        } else if id == b"data" {
+            data_slice = Some(&input[body_start..body_end]);
+            if len == u32::MAX as usize {
+                break;
+            }
+        }
+        let step = len.saturating_add(len & 1);
+        pos = body_start.saturating_add(step);
     }
-    if !out.status.success() {
-        bail!(
-            "ffmpeg PCM transcode failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+
+    if audio_format != 1 || bits_per_sample != 16 || channels == 0 || src_rate == 0 {
+        return None;
     }
-    Ok(out.stdout)
+    let raw = data_slice?;
+    let frame_bytes = (channels as usize) * 2;
+    let frame_count = raw.len() / frame_bytes;
+    if frame_count == 0 {
+        return Some(Vec::new());
+    }
+    let mut mono = Vec::with_capacity(frame_count);
+    for frame in raw.chunks_exact(frame_bytes) {
+        let mut sum: i32 = 0;
+        for ch in 0..channels as usize {
+            sum += i32::from(i16::from_le_bytes([frame[ch * 2], frame[ch * 2 + 1]]));
+        }
+        mono.push((sum / i32::from(channels)) as i16);
+    }
+    if src_rate == target_rate {
+        let mut bytes = Vec::with_capacity(mono.len() * 2);
+        for s in mono {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        return Some(bytes);
+    }
+    let out_len = ((mono.len() as u64 * target_rate as u64) / src_rate as u64).max(1) as usize;
+    let mut bytes = Vec::with_capacity(out_len * 2);
+    let step = (src_rate as f64) / (target_rate as f64);
+    for i in 0..out_len {
+        let src_pos = (i as f64) * step;
+        let idx = (src_pos.floor() as usize).min(mono.len() - 1);
+        let frac = (src_pos - idx as f64) as f32;
+        let s0 = mono[idx] as f32;
+        let s1 = mono[(idx + 1).min(mono.len() - 1)] as f32;
+        let sample = (s0 + (s1 - s0) * frac).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    Some(bytes)
 }
 
-async fn transcode_bytes_to_pcm48k(input: &[u8]) -> Result<Vec<i16>> {
+async fn transcode_bytes_to_pcm(input: &[u8], sample_rate: u32) -> Result<Vec<u8>> {
+    if let Some(wav_pcm) = decode_wav_pcm16_mono(input, sample_rate) {
+        return Ok(wav_pcm);
+    }
+    #[cfg(feature = "ffmpeg-video")]
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-f",
+                "s16le",
+                "-acodec",
+                "pcm_s16le",
+                "-ac",
+                "1",
+                "-ar",
+                &sample_rate.to_string(),
+                "pipe:1",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .with_context(|| format!("Failed to spawn ffmpeg for {sample_rate}Hz mono PCM conversion"))?;
+
+        // Write stdin concurrently while wait_with_output() drains stdout/stderr so large (>64KB) inputs never deadlock!
+        let input_owned = input.to_vec();
+        let writer = child.stdin.take().map(|mut stdin| {
+            tokio::spawn(async move {
+                let _ = stdin.write_all(&input_owned).await;
+                let _ = stdin.shutdown().await;
+            })
+        });
+        let out = child.wait_with_output().await?;
+        if let Some(w) = writer {
+            let _ = w.await;
+        }
+        if !out.status.success() {
+            bail!(
+                "ffmpeg PCM transcode failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        return Ok(out.stdout);
+    }
+    #[cfg(not(feature = "ffmpeg-video"))]
+    {
+        bail!(
+            "移动端精简构建仅支持 16kHz/48kHz PCM 或 WAV 音频输入（当前非 WAV 格式，{} 字节）",
+            input.len()
+        );
+    }
+}
+
+pub(crate) async fn transcode_bytes_to_pcm48k(input: &[u8]) -> Result<Vec<i16>> {
     let raw = transcode_bytes_to_pcm(input, OPUS_SAMPLE_RATE).await?;
     let mut pcm = Vec::with_capacity(raw.len() / 2);
     for pair in raw.chunks_exact(2) {
         pcm.push(i16::from_le_bytes([pair[0], pair[1]]));
     }
     Ok(pcm)
+}
+
+/// Encode mono 16-bit PCM samples into a standard RIFF/WAVE byte buffer (with exact lengths).
+pub fn encode_pcm16_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len().saturating_mul(2)) as u32;
+    let riff_len = 36u32.saturating_add(data_len);
+    let byte_rate = sample_rate.saturating_mul(2);
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits/sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+/// Wrap raw 24 kHz mono s16le PCM bytes in a standard RIFF/WAVE container.
+pub fn encode_pcm24k_le_wav(pcm_24k_le: &[u8]) -> Vec<u8> {
+    let aligned_len = pcm_24k_le.len() & !1;
+    let data_len = aligned_len as u32;
+    let riff_len = 36u32.saturating_add(data_len);
+    let sample_rate: u32 = 24_000;
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + aligned_len);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm_24k_le[..aligned_len]);
+    wav
 }
 
 /// Convert arbitrary browser audio (WAV/WebM/MP4/Ogg) into 16 kHz mono s16le PCM bytes for Qwen Realtime.
@@ -464,6 +641,11 @@ pub struct AudioEngine {
     stream: Mutex<Option<SpeechStream>>,
     lease_lock: Mutex<()>,
     omni: RwLock<Option<Arc<OmniRealtimeManager>>>,
+    system_tts: RwLock<Option<Arc<dyn SystemTtsProvider>>>,
+    system_asr: RwLock<Option<Arc<dyn SystemAsrProvider>>>,
+    system_tts_voice_info: RwLock<Option<SystemTtsVoiceInfo>>,
+    use_system_tts: AtomicBool,
+    use_system_asr: AtomicBool,
 }
 
 impl AudioEngine {
@@ -496,6 +678,11 @@ impl AudioEngine {
             stream: Mutex::new(None),
             lease_lock: Mutex::new(()),
             omni: RwLock::new(None),
+            system_tts: RwLock::new(None),
+            system_asr: RwLock::new(None),
+            system_tts_voice_info: RwLock::new(None),
+            use_system_tts: AtomicBool::new(false),
+            use_system_asr: AtomicBool::new(false),
         })
     }
 
@@ -551,6 +738,56 @@ impl AudioEngine {
         *self.omni.write().await = Some(omni);
     }
 
+    pub async fn attach_system_tts(&self, provider: Option<Arc<dyn SystemTtsProvider>>) {
+        *self.system_tts.write().await = provider;
+    }
+
+    pub async fn attach_system_asr(&self, provider: Option<Arc<dyn SystemAsrProvider>>) {
+        *self.system_asr.write().await = provider;
+    }
+
+    pub async fn has_system_tts(&self) -> bool {
+        self.system_tts.read().await.is_some()
+    }
+
+    pub async fn has_system_asr(&self) -> bool {
+        self.system_asr.read().await.is_some()
+    }
+
+    pub async fn set_system_tts_voice_info(&self, info: Option<SystemTtsVoiceInfo>) {
+        *self.system_tts_voice_info.write().await = info;
+    }
+
+    pub async fn system_tts_voice_info(&self) -> Option<SystemTtsVoiceInfo> {
+        self.system_tts_voice_info.read().await.clone()
+    }
+
+    pub fn set_use_system_tts(&self, enabled: bool) {
+        self.use_system_tts.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn use_system_tts(&self) -> bool {
+        self.use_system_tts.load(Ordering::Relaxed)
+    }
+
+    pub fn set_use_system_asr(&self, enabled: bool) {
+        self.use_system_asr.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn use_system_asr(&self) -> bool {
+        self.use_system_asr.load(Ordering::Relaxed)
+    }
+
+    pub async fn transcribe_system_asr(&self, pcm16k_le: &[u8]) -> Result<String> {
+        let prov = self
+            .system_asr
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| anyhow!("当前宿主未注册系统离线语音识别 (SystemAsrProvider)"))?;
+        prov.transcribe_pcm16k(pcm16k_le).await
+    }
+
     pub fn set_volume_pct(&self, pct: u8) {
         self.volume_pct.store(pct.min(150), Ordering::Relaxed);
     }
@@ -564,6 +801,22 @@ impl AudioEngine {
     }
 
     /// True if Beni's speaker is actively playing OR finished playing within `tail_ms` (covers physical speaker buffer + room echo).
+    pub fn is_speaking(&self) -> bool {
+        self.speaking.load(Ordering::Relaxed)
+    }
+
+    /// Volume-compensated speech energy envelope in `0.0..=1.0` so speaking light cues and
+    /// gentle head sway stay lively and smooth even at low speaker volume (e.g. 15–25%).
+    pub async fn voice_envelope(&self) -> f32 {
+        if !self.speaking.load(Ordering::Relaxed) {
+            return 0.0;
+        }
+        let rms = *self.last_rms.read().await;
+        let gain = self.volume_gain().max(0.03);
+        let pre_gain_rms = rms / gain;
+        (pre_gain_rms * 4.2).clamp(0.0, 1.0)
+    }
+
     pub fn speaking_or_recently_spoke(&self, tail_ms: u64) -> bool {
         if self.speaking.load(Ordering::Relaxed) {
             return true;
@@ -578,6 +831,10 @@ impl AudioEngine {
 
     pub fn clear_recent_speaking(&self) {
         self.last_speaking_end_ms.store(0, Ordering::Relaxed);
+    }
+
+    pub async fn has_active_stream(&self) -> bool {
+        self.stream.lock().await.is_some()
     }
 
     fn mark_speaking_ended(&self) {
@@ -823,20 +1080,57 @@ impl AudioEngine {
         Ok(ok)
     }
 
-    /// Stream live 24 kHz mono s16le PCM chunks (e.g., `response.audio.delta` from `qwen3.8-omni-flash-realtime`)
-    /// directly into Beni's onboard speaker in real time (zero ffmpeg subprocess, cubic 2x upsampling,
-    /// 120 ms jitter pre-buffer, monotonic Opus timestamps, and click-free fade-out silence tail).
+    pub(crate) async fn play_pcm48k_at(
+        &self,
+        session: &BeniClientSession,
+        pcm: &[i16],
+        label: &str,
+        provider_label: &str,
+        on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+        epoch: u64,
+    ) -> Result<bool> {
+        *self.last_provider.write().await = provider_label.to_string();
+        if pcm.is_empty() {
+            return Ok(true);
+        }
+        let ok = self
+            .play_pcm_ex(session, pcm, label, on_rms, true, epoch)
+            .await?;
+        if ok {
+            *self.spoken_text.write().await = label.to_string();
+        }
+        Ok(ok)
+    }
+
+    /// Stream live 24 kHz mono s16le PCM chunks (e.g., `response.audio.delta` from `qwen3.8-omni-flash-realtime`
+    /// or binary frames from DeepSeek `/v1/tools/tts` WebSocket) directly into Beni's onboard speaker in real time
+    /// (zero ffmpeg subprocess, cubic 2x upsampling, 80 ms jitter pre-buffer, monotonic Opus timestamps,
+    /// and click-free fade-out silence tail).
     pub fn start_realtime_pcm24k_playback(
         self: &Arc<Self>,
         session: Arc<BeniClientSession>,
         provider_label: String,
+    ) -> RealtimePcmStreamHandle {
+        // Preempt any older still-playing speech cleanly so the Agent's new reply takes over immediately
+        self.invalidate_playback();
+        let epoch = self.epoch();
+        self.start_realtime_pcm24k_playback_at(session, provider_label, epoch)
+    }
+
+    /// Epoch-preserving variant of `start_realtime_pcm24k_playback` for multi-sentence streaming turns
+    /// (e.g. DeepSeek WS TTS inside `begin_stream_with_completion`) so starting sentence N does NOT
+    /// invalidate the outer turn's `epoch` while barge-in cancellation still aborts immediately.
+    pub(crate) fn start_realtime_pcm24k_playback_at(
+        self: &Arc<Self>,
+        session: Arc<BeniClientSession>,
+        provider_label: String,
+        epoch: u64,
     ) -> RealtimePcmStreamHandle {
         const PREBUFFER_SAMPLES: usize = OPUS_FRAME_SAMPLES * 4; // 80 ms low-latency anti-jitter cushion
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let engine = self.clone();
 
-        let epoch = self.epoch();
         let mut cancellation = self.cancel_signal.subscribe();
         let done = tokio::spawn(async move {
             let _guard = engine.playback_lock.lock().await;
@@ -1086,6 +1380,49 @@ impl AudioEngine {
         }
     }
 
+    /// Synthesize text strictly via platform-native offline TTS (Apple Gryphon Neural on macOS/iOS App,
+    /// macOS `say` / Linux `espeak-ng` on CLI, or deterministic tone in headless test environments).
+    pub async fn synthesize_system_only(
+        &self,
+        text: &str,
+        voice_hint: Option<&str>,
+    ) -> Result<(Vec<i16>, String)> {
+        let clean = text.trim();
+        if clean.is_empty() {
+            return Ok((Vec::new(), "empty".into()));
+        }
+        let hint = voice_hint.map(str::trim).filter(|s| !s.is_empty());
+        let sys_tts = self.system_tts.read().await.clone();
+        if let Some(sys) = sys_tts {
+            let pcm = sys.synthesize_pcm48k(clean, hint).await?;
+            let voice_label = if let Some(h) = hint {
+                format!("{}({h})", sys.label())
+            } else if let Some(info) = self.system_tts_voice_info.read().await.as_ref() {
+                format!("{}({})", sys.label(), info.name)
+            } else {
+                sys.label().to_string()
+            };
+            return Ok((pcm, voice_label));
+        }
+        let mut cfg = self.config.read().await.clone();
+        if let Some(h) = hint {
+            cfg.macos_voice = h.to_string();
+        }
+        #[cfg(all(target_os = "macos", feature = "desktop-tts"))]
+        {
+            cfg.provider = "macos_say".into();
+        }
+        #[cfg(all(target_os = "linux", feature = "desktop-tts"))]
+        {
+            cfg.provider = "espeak".into();
+        }
+        #[cfg(not(feature = "desktop-tts"))]
+        {
+            cfg.provider = "tone".into();
+        }
+        synthesize_text_to_pcm(clean, &cfg).await
+    }
+
     /// Synthesize and speak a full text utterance immediately ("说人话").
     pub async fn speak_text(
         &self,
@@ -1095,6 +1432,7 @@ impl AudioEngine {
     ) -> Result<(String, bool)> {
         self.speak_at(session, text, on_rms, self.epoch()).await
     }
+
     pub(crate) async fn speak_at(
         &self,
         session: &BeniClientSession,
@@ -1102,8 +1440,55 @@ impl AudioEngine {
         on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
         epoch: u64,
     ) -> Result<(String, bool)> {
-        let cfg = self.config.read().await.clone();
-        let (pcm, provider) = synthesize_text_to_pcm(text, &cfg).await?;
+        self.speak_at_with_options(session, text, None, None, on_rms, epoch)
+            .await
+    }
+
+    pub(crate) async fn speak_at_with_options(
+        &self,
+        session: &BeniClientSession,
+        text: &str,
+        voice_hint: Option<&str>,
+        provider_override: Option<&str>,
+        on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+        epoch: u64,
+    ) -> Result<(String, bool)> {
+        let mut cfg = self.config.read().await.clone();
+        if let Some(p) = provider_override.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.provider = p.to_string();
+        }
+        let hint = voice_hint.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(h) = hint {
+            cfg.macos_voice = h.to_string();
+        }
+        let sys_tts = self.system_tts.read().await.clone();
+        let prefer_sys = self.use_system_tts() || cfg.provider == "system";
+        let (pcm, provider) = if let Some(ref sys) = sys_tts {
+            if prefer_sys || cfg.provider == "auto" {
+                match sys.synthesize_pcm48k(text, hint).await {
+                    Ok(pcm) if !pcm.is_empty() => {
+                        let label = if let Some(h) = hint {
+                            format!("{}({h})", sys.label())
+                        } else if let Some(info) = self.system_tts_voice_info.read().await.as_ref() {
+                            format!("{}({})", sys.label(), info.name)
+                        } else {
+                            sys.label().to_string()
+                        };
+                        (pcm, label)
+                    }
+                    Ok(_) => synthesize_text_to_pcm(text, &cfg).await?,
+                    Err(e) if !prefer_sys => {
+                        warn!("System offline TTS failed, falling back: {e:#}");
+                        synthesize_text_to_pcm(text, &cfg).await?
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                synthesize_text_to_pcm(text, &cfg).await?
+            }
+        } else {
+            synthesize_text_to_pcm(text, &cfg).await?
+        };
         *self.last_provider.write().await = provider;
         if pcm.is_empty() {
             return Ok((String::new(), true));
@@ -1130,6 +1515,8 @@ impl AudioEngine {
         on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
         on_complete: Option<Arc<dyn Fn(String) + Send + Sync>>,
     ) -> String {
+        // Preempt any previous ongoing playback cleanly when the Agent begins speaking a new reply
+        self.invalidate_playback();
         let epoch = self.epoch();
         *self.spoken_text.write().await = String::new();
         *self.current_text.write().await = String::new();
@@ -1152,9 +1539,20 @@ impl AudioEngine {
         tokio::spawn(async move {
             let mut spoke_any = false;
             let mut spoken_accum = String::new();
-            while let Some(sentence) = rx.recv().await {
+            let mut in_reference_footer = false;
+            while let Some(raw_sentence) = rx.recv().await {
                 if engine.epoch() != epoch {
                     break;
+                }
+                if in_reference_footer {
+                    continue;
+                }
+                let (sentence, hit_footer) = sanitize_sentence_for_tts(&raw_sentence);
+                if hit_footer {
+                    in_reference_footer = true;
+                }
+                if sentence.is_empty() {
+                    continue;
                 }
                 let omni_opt = engine.omni.read().await.clone();
                 // Deduplicate: if `omni_direct` ALREADY streamed native voice for this turn, skip redundant TTS!
@@ -1170,28 +1568,73 @@ impl AudioEngine {
 
                 let ok = if let Some(ref s) = session {
                     let mut handled = None;
+                    let mut system_voice_hint: Option<String> = None;
                     if let Some(ref omni) = omni_opt {
-                        if omni.is_configured().await {
-                            match omni.synthesize_best_pcm24k(&sentence, None).await {
-                                Ok((pcm24, label)) if pcm24.len() >= 2 => {
-                                    match engine.play_pcm24k_at(s, &pcm24, &sentence, &label, epoch).await {
+                        let cfg = omni.snapshot_config().await;
+                        if !cfg.system_tts_voice.trim().is_empty() {
+                            system_voice_hint = Some(cfg.system_tts_voice.clone());
+                        }
+                        let provider = cfg.tts_provider.as_str();
+                        if provider == "deepseek" {
+                            match omni
+                                .stream_deepseek_tts_to_audio(&engine, s, &sentence, None, epoch)
+                                .await
+                            {
+                                Ok(done) => handled = Some(done),
+                                Err(e) => {
+                                    warn!("DeepSeek TTS failed, falling back to system offline TTS: {e:#}");
+                                }
+                            }
+                        } else if provider != "system" {
+                            match omni.synthesize_provider_tts(&sentence, Some(provider), None).await {
+                                Ok(SynthesizedTts::Pcm24k { bytes, label }) if bytes.len() >= 2 => {
+                                    match engine.play_pcm24k_at(s, &bytes, &sentence, &label, epoch).await {
                                         Ok(done) => handled = Some(done),
                                         Err(e) => {
-                                            warn!("Qwen SOTA TTS playback failed: {e}");
+                                            warn!("Cloud TTS ({provider}) playback failed: {e}");
                                             handled = Some(false);
                                         }
                                     }
                                 }
+                                Ok(SynthesizedTts::Pcm48k { samples, label }) if !samples.is_empty() => {
+                                    match engine
+                                        .play_pcm48k_at(s, &samples, &sentence, &label, on_rms.clone(), epoch)
+                                        .await
+                                    {
+                                        Ok(done) => handled = Some(done),
+                                        Err(e) => {
+                                            warn!("Cloud TTS ({provider}) PCM48k playback failed: {e}");
+                                            handled = Some(false);
+                                        }
+                                    }
+                                }
+                                Ok(SynthesizedTts::UseSystem { voice_hint }) => {
+                                    if voice_hint.is_some() {
+                                        system_voice_hint = voice_hint;
+                                    }
+                                }
                                 Ok(_) => {}
                                 Err(e) => {
-                                    warn!("Qwen SOTA TTS synthesis failed, falling back to local TTS: {e:#}");
+                                    warn!(
+                                        "Cloud TTS ({provider}) synthesis failed, falling back to system offline TTS: {e:#}"
+                                    );
                                 }
                             }
                         }
                     }
                     match handled {
                         Some(done) => done,
-                        None => match engine.speak_at(s, &sentence, on_rms.clone(), epoch).await {
+                        None => match engine
+                            .speak_at_with_options(
+                                s,
+                                &sentence,
+                                system_voice_hint.as_deref(),
+                                Some("system"),
+                                on_rms.clone(),
+                                epoch,
+                            )
+                            .await
+                        {
                             Ok((_, done)) => done,
                             Err(e) => {
                                 warn!("Streaming TTS playback error: {e}");
@@ -1286,6 +1729,92 @@ impl AudioEngine {
     }
 }
 
+/// Strip trailing web-search reference footers (`参考：...`, `来源：...`, `Sources:...`),
+/// Markdown links (`[title](https://...)` -> `title`), raw URLs, and formatting symbols
+/// so Beni's speaker only reads natural spoken words.
+pub fn sanitize_sentence_for_tts(raw: &str) -> (String, bool) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), false);
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "[CONTINUE]" | "[[CONTINUE]]" | "[SILENT]" | "[[SILENT]]"
+    ) {
+        return (String::new(), false);
+    }
+    let lower = trimmed.to_lowercase();
+    const FOOTER_PREFIXES: &[&str] = &[
+        "参考：", "参考:", "参考来源：", "参考来源:", "参考资料：", "参考资料:",
+        "来源：", "来源:", "信息来源：", "信息来源:", "sources:", "references:", "reference:",
+    ];
+    let stripped_lead = lower.trim_start_matches(|c: char| matches!(c, '*' | '#' | '-' | '>' | ' ' | '\t'));
+    if FOOTER_PREFIXES.iter().any(|p| stripped_lead.starts_with(p)) {
+        return (String::new(), true);
+    }
+    // Truncate inline reference footers if attached on the same line (e.g. "...。 参考：[...](...)")
+    let mut hit_footer = false;
+    let mut work = trimmed.to_string();
+    for marker in ["参考：", "参考:", "参考来源：", "参考资料：", "Sources:", "References:"] {
+        if let Some(pos) = work.find(marker) {
+            work.truncate(pos);
+            hit_footer = true;
+            break;
+        }
+    }
+    // Convert Markdown links `[label](http...)` -> `label`
+    let mut out = String::with_capacity(work.len());
+    let mut rest = work.as_str();
+    while let Some(open_b) = rest.find('[') {
+        out.push_str(&rest[..open_b]);
+        let after_open = &rest[open_b + 1..];
+        if let Some(close_b) = after_open.find("](") {
+            let label = &after_open[..close_b];
+            let after_mid = &after_open[close_b + 2..];
+            if let Some(close_p) = after_mid.find(')') {
+                let url = after_mid[..close_p].trim();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    out.push_str(label.trim());
+                    rest = &after_mid[close_p + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('[');
+        rest = after_open;
+    }
+    out.push_str(rest);
+
+    // Strip any bare `http://...` or `https://...` URLs and markdown emphasis markers
+    let mut cleaned = String::with_capacity(out.len());
+    let mut i = 0;
+    let bytes = out.as_bytes();
+    while i < bytes.len() {
+        if out[i..].starts_with("http://") || out[i..].starts_with("https://") {
+            while i < bytes.len() {
+                let ch = out[i..].chars().next().unwrap();
+                if ch.is_whitespace() || matches!(ch, ')' | '）' | ']' | '】' | '，' | '。' | '、' | ',' | ';') {
+                    break;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        let ch = out[i..].chars().next().unwrap();
+        if !matches!(ch, '*' | '`' | '#') {
+            cleaned.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    let final_text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Skip punctuation-only leftovers
+    let has_word = final_text
+        .chars()
+        .any(|c| c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c));
+    (if has_word { final_text } else { String::new() }, hit_footer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1303,5 +1832,38 @@ mod tests {
         assert!(boosted > 25_000 && boosted <= 29_195);
         let neg_boosted = apply_volume_soft_limit(-30_000, speaker_volume_gain(150));
         assert!(neg_boosted < -25_000 && neg_boosted >= -29_195);
+    }
+
+    #[test]
+    fn sanitizes_reference_footers_and_markdown_links_for_tts() {
+        assert_eq!(
+            sanitize_sentence_for_tts("参考：[光明网报道](https://m.gmw.cn/a.htm)、[腾讯新闻](https://news.qq.com/b)"),
+            (String::new(), true)
+        );
+        assert_eq!(
+            sanitize_sentence_for_tts("据[光明网报道](https://m.gmw.cn/a.htm)称，还在核验中。"),
+            ("据光明网报道称，还在核验中。".to_string(), false)
+        );
+        assert_eq!(
+            sanitize_sentence_for_tts("详情见 https://example.com/test 没问题。"),
+            ("详情见 没问题。".to_string(), false)
+        );
+        assert_eq!(sanitize_sentence_for_tts("[CONTINUE]"), (String::new(), false));
+        assert_eq!(sanitize_sentence_for_tts("[[CONTINUE]]"), (String::new(), false));
+        assert_eq!(sanitize_sentence_for_tts("[[SILENT]]"), (String::new(), false));
+    }
+
+    #[test]
+    fn encodes_and_decodes_wav_including_streaming_unknown_length() {
+        let samples = vec![0i16, 1000, -1000, 2000, -2000, 500];
+        let mut wav = encode_pcm16_wav(&samples, 24_000);
+        let decoded = decode_wav_pcm16_mono(&wav, 24_000).expect("standard wav decode");
+        assert_eq!(decoded.len(), samples.len() * 2);
+
+        // Simulate streaming WAV header length quirk (`0xFFFFFFFF` for RIFF & data sizes)
+        wav[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        wav[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        let decoded_stream = decode_wav_pcm16_mono(&wav, 24_000).expect("streaming wav decode");
+        assert_eq!(decoded_stream, decoded);
     }
 }

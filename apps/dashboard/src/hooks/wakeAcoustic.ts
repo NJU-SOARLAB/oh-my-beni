@@ -28,14 +28,16 @@ export interface WakeAcousticTemplate {
   peakRms: number;
   frames: number[][];
   createdAt: number;
+  personalThreshold?: number;
+  personalVariants?: { frames: number[][]; durationMs: number }[];
 }
 
 export function loadWakeTemplates(): WakeAcousticTemplate[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    const local = raw ? JSON.parse(raw) : [];
+    const imported = window.__OHMYBENI_NATIVE__?.personalWakeTemplates ?? [];
+    const parsed = [...(Array.isArray(local) ? local : []), ...imported];
     return parsed.filter(
       (t): t is WakeAcousticTemplate =>
         Boolean(t && typeof t.id === "string" && Array.isArray(t.frames) && t.frames.length >= 6),
@@ -47,7 +49,12 @@ export function loadWakeTemplates(): WakeAcousticTemplate[] {
 
 export function saveWakeTemplates(list: WakeAcousticTemplate[]): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list.slice(-6)));
+    const next = list.slice(-6);
+    const native = window.__OHMYBENI_NATIVE__;
+    const imported = new Set(native?.personalWakeTemplates?.map(t => t.id));
+    const removed = [...imported].filter(id => !next.some(t => t.id === id));
+    if (removed.length) native?.forgetPersonalWakeTemplates?.(removed);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next.filter(t => !imported.has(t.id))));
   } catch {
     // ignore storage quota errors
   }
@@ -147,6 +154,65 @@ export function extractAcousticFrames(pcm: Int16Array): {
   return { frames: trimmed, durationMs, peakRms };
 }
 
+const PERSONAL_BAND_COEFFS = BAND_FREQS_HZ.map(frequency =>
+  [0.93, 1, 1.07].map(scale => 2 * Math.cos(2 * Math.PI * frequency * scale / SAMPLE_RATE)),
+);
+
+/** Normalize short calls against the quiet part of the same recording, then compare
+ * the speech spectrum. This keeps the enrolled features independent of input gain. */
+export function extractPersonalWakeFrames(pcm: Int16Array): ReturnType<typeof extractAcousticFrames> {
+  const empty = { frames: [], durationMs: 0, peakRms: 0 };
+  if (pcm.length < WIN_SAMPLES || pcm.length > SAMPLE_RATE * 4) return empty;
+  const rows: { power: number; bands: number[] }[] = [];
+  const windowed = new Float32Array(WIN_SAMPLES);
+  let peak = 0;
+  for (let start = 0; start + WIN_SAMPLES <= pcm.length; start += HOP_SAMPLES) {
+    let power = 0;
+    let previous = start ? pcm[start - 1] / 32768 : 0;
+    for (let i = 0; i < WIN_SAMPLES; i++) {
+      const v = pcm[start + i] / 32768;
+      power += v * v;
+      windowed[i] = (v - 0.65 * previous) * HANN_WIN[i];
+      previous = v;
+    }
+    power /= WIN_SAMPLES;
+    peak = Math.max(peak, power);
+    const bands = PERSONAL_BAND_COEFFS.map(group => {
+      let energy = 0;
+      for (const c of group) {
+        let a = 0;
+        let b = 0;
+        for (let i = 0; i < WIN_SAMPLES; i++) {
+          const next = windowed[i] + c * a - b;
+          b = a;
+          a = next;
+        }
+        energy += Math.max(0, a * a + b * b - c * a * b);
+      }
+      return energy;
+    });
+    rows.push({ power, bands });
+  }
+  const quiet = [...rows].sort((a, b) => a.power - b.power).slice(0, Math.max(1, Math.floor(rows.length / 5)));
+  const floor = quiet.reduce((sum, row) => sum + row.power, 0) / quiet.length;
+  const gate = Math.max(1e-8, peak * 0.025, floor * 3.5);
+  const first = rows.findIndex(r => r.power >= gate);
+  if (first < 0) return empty;
+  let end = rows.length - 1;
+  while (end > first && rows[end].power < gate) end--;
+  const active = rows.slice(Math.max(0, first - 1), end + 2);
+  const durationMs = active.length * HOP_SAMPLES * 1000 / SAMPLE_RATE;
+  if (durationMs < 180 || durationMs > 2200) return empty;
+  const noise = BAND_FREQS_HZ.map((_, i) => quiet.reduce((sum, row) => sum + row.bands[i], 0) / quiet.length);
+  const frames = active.map(row => {
+    const bands = row.bands.map((value, i) => Math.log1p(Math.max(0, value - 1.4 * noise[i]) / peak));
+    const mean = bands.reduce((sum, value) => sum + value, 0) / bands.length;
+    const norm = Math.sqrt(bands.reduce((sum, value) => sum + (value - mean) ** 2, 0)) || 1;
+    return bands.map(value => Math.round((value - mean) / norm * 1000) / 1000);
+  });
+  return { frames, durationMs, peakRms: Math.sqrt(peak) };
+}
+
 function frameCosineDist(a: number[], b: number[]): number {
   let dot = 0;
   for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
@@ -189,27 +255,34 @@ export function matchWakeTemplate(
   threshold = 0.84,
 ): { matched: boolean; score: number; template?: WakeAcousticTemplate } {
   if (templates.length === 0) return { matched: false, score: 0 };
-  const probe = extractAcousticFrames(pcm16k);
-  // Only short standalone wake-word utterances match local template directly;
-  // longer utterances with trailing commands fall through to ASR wake+command splitting!
-  if (probe.frames.length < 6 || probe.durationMs < 200 || probe.durationMs > 2200) {
-    return { matched: false, score: 0 };
-  }
-
+  let legacy: ReturnType<typeof extractAcousticFrames> | undefined;
+  let personal: ReturnType<typeof extractPersonalWakeFrames> | undefined;
   let bestScore = 0;
+  let bestMargin = -Infinity;
   let bestTpl: WakeAcousticTemplate | undefined;
   for (const tpl of templates) {
-    if (tpl.durationMs <= 0) continue;
-    const ratio = probe.durationMs / tpl.durationMs;
-    if (ratio < 0.5 || ratio > 1.85) continue;
-    const score = dtwSimilarity(probe.frames, tpl.frames);
-    if (score > bestScore) {
+    const calibrated = typeof tpl.personalThreshold === "number";
+    const probe = calibrated
+      ? (personal ??= extractPersonalWakeFrames(pcm16k))
+      : (legacy ??= extractAcousticFrames(pcm16k));
+    if (probe.frames.length < 6 || probe.durationMs < 200 || probe.durationMs > 2200) continue;
+    let score = 0;
+    for (const reference of [tpl, ...(calibrated ? tpl.personalVariants ?? [] : [])]) {
+      if (reference.durationMs <= 0) continue;
+      const ratio = probe.durationMs / reference.durationMs;
+      if (ratio < 0.5 || ratio > 1.85) continue;
+      score = Math.max(score, dtwSimilarity(probe.frames, reference.frames));
+    }
+    const required = calibrated ? Math.max(0.65, Math.min(1, tpl.personalThreshold!)) : threshold;
+    const margin = score - required;
+    if (margin > bestMargin) {
+      bestMargin = margin;
       bestScore = score;
       bestTpl = tpl;
     }
   }
   return {
-    matched: bestScore >= threshold && Boolean(bestTpl),
+    matched: bestMargin >= 0 && Boolean(bestTpl),
     score: bestScore,
     template: bestTpl,
   };

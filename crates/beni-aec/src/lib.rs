@@ -31,6 +31,8 @@ pub struct Block {
     pub aligned: [f32; B],
     pub linear: [f32; B],
     pub state: State,
+    /// True when near-end speech energy exceeds the echo model (or when far-end is idle).
+    pub near_active: bool,
     /// Contains the current output block as well as the resynthesized pre-roll.
     pub barge: Option<Vec<f32>>,
 }
@@ -82,6 +84,15 @@ impl Aec {
     }
     pub fn nl_ready(&self) -> bool {
         self.nl_warm || self.nl_model_blocks >= 80
+    }
+    /// Re-arm barge-in detection after a candidate utterance finishes capturing while
+    /// far-end playback continues (semantic / Agent-gated barge-in).
+    pub fn rearm_barge(&mut self) {
+        self.fired = false;
+        self.reset_score();
+        if self.state == State::Barge {
+            self.state = State::FarSingle;
+        }
     }
     pub fn discontinuity(&mut self) {
         self.delay = delay::Delay::default();
@@ -415,12 +426,19 @@ impl Aec {
                 self.nl_suppression_db = 0.92 * self.nl_suppression_db + 0.08 * s_db;
             }
         }
+        let near_active = idle
+            || ev.strong
+            || ev.nl_strong
+            || ev.nl_excess
+            || ev.nl_loud
+            || ev.loud;
         self.block += 1;
         Block {
             clean,
             aligned,
             linear: linear.error,
             state: self.state,
+            near_active,
             barge,
         }
     }

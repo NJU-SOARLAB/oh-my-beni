@@ -5,6 +5,7 @@ import {
   triggerLocalWake,
   uploadVoiceAudio,
   type AecTelemetry,
+  type GatekeeperAction,
   type VoiceAudioUploadResult,
   type OmniPublicStatus,
   type UiRole,
@@ -15,14 +16,27 @@ import { loadWakeTemplates, matchWakeTemplate } from "./wakeAcoustic";
 export type HandsFreePhase = "off" | "standby" | "awake" | "capturing" | "processing" | "muted_echo";
 
 export interface HandsFreeVoiceState {
+  connected: boolean;
   enabled: boolean;
   awaitingGesture: boolean;
   phase: HandsFreePhase;
   level: number;
   awakeRemainingSec: number;
   aecTelemetry: AecTelemetry | null;
+  liveTranscript: string;
   lastTranscript: string;
   lastAction: string;
+  lastSpeakerName: string;
+  lastSpeakerRole: string;
+  lastSpeakerScore: number | null;
+  lastSpeakerMatched: boolean;
+  lastGatekeeperAction: GatekeeperAction | "";
+  lastGatekeeperReason: string;
+  lastGatekeeperTone: string;
+  lastGatekeeperLatencyMs: number | null;
+  lastMailboxQueued: boolean;
+  lastMailboxPendingCount: number;
+  lastMailboxPreempted: boolean;
   toggle: () => Promise<void>;
   stop: () => void;
 }
@@ -31,7 +45,18 @@ const HF_PREF_KEY = "ohmybeni.handsfree.enabled";
 
 function readHandsFreePref(): boolean {
   try {
-    return window.localStorage.getItem(HF_PREF_KEY) !== "0";
+    const saved = window.localStorage.getItem(HF_PREF_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    // On iOS/iPadOS touch browsers, wait for an explicit tap on the Mic FAB rather than
+    // triggering an unsolicited Microphone permission alert on first page load.
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+    const isIosTouch =
+      /iPhone|iPad|iPod/i.test(ua) ||
+      (typeof navigator !== "undefined" &&
+        navigator.platform === "MacIntel" &&
+        (navigator.maxTouchPoints ?? 0) > 1);
+    return !isIosTouch;
   } catch {
     return true;
   }
@@ -71,6 +96,7 @@ export function useHandsFreeVoice(opts: {
   omni: OmniPublicStatus | null;
   role: UiRole;
   demoMode: boolean;
+  connected: boolean;
   beniSpeaking: boolean;
   notify: (msg: string) => void;
 }): HandsFreeVoiceState {
@@ -79,8 +105,20 @@ export function useHandsFreeVoice(opts: {
   const [phase, setPhase] = useState<HandsFreePhase>("off");
   const [level, setLevel] = useState(0);
   const [awakeRemainingSec, setAwakeRemainingSec] = useState(0);
+  const [liveTranscript, setLiveTranscript] = useState("");
   const [lastTranscript, setLastTranscript] = useState("");
   const [lastAction, setLastAction] = useState("");
+  const [lastSpeakerName, setLastSpeakerName] = useState("");
+  const [lastSpeakerRole, setLastSpeakerRole] = useState("");
+  const [lastSpeakerScore, setLastSpeakerScore] = useState<number | null>(null);
+  const [lastSpeakerMatched, setLastSpeakerMatched] = useState(false);
+  const [lastGatekeeperAction, setLastGatekeeperAction] = useState<GatekeeperAction | "">("");
+  const [lastGatekeeperReason, setLastGatekeeperReason] = useState("");
+  const [lastGatekeeperTone, setLastGatekeeperTone] = useState("");
+  const [lastGatekeeperLatencyMs, setLastGatekeeperLatencyMs] = useState<number | null>(null);
+  const [lastMailboxQueued, setLastMailboxQueued] = useState(false);
+  const [lastMailboxPendingCount, setLastMailboxPendingCount] = useState(0);
+  const [lastMailboxPreempted, setLastMailboxPreempted] = useState(false);
 
   const enabledRef = useRef(false);
   const awaitingGestureRef = useRef(false);
@@ -90,6 +128,8 @@ export function useHandsFreeVoice(opts: {
   omniRef.current = opts.omni;
   const roleRef = useRef(opts.role);
   roleRef.current = opts.role;
+  const connectedRef = useRef(opts.connected);
+  connectedRef.current = opts.connected;
   const notifyRef = useRef(opts.notify);
   notifyRef.current = opts.notify;
 
@@ -100,7 +140,7 @@ export function useHandsFreeVoice(opts: {
     const now = Date.now();
     lastSpeakingAtRef.current = now;
     if (enabledRef.current) {
-      const secs = omniRef.current?.awake_window_secs ?? 15;
+      const secs = omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Math.max(awakeUntilRef.current, now + ECHO_GUARD_TAIL_MS + secs * 1000);
     }
   }
@@ -116,7 +156,7 @@ export function useHandsFreeVoice(opts: {
     if (opts.beniSpeaking || (wasSpeaking && !opts.beniSpeaking)) {
       const now = Date.now();
       lastSpeakingAtRef.current = now;
-      const secs = omniRef.current?.awake_window_secs ?? 15;
+      const secs = omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Math.max(awakeUntilRef.current, now + ECHO_GUARD_TAIL_MS + secs * 1000);
       setAwakeRemainingSec(Math.max(1, Math.ceil((awakeUntilRef.current - now) / 1000)));
     }
@@ -151,7 +191,7 @@ export function useHandsFreeVoice(opts: {
       const mode: WakeMode = omniRef.current?.wake_mode ?? "wake_word";
       const inSpeakingOrTail = speakingRef.current || now - lastSpeakingAtRef.current < ECHO_GUARD_TAIL_MS;
       if (inSpeakingOrTail) {
-        const secs = omniRef.current?.awake_window_secs ?? 15;
+        const secs = omniRef.current?.awake_window_secs ?? 30;
         awakeUntilRef.current = Math.max(awakeUntilRef.current, now + ECHO_GUARD_TAIL_MS + secs * 1000);
       }
       const rem = Math.max(0, Math.ceil((awakeUntilRef.current - now) / 1000));
@@ -183,6 +223,7 @@ export function useHandsFreeVoice(opts: {
     setEnabled(false);
     setPhase("off");
     setLevel(0);
+    setLiveTranscript("");
     awakeUntilRef.current = 0;
     setAwakeRemainingSec(0);
     inSpeechRef.current = false;
@@ -217,29 +258,99 @@ export function useHandsFreeVoice(opts: {
   );
 
   const handleResult = useCallback((res: VoiceAudioUploadResult) => {
-    if (res.transcript) setLastTranscript(res.transcript);
+    const offlineRejected = Boolean((res as VoiceAudioUploadResult & { offline_rejected?: boolean }).offline_rejected);
+    if (res.transcript && !offlineRejected) setLastTranscript(res.transcript);
     setLastAction(res.action ?? "");
 
-    if (res.action === "fast_stop") {
+    if (res.speaker_matched && res.speaker_name) {
+      setLastSpeakerName(res.speaker_name);
+      setLastSpeakerRole(res.speaker_role ?? "");
+      setLastSpeakerScore(typeof res.speaker_score === "number" ? res.speaker_score : null);
+      setLastSpeakerMatched(true);
+    } else if (res.action === "ignored_non_whitelist") {
+      setLastSpeakerName("");
+      setLastSpeakerRole("");
+      setLastSpeakerScore(typeof res.speaker_score === "number" ? res.speaker_score : null);
+      setLastSpeakerMatched(false);
+    } else if (res.voiceprint_mode === "off") {
+      setLastSpeakerName("");
+      setLastSpeakerRole("");
+      setLastSpeakerScore(null);
+      setLastSpeakerMatched(false);
+    }
+
+    if (res.gatekeeper) {
+      setLastGatekeeperAction(res.gatekeeper.action);
+      setLastGatekeeperReason(res.gatekeeper.reason ?? "");
+      setLastGatekeeperTone(res.gatekeeper.tone ?? "");
+      setLastGatekeeperLatencyMs(typeof res.gatekeeper.latency_ms === "number" ? res.gatekeeper.latency_ms : null);
+    } else if (res.action === "ignored_side_chat") {
+      setLastGatekeeperAction("IGNORE");
+    } else if (res.action === "ignored_backchannel") {
+      setLastGatekeeperAction("BACKCHANNEL");
+    } else if (res.action === "dispatched") {
+      setLastGatekeeperAction("");
+    }
+    if (res.mailbox) {
+      setLastMailboxQueued(Boolean(res.mailbox.queued));
+      setLastMailboxPendingCount(Number(res.mailbox.pendingCount ?? 0));
+      setLastMailboxPreempted(Boolean(res.mailbox.preempted));
+    } else if (res.action === "fast_stop") {
+      setLastMailboxQueued(false);
+      setLastMailboxPendingCount(0);
+      setLastMailboxPreempted(false);
+    }
+
+    const spPrefix = res.speaker_matched && res.speaker_name ? `[${res.speaker_name}] ` : "";
+    const callName = omniRef.current?.robot_name?.trim() || "Beni";
+
+    if (
+      res.action === "ignored_side_chat" ||
+      res.action === "ignored_backchannel" ||
+      res.action === "ignored_noise" ||
+      res.action === "ignored_echo" ||
+      res.action === "ignored_no_wake"
+    ) {
+      // Silently filtered ambient noise / echo / side-chat — never spam error toasts!
+      return;
+    } else if (res.action === "ignored_non_whitelist") {
+      const pct = typeof res.speaker_score === "number" ? `（相似度 ${Math.round(res.speaker_score * 100)}%）` : "";
+      notifyRef.current(`已拦截非白名单人声${pct}`);
+    } else if (res.action === "fast_stop") {
       awakeUntilRef.current = 0;
       lastSpeakingAtRef.current = 0;
       queueRef.current = [];
-      notifyRef.current(`语音快停已触发：「${res.transcript}」`);
+      const exemptTag = res.fast_stop_exempt ? "（急停豁免）" : "";
+      notifyRef.current(`${spPrefix}语音快停已触发${exemptTag}：「${res.transcript}」`);
+    } else if (res.action === "stopped_speaking") {
+      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
+      awakeUntilRef.current = Date.now() + secs * 1000;
+      setAwakeRemainingSec(secs);
+      setPhase("awake");
+      notifyRef.current(`${spPrefix}已停止播报：「${res.transcript}」`);
     } else if (res.action === "woke_up") {
-      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 15;
+      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Date.now() + secs * 1000;
       setAwakeRemainingSec(secs);
-      notifyRef.current(`Beni（班尼）已唤醒！${secs} 秒内可直接说指令`);
+      setPhase("awake");
+      notifyRef.current(`${spPrefix}${callName} 已唤醒！${secs} 秒内可直接说指令`);
     } else if (res.action === "dispatched") {
-      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 15;
+      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Date.now() + secs * 1000;
       setAwakeRemainingSec(secs);
+      setPhase("awake");
       if (res.delegated_task) {
-        notifyRef.current(`前台已回应，已派发 DeepSeek 执行：「${res.delegated_task}」`);
+        notifyRef.current(`${spPrefix}前台已回应，已派发 DeepSeek 执行：「${res.delegated_task}」`);
       } else if (res.layered_ack) {
-        notifyRef.current(`前台秒回：「${res.layered_ack}」`);
+        notifyRef.current(`${spPrefix}前台秒回：「${res.layered_ack}」`);
+      } else if (res.mailbox?.queued && (res.mailbox.pendingCount ?? 0) > 0) {
+        notifyRef.current(
+          `${spPrefix}${callName} 正忙，已暂存信箱（待合并 ${res.mailbox.pendingCount} 条）：「${res.command || res.transcript}」`,
+        );
+      } else if (res.mailbox?.preempted) {
+        notifyRef.current(`${spPrefix}已打断旧任务并执行：「${res.command || res.transcript}」`);
       } else {
-        notifyRef.current(`语音指令已送达：「${res.command || res.transcript}」`);
+        notifyRef.current(`${spPrefix}语音指令已送达：「${res.command || res.transcript}」`);
       }
     }
   }, []);
@@ -268,7 +379,7 @@ export function useHandsFreeVoice(opts: {
                 roleRef.current,
               );
               if (!enabledRef.current) return;
-              const secs = w.awake_secs ?? omniRef.current?.awake_window_secs ?? 15;
+              const secs = w.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
               awakeUntilRef.current = Date.now() + secs * 1000;
               setAwakeRemainingSec(secs);
               setLastTranscript(`${hit.template.label} (${Math.round(hit.score * 100)}%)`);
@@ -338,6 +449,12 @@ export function useHandsFreeVoice(opts: {
       if (opts.demoMode) {
         if (!silent) {
           notifyRef.current("浏览器仿真模式不支持免提实时语音，请连接本机 beni-daemon");
+        }
+        return;
+      }
+      if (!connectedRef.current) {
+        if (!silent) {
+          notifyRef.current("请先连接机器人再开启免提语音监听");
         }
         return;
       }
@@ -434,6 +551,7 @@ export function useHandsFreeVoice(opts: {
         completedTemplates.clear();
         speechBufRef.current = [];
         preRollRef.current = [];
+        setLiveTranscript("");
       };
       const socket = await voiceSocket(
         stream.getAudioTracks()[0],
@@ -468,29 +586,71 @@ export function useHandsFreeVoice(opts: {
             case "telemetry":
               setAecTelemetry(event as unknown as AecTelemetry);
               break;
-            case "vad":
+            case "vad": {
               inSpeechRef.current = event.event === "speech_start";
               localUtterance = inSpeechRef.current;
+              const isStandbyVerify = Boolean(event.standby_verify);
+              if (inSpeechRef.current) {
+                setLiveTranscript("");
+              } else if (event.discarded || isStandbyVerify) {
+                setLiveTranscript("");
+              }
               if (!localUtterance && templates.length && !event.discarded) {
                 completedTemplates.set(Number(event.utter_id), templateFrames);
                 templateFrames = [];
                 if (completedTemplates.size > 4)
                   completedTemplates.delete(completedTemplates.keys().next().value!);
               }
-              processingRef.current = !inSpeechRef.current && !event.discarded;
-              setPhase(inSpeechRef.current ? "capturing" : processingRef.current ? "processing" : "standby");
+              const stillAwake =
+                omniRef.current?.wake_mode === "continuous" || Date.now() < awakeUntilRef.current;
+              processingRef.current = !inSpeechRef.current && !event.discarded && !isStandbyVerify;
+              setPhase(
+                inSpeechRef.current
+                  ? "capturing"
+                  : processingRef.current
+                    ? "processing"
+                    : stillAwake
+                      ? "awake"
+                      : "standby",
+              );
               break;
+            }
+            case "asr_delta": {
+              const partial = typeof event.text === "string" ? event.text.trim() : "";
+              if (partial) {
+                setLiveTranscript(partial);
+              }
+              break;
+            }
+            case "kws_wake": {
+              const secs = Number(event.awake_secs) || (omniRef.current?.awake_window_secs ?? 30);
+              awakeUntilRef.current = Math.max(awakeUntilRef.current, Date.now() + secs * 1000);
+              setAwakeRemainingSec(secs);
+              if (typeof event.keyword === "string" && event.keyword.trim()) {
+                setLastTranscript(event.keyword.trim());
+              }
+              setLastAction("woke_up");
+              setPhase("awake");
+              break;
+            }
             case "barge_in":
               if (!event.shadow) {
-                setLastAction("barge_in");
+                setLastAction(event.stage === "listening" ? "barge_listening" : "barge_in");
                 setPhase("capturing");
               }
               break;
             case "result":
               processingRef.current = false;
+              setLiveTranscript("");
               completedTemplates.delete(Number(event.utter_id));
-              if (event.ok === false) notifyRef.current(String(event.error));
-              else handleResult(event as unknown as VoiceAudioUploadResult);
+              if (event.ok === false) {
+                const errText = String(event.error ?? "");
+                if (!errText.includes("未识别到有效语音内容") && !errText.includes("录音太短")) {
+                  notifyRef.current(errText);
+                }
+              } else {
+                handleResult(event as unknown as VoiceAudioUploadResult);
+              }
               break;
           }
         },
@@ -629,9 +789,26 @@ export function useHandsFreeVoice(opts: {
     }
   }, [flushUtterance, handleResult, opts.demoMode, stop]);
 
-  // Auto-enable hands-free wake on page load in live mode unless the user explicitly turned it off
+  // Automatically stop hands-free microphone capture whenever no robot is connected,
+  // so idle devices in the same room never overhear or respond while disconnected.
+  const prevConnectedRef = useRef(opts.connected);
   useEffect(() => {
-    if (opts.demoMode) {
+    const wasConnected = prevConnectedRef.current;
+    prevConnectedRef.current = opts.connected;
+    if (!opts.connected) {
+      autoStartDoneRef.current = false;
+      if (enabledRef.current) {
+        stop();
+        if (wasConnected) {
+          notifyRef.current("机器人已断开，已自动关闭免提语音监听");
+        }
+      }
+    }
+  }, [opts.connected, stop]);
+
+  // Auto-enable hands-free wake ONLY while a robot is connected (unless the user explicitly turned it off)
+  useEffect(() => {
+    if (opts.demoMode || !opts.connected) {
       autoStartDoneRef.current = false;
       return;
     }
@@ -640,7 +817,7 @@ export function useHandsFreeVoice(opts: {
     if (readHandsFreePref() && !enabledRef.current) {
       void start({ silent: true });
     }
-  }, [opts.demoMode, opts.omni, start]);
+  }, [opts.demoMode, opts.connected, opts.omni, start]);
 
   const prevAudioCfgRef = useRef<{ barge?: string; wake?: string; role?: UiRole } | null>(null);
   useEffect(() => {
@@ -682,20 +859,37 @@ export function useHandsFreeVoice(opts: {
       stop();
       notifyRef.current("已关闭免提语音监听");
     } else {
+      if (!connectedRef.current) {
+        notifyRef.current("请先连接机器人再开启免提语音监听");
+        return;
+      }
       writeHandsFreePref(true);
       await start({ silent: false });
     }
   }, [start, stop]);
 
   return {
+    connected: opts.connected,
     enabled,
     awaitingGesture,
     phase,
     level,
     awakeRemainingSec,
     aecTelemetry,
+    liveTranscript,
     lastTranscript,
     lastAction,
+    lastSpeakerName,
+    lastSpeakerRole,
+    lastSpeakerScore,
+    lastSpeakerMatched,
+    lastGatekeeperAction,
+    lastGatekeeperReason,
+    lastGatekeeperTone,
+    lastGatekeeperLatencyMs,
+    lastMailboxQueued,
+    lastMailboxPendingCount,
+    lastMailboxPreempted,
     toggle,
     stop,
   };

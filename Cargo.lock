@@ -267,6 +267,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "beni-aec",
+ "beni-kws",
  "beni-odom",
  "beni-protocol",
  "beni-ros2-bridge",
@@ -278,6 +279,7 @@ dependencies = [
  "hex",
  "openssl",
  "opus",
+ "pinyin",
  "reqwest",
  "ros2-client",
  "serde",
@@ -290,6 +292,34 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zenoh",
+]
+
+[[package]]
+name = "beni-kws"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pinyin",
+ "serde",
+ "tracing",
+]
+
+[[package]]
+name = "beni-mobile-ffi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "beni-daemon",
+ "beni-protocol",
+ "beni-transport",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -2518,6 +2548,12 @@ name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+
+[[package]]
+name = "pinyin"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16f2611cd06a1ac239a0cea4521de9eb068a6ca110324ee00631aa68daa74fc0"
 
 [[package]]
 name = "pkg-config"

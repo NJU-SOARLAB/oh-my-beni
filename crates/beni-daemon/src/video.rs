@@ -1,21 +1,41 @@
-//! Real-time H.265 Annex-B -> JPEG decoder hub backed by `ffmpeg`.
+//! Real-time H.265 Annex-B -> JPEG decoder hub.
 //!
-//! Receives raw Annex-B H.265 Access Units from `str0m` WebRTC tracks (`Main` / `Stereo`),
-//! feeds them into a lazy per-track `ffmpeg` child process emitting length-delimited `mpjpeg`
-//! frames, caches the latest decoded JPEG for `/api/video/snapshot` & ClawSpine `look()`, and
-//! broadcasts every decoded frame to `/api/video/stream` live MJPEG subscribers.
+//! Supports two backends transparently:
+//! 1. **External hardware decoder sink** (iOS VideoToolbox / Android MediaCodec): raw Annex-B H.265
+//!    Access Units are forwarded synchronously via `ExternalH265Sink`, and the host injects decoded
+//!    JPEG frames back via `VideoDecoderHub::inject_decoded_jpeg(...)`.
+//! 2. **Desktop `ffmpeg` fallback** (`feature = "ffmpeg-video"`): lazy per-track `ffmpeg` child
+//!    process emitting length-delimited `mpjpeg` frames.
+//!
+//! Both paths populate the exact same `/api/video/snapshot`, `/api/video/stream`, and ClawSpine
+//! `beni_look` cache/broadcast channels.
 
 use beni_transport::VideoTrackKind;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
-use tracing::{debug, info, warn};
+use tokio::sync::{broadcast, RwLock};
+use tracing::info;
 
+#[cfg(feature = "ffmpeg-video")]
+use std::process::Stdio;
+#[cfg(feature = "ffmpeg-video")]
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(feature = "ffmpeg-video")]
+use tokio::process::Command;
+#[cfg(feature = "ffmpeg-video")]
+use tokio::sync::{mpsc, Mutex};
+#[cfg(feature = "ffmpeg-video")]
+use tracing::{debug, warn};
+
+#[cfg(feature = "ffmpeg-video")]
 const MPJPEG_BOUNDARY: &str = "BENIFRAMEDELIM";
+#[cfg(feature = "ffmpeg-video")]
 const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
+
+/// External hardware H.265 decoder callback (e.g. Apple VideoToolbox `VTDecompressionSession`).
+pub trait ExternalH265Sink: Send + Sync {
+    fn on_h265_access_unit(&self, kind: VideoTrackKind, annexb: &[u8]);
+}
 
 #[derive(Debug, Clone)]
 pub struct DecodedJpegFrame {
@@ -31,33 +51,61 @@ struct TrackDecoder {
     latest: Arc<RwLock<Option<DecodedJpegFrame>>>,
     frame_tx: broadcast::Sender<DecodedJpegFrame>,
     decoded_count: Arc<AtomicU64>,
+    last_decoded_ms: Arc<AtomicU64>,
+    #[cfg(feature = "ffmpeg-video")]
     input_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
 }
 
 impl TrackDecoder {
     fn new(label: &'static str) -> Self {
-        let (frame_tx, _) = broadcast::channel(8);
+        let (frame_tx, _) = broadcast::channel(16);
         Self {
             label,
             latest: Arc::new(RwLock::new(None)),
             frame_tx,
             decoded_count: Arc::new(AtomicU64::new(0)),
+            last_decoded_ms: Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "ffmpeg-video")]
             input_tx: Arc::new(Mutex::new(None)),
         }
     }
 
-    async fn push_annexb(&self, mut annexb: Vec<u8>) {
-        if annexb.is_empty() {
+    async fn publish_jpeg(&self, buf: Vec<u8>, width_hint: Option<u32>, height_hint: Option<u32>) {
+        if buf.len() < 2 || buf[0] != 0xFF || buf[1] != 0xD8 {
             return;
         }
-        // Defensively ensure Annex-B start code prefix
-        if !(annexb.starts_with(&[0, 0, 0, 1]) || annexb.starts_with(&[0, 0, 1])) {
-            let mut prefixed = Vec::with_capacity(annexb.len() + 4);
-            prefixed.extend_from_slice(&[0, 0, 0, 1]);
-            prefixed.extend_from_slice(&annexb);
-            annexb = prefixed;
+        let (parsed_w, parsed_h) = if width_hint.is_some() && height_hint.is_some() {
+            (width_hint, height_hint)
+        } else {
+            parse_jpeg_dimensions(&buf)
+        };
+        let width = width_hint.or(parsed_w);
+        let height = height_hint.or(parsed_h);
+        let seq = self.decoded_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let decoded_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        self.last_decoded_ms.store(decoded_ms, Ordering::Relaxed);
+        if seq == 1 {
+            info!(
+                "First decoded H.265->JPEG frame on `{}` ({}B, {:?}x{:?})",
+                self.label,
+                buf.len(),
+                width,
+                height
+            );
         }
+        let frame = DecodedJpegFrame {
+            bytes: Arc::new(buf),
+            width,
+            height,
+            decoded_ms,
+            seq,
+        };
+        *self.latest.write().await = Some(frame.clone());
+        let _ = self.frame_tx.send(frame);
+    }
 
+    #[cfg(feature = "ffmpeg-video")]
+    async fn push_annexb_ffmpeg(&self, annexb: Vec<u8>) {
         let tx_opt = {
             let mut guard = self.input_tx.lock().await;
             let need_spawn = match guard.as_ref() {
@@ -81,11 +129,11 @@ impl TrackDecoder {
         };
 
         if let Some(tx) = tx_opt {
-            // Never block the WebRTC receiver task if ffmpeg lags momentarily
             let _ = tx.try_send(annexb);
         }
     }
 
+    #[cfg(feature = "ffmpeg-video")]
     fn spawn_ffmpeg(&self) -> std::io::Result<mpsc::Sender<Vec<u8>>> {
         let mut child = Command::new("ffmpeg")
             .args([
@@ -138,11 +186,11 @@ impl TrackDecoder {
         let latest = self.latest.clone();
         let frame_tx = self.frame_tx.clone();
         let decoded_count = self.decoded_count.clone();
+        let last_decoded_ms = self.last_decoded_ms.clone();
         let input_slot = self.input_tx.clone();
 
         info!("Spawned ffmpeg H.265->MJPEG decoder for `{label}` camera");
 
-        // Feed Annex-B H.265 units to ffmpeg stdin
         tokio::spawn(async move {
             while let Some(au) = rx.recv().await {
                 if stdin.write_all(&au).await.is_err() {
@@ -152,7 +200,6 @@ impl TrackDecoder {
             let _ = stdin.shutdown().await;
         });
 
-        // Log ffmpeg stderr at debug/warn level
         if let Some(err_stream) = stderr {
             tokio::spawn(async move {
                 let mut err_reader = BufReader::new(err_stream);
@@ -170,7 +217,6 @@ impl TrackDecoder {
             });
         }
 
-        // Read mpjpeg frames from ffmpeg stdout
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -196,6 +242,8 @@ impl TrackDecoder {
                         if buf.len() >= 2 && buf[0] == 0xFF && buf[1] == 0xD8 {
                             let (width, height) = parse_jpeg_dimensions(&buf);
                             let seq = decoded_count.fetch_add(1, Ordering::Relaxed) + 1;
+                            let decoded_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                            last_decoded_ms.store(decoded_ms, Ordering::Relaxed);
                             if seq == 1 {
                                 info!(
                                     "First decoded H.265->JPEG frame on `{label}` ({}B, {:?}x{:?})",
@@ -208,7 +256,7 @@ impl TrackDecoder {
                                 bytes: Arc::new(buf),
                                 width,
                                 height,
-                                decoded_ms: chrono::Utc::now().timestamp_millis() as u64,
+                                decoded_ms,
                                 seq,
                             };
                             *latest.write().await = Some(frame.clone());
@@ -240,16 +288,21 @@ impl TrackDecoder {
     }
 
     async fn reset(&self) {
-        let mut guard = self.input_tx.lock().await;
-        *guard = None;
+        #[cfg(feature = "ffmpeg-video")]
+        {
+            let mut guard = self.input_tx.lock().await;
+            *guard = None;
+        }
         *self.latest.write().await = None;
         self.decoded_count.store(0, Ordering::Relaxed);
+        self.last_decoded_ms.store(0, Ordering::Relaxed);
     }
 }
 
 pub struct VideoDecoderHub {
     main: TrackDecoder,
     stereo: TrackDecoder,
+    external_sink: RwLock<Option<Arc<dyn ExternalH265Sink>>>,
 }
 
 impl Default for VideoDecoderHub {
@@ -263,6 +316,7 @@ impl VideoDecoderHub {
         Self {
             main: TrackDecoder::new("main"),
             stereo: TrackDecoder::new("stereo"),
+            external_sink: RwLock::new(None),
         }
     }
 
@@ -281,8 +335,42 @@ impl VideoDecoderHub {
         }
     }
 
-    pub async fn push_annexb(&self, kind: VideoTrackKind, annexb: Vec<u8>) {
-        self.track(kind).push_annexb(annexb).await;
+    /// Attach or detach a platform-native hardware H.265 decoder sink (e.g. iOS VideoToolbox).
+    pub async fn set_external_sink(&self, sink: Option<Arc<dyn ExternalH265Sink>>) {
+        *self.external_sink.write().await = sink;
+    }
+
+    /// Inject a hardware-decoded JPEG frame directly from the native host into the broadcast hub.
+    pub async fn inject_decoded_jpeg(
+        &self,
+        kind: VideoTrackKind,
+        jpeg: Vec<u8>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) {
+        self.track(kind).publish_jpeg(jpeg, width, height).await;
+    }
+
+    pub async fn push_annexb(&self, kind: VideoTrackKind, mut annexb: Vec<u8>) {
+        if annexb.is_empty() {
+            return;
+        }
+        if !(annexb.starts_with(&[0, 0, 0, 1]) || annexb.starts_with(&[0, 0, 1])) {
+            let mut prefixed = Vec::with_capacity(annexb.len() + 4);
+            prefixed.extend_from_slice(&[0, 0, 0, 1]);
+            prefixed.extend_from_slice(&annexb);
+            annexb = prefixed;
+        }
+
+        if let Some(sink) = self.external_sink.read().await.clone() {
+            sink.on_h265_access_unit(kind, &annexb);
+            return;
+        }
+
+        #[cfg(feature = "ffmpeg-video")]
+        {
+            self.track(kind).push_annexb_ffmpeg(annexb).await;
+        }
     }
 
     pub async fn latest_frame(&self, kind: VideoTrackKind) -> Option<DecodedJpegFrame> {
@@ -300,6 +388,11 @@ impl VideoDecoderHub {
 
     pub fn decoded_count(&self, kind: VideoTrackKind) -> u64 {
         self.track(kind).decoded_count.load(Ordering::Relaxed)
+    }
+
+    pub fn last_decoded_ms(&self, kind: VideoTrackKind) -> Option<u64> {
+        let ms = self.track(kind).last_decoded_ms.load(Ordering::Relaxed);
+        (ms > 0).then_some(ms)
     }
 
     pub async fn reset(&self) {

@@ -7,17 +7,28 @@
 //!
 //! Security: launch `?token=...` values are redacted from all logs and status traces.
 
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(feature = "desktop-dsh")]
+use anyhow::{anyhow, Context};
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop-dsh")]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(feature = "desktop-dsh")]
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(feature = "desktop-dsh")]
 use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(feature = "desktop-dsh")]
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, Notify, RwLock};
-use tracing::{info, warn};
+#[cfg(feature = "desktop-dsh")]
+use tokio::sync::Mutex;
+use tokio::sync::{Notify, RwLock};
+use tracing::info;
+#[cfg(feature = "desktop-dsh")]
+use tracing::warn;
 
 const MAX_LOG_LINES: usize = 120;
 
@@ -90,9 +101,12 @@ struct DshRuntimeState {
     external_url: Option<String>,
     console_url: Option<String>,
     console_token: String,
+    #[allow(dead_code)]
     omni_bridge_token: String,
     uds_path: PathBuf,
+    #[allow(dead_code)]
     daemon_http_url: String,
+    #[allow(dead_code)]
     repo_root: PathBuf,
     started_at_ms: Option<u64>,
     last_error: Option<String>,
@@ -102,6 +116,7 @@ struct DshRuntimeState {
 
 pub struct DshManager {
     inner: Arc<RwLock<DshRuntimeState>>,
+    #[cfg(feature = "desktop-dsh")]
     child: Arc<Mutex<Option<Child>>>,
     ready_notify: Arc<Notify>,
     http_client: reqwest::Client,
@@ -109,12 +124,19 @@ pub struct DshManager {
 
 impl DshManager {
     pub fn new(cfg: DshInitialConfig) -> Arc<Self> {
+        #[cfg(feature = "desktop-dsh")]
         let detected_bin = cfg
             .dsh_bin
             .clone()
             .filter(|p| is_executable(p))
             .or_else(detect_dsh_binary);
+        #[cfg(not(feature = "desktop-dsh"))]
+        let detected_bin: Option<PathBuf> = None;
+
+        #[cfg(feature = "desktop-dsh")]
         let dsh_version = detected_bin.as_deref().and_then(probe_dsh_version);
+        #[cfg(not(feature = "desktop-dsh"))]
+        let dsh_version: Option<String> = None;
 
         let external = cfg
             .external_url
@@ -132,6 +154,7 @@ impl DshManager {
         };
 
         let mut logs = VecDeque::with_capacity(MAX_LOG_LINES);
+        #[cfg(feature = "desktop-dsh")]
         if let Some(ref bin) = detected_bin {
             logs.push_back(format!(
                 "[dsh-manager] Detected DSH binary: {} ({})",
@@ -143,6 +166,8 @@ impl DshManager {
                 "[dsh-manager] Local `dsh` binary not found in PATH or /Applications/DeepSeek Harness.app".into(),
             );
         }
+        #[cfg(not(feature = "desktop-dsh"))]
+        logs.push_back("[dsh-manager] Embedded mobile DSH host mode active".into());
 
         Arc::new(Self {
             inner: Arc::new(RwLock::new(DshRuntimeState {
@@ -171,6 +196,7 @@ impl DshManager {
                 recent_logs: logs,
                 run_generation: 0,
             })),
+            #[cfg(feature = "desktop-dsh")]
             child: Arc::new(Mutex::new(None)),
             ready_notify: Arc::new(Notify::new()),
             http_client: reqwest::Client::builder()
@@ -180,6 +206,65 @@ impl DshManager {
         })
     }
 
+    pub async fn console_token(&self) -> String {
+        self.inner.read().await.console_token.clone()
+    }
+
+    /// Register an in-process / embedded DSH runtime's loopback Console Bridge URL
+    /// (used by iOS `NodeMobile` running the real Cordis + `@deepseek-ai/dsh-*` + `@ohmybeni/clawspine-beni` tree).
+    pub async fn register_embedded_console(
+        &self,
+        console_url: String,
+        console_token: Option<String>,
+        web_url: Option<String>,
+        version: Option<String>,
+    ) -> Result<()> {
+        let trimmed = console_url.trim().trim_end_matches('/').to_string();
+        if !trimmed.starts_with("http://127.0.0.1:") && !trimmed.starts_with("http://localhost:") {
+            bail!("Embedded DSH console URL must be loopback http://127.0.0.1:<port>");
+        }
+        let mut st = self.inner.write().await;
+        st.mode = "embedded".into();
+        st.state = "running".into();
+        st.console_url = Some(trimmed.clone());
+        if let Some(tok) = console_token.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            st.console_token = tok;
+        }
+        if let Some(w) = web_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            st.web_url = Some(strip_url_token(&w));
+            st.embed_url = Some(w);
+        }
+        if let Some(ver) = version.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            st.dsh_version = Some(ver);
+        }
+        if st.started_at_ms.is_none() {
+            st.started_at_ms = Some(chrono::Utc::now().timestamp_millis() as u64);
+        }
+        st.last_error = None;
+        push_log(
+            &mut st.recent_logs,
+            &format!("[dsh-manager] Embedded DSH console bridge registered at {trimmed}"),
+        );
+        info!(console_url = %trimmed, "Embedded DSH console bridge registered");
+        drop(st);
+        self.ready_notify.notify_waiters();
+        Ok(())
+    }
+
+    pub async fn unregister_embedded_console(&self, reason: Option<String>) {
+        let mut st = self.inner.write().await;
+        if st.mode == "embedded" {
+            st.console_url = None;
+            st.state = if reason.is_some() { "error" } else { "stopped" }.into();
+            st.last_error = reason.clone();
+            if let Some(ref r) = reason {
+                push_log(&mut st.recent_logs, &format!("[dsh-manager] Embedded DSH error: {r}"));
+            } else {
+                push_log(&mut st.recent_logs, "[dsh-manager] Embedded DSH stopped");
+            }
+        }
+    }
+
     pub async fn status(&self, uds_clients: Vec<UdsClientInfo>) -> DshStatusSnapshot {
         let st = self.inner.read().await;
         DshStatusSnapshot {
@@ -187,7 +272,7 @@ impl DshManager {
             state: st.state.clone(),
             dsh_bin: st.dsh_bin.as_ref().map(|p| p.display().to_string()),
             dsh_version: st.dsh_version.clone(),
-            dsh_available: st.dsh_bin.is_some(),
+            dsh_available: st.dsh_bin.is_some() || st.mode == "embedded",
             profile: st.profile.clone(),
             port: st.port,
             pid: st.pid,
@@ -231,6 +316,7 @@ impl DshManager {
         if let Some(port) = patch.port.filter(|&p| p > 0) {
             st.port = port;
         }
+        #[cfg(feature = "desktop-dsh")]
         if let Some(bin_str) = patch.dsh_bin {
             let trimmed = bin_str.trim();
             if trimmed.is_empty() {
@@ -357,6 +443,7 @@ impl DshManager {
         self.stop_child_only().await;
     }
 
+    #[cfg(feature = "desktop-dsh")]
     async fn stop_child_only(&self) {
         let mut guard = self.child.lock().await;
         if let Some(mut c) = guard.take() {
@@ -380,6 +467,10 @@ impl DshManager {
         }
     }
 
+    #[cfg(not(feature = "desktop-dsh"))]
+    async fn stop_child_only(&self) {}
+
+    #[cfg(feature = "desktop-dsh")]
     async fn reclaim_stale_dsh_on_port(&self, profile: &str, port: u16, generation: u64) -> Result<()> {
         if !is_loopback_port_in_use(port).await {
             return Ok(());
@@ -461,6 +552,22 @@ impl DshManager {
         Ok(())
     }
 
+    #[cfg(not(feature = "desktop-dsh"))]
+    pub async fn start(
+        &self,
+        _req: Option<StartDshRequest>,
+        uds_clients: Vec<UdsClientInfo>,
+    ) -> Result<DshStatusSnapshot> {
+        let st = self.inner.read().await;
+        if st.mode == "embedded" && st.state == "running" {
+            drop(st);
+            return Ok(self.status(uds_clients).await);
+        }
+        drop(st);
+        bail!("移动端内嵌 DeepSeek Harness 由 App 原生宿主自动托管；如需连接外部 DSH，请在设置中填写外部地址")
+    }
+
+    #[cfg(feature = "desktop-dsh")]
     pub async fn start(
         &self,
         req: Option<StartDshRequest>,
@@ -806,6 +913,7 @@ fn push_log(logs: &mut VecDeque<String>, line: &str) {
     logs.push_back(line.to_string());
 }
 
+#[cfg(feature = "desktop-dsh")]
 async fn is_loopback_port_in_use(port: u16) -> bool {
     matches!(
         tokio::time::timeout(
@@ -817,6 +925,7 @@ async fn is_loopback_port_in_use(port: u16) -> bool {
     )
 }
 
+#[cfg(feature = "desktop-dsh")]
 async fn wait_loopback_port_free(port: u16, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
@@ -830,7 +939,7 @@ async fn wait_loopback_port_free(port: u16, timeout: Duration) -> bool {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop-dsh"))]
 async fn signal_process_group(pgid: u32, sig: &str) {
     let _ = Command::new("/bin/kill")
         .arg(sig)
@@ -843,7 +952,7 @@ async fn signal_process_group(pgid: u32, sig: &str) {
         .await;
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop-dsh"))]
 async fn signal_pid_and_group(pid: u32, sig: &str) {
     let _ = Command::new("/bin/kill")
         .arg(sig)
@@ -864,7 +973,7 @@ async fn signal_pid_and_group(pid: u32, sig: &str) {
         .await;
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop-dsh"))]
 async fn list_listening_pids_on_port(port: u16) -> Vec<u32> {
     let out = Command::new("lsof")
         .arg("-nP")
@@ -889,7 +998,7 @@ async fn list_listening_pids_on_port(port: u16) -> Vec<u32> {
     pids
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop-dsh"))]
 async fn read_process_cmdline(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .arg("-o")
@@ -969,6 +1078,7 @@ fn is_valid_profile_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+#[cfg(feature = "desktop-dsh")]
 fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
@@ -983,6 +1093,7 @@ fn is_executable(path: &Path) -> bool {
     true
 }
 
+#[cfg(feature = "desktop-dsh")]
 pub fn detect_dsh_binary() -> Option<PathBuf> {
     if let Ok(env_bin) = std::env::var("OHMYBENI_DSH_BIN") {
         let p = PathBuf::from(env_bin.trim());
@@ -1030,6 +1141,12 @@ pub fn detect_dsh_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| is_executable(p))
 }
 
+#[cfg(not(feature = "desktop-dsh"))]
+pub fn detect_dsh_binary() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(feature = "desktop-dsh")]
 fn probe_dsh_version(bin: &Path) -> Option<String> {
     let out = std::process::Command::new(bin)
         .arg("--version")

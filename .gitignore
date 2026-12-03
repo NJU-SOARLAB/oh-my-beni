@@ -26,3 +26,16 @@ __pycache__/
 *.pyc
 .venv/
 .DS_Store
+
+# Native iOS & macOS App prebuilt frameworks, staged web/DSH bundles & Xcode DerivedData
+apps/ios/Frameworks/
+apps/ios/Resources/staged/
+apps/ios/build/
+apps/macos/Frameworks/
+apps/macos/Resources/staged/
+apps/macos/build/
+DerivedData/
+xcuserdata/
+*.xcarchive
+*.ipa
+*.dmg

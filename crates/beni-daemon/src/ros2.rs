@@ -5,7 +5,10 @@
 //! so Dashboard Settings & Telemetry can configure (`ROS_DOMAIN_ID`, namespace, node name, velocity limits,
 //! camera streaming), start/stop, and monitor all 36 standard ROS 2 topics in real time.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
+#[cfg(feature = "ros2")]
+use anyhow::Context;
+#[cfg(feature = "ros2")]
 use beni_ros2_bridge::bridge::{
     normalize_namespace, start_bridge, topic_catalog, BridgeConfig, Ros2MonitorSnapshot,
     RunningRos2Bridge,
@@ -13,10 +16,26 @@ use beni_ros2_bridge::bridge::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "ros2")]
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
+#[cfg(feature = "ros2")]
 use tracing::{info, warn};
 
+#[cfg(not(feature = "ros2"))]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Ros2MonitorSnapshot {
+    pub ws_connected: bool,
+    pub node_fqn: String,
+    pub published_snapshots: u64,
+    pub published_messages: u64,
+    pub received_commands: u64,
+    pub discovered_nodes: Vec<String>,
+    pub topics: Vec<serde_json::Value>,
+    pub recent_commands: Vec<serde_json::Value>,
+}
+
+#[cfg(feature = "ros2")]
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -116,18 +135,91 @@ pub struct Ros2StatusSnapshot {
 
 struct Ros2Inner {
     config: Ros2PersistedConfig,
+    #[cfg(feature = "ros2")]
     running: Option<RunningRos2Bridge>,
+    #[allow(dead_code)]
     started_at_ms: Option<u64>,
+    #[allow(dead_code)]
     last_error: Option<String>,
 }
 
 pub struct Ros2Manager {
     config_path: PathBuf,
+    #[allow(dead_code)]
     daemon_http_url: String,
+    #[allow(dead_code)]
     debug_token: Option<String>,
     inner: Mutex<Ros2Inner>,
 }
 
+#[cfg(not(feature = "ros2"))]
+impl Ros2Manager {
+    pub fn load(
+        config_path: impl AsRef<Path>,
+        daemon_http_url: String,
+        debug_token: Option<String>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            config_path: config_path.as_ref().to_path_buf(),
+            daemon_http_url,
+            debug_token,
+            inner: Mutex::new(Ros2Inner {
+                config: Ros2PersistedConfig::default(),
+                started_at_ms: None,
+                last_error: None,
+            }),
+        })
+    }
+
+    pub async fn should_auto_start(&self) -> bool {
+        false
+    }
+
+    pub async fn set_default_auto_start(&self, enabled: bool) {
+        self.inner.lock().await.config.auto_start = enabled;
+    }
+
+    pub async fn set_runtime_domain_id(&self, domain_id: u16) -> Result<()> {
+        if domain_id > 232 {
+            return Err(anyhow!("ROS_DOMAIN_ID 必须在 0..=232 范围内"));
+        }
+        self.inner.lock().await.config.domain_id = domain_id;
+        Ok(())
+    }
+
+    pub async fn status(&self) -> Ros2StatusSnapshot {
+        let st = self.inner.lock().await;
+        Ros2StatusSnapshot {
+            state: "stopped".to_string(),
+            config_path: self.config_path.display().to_string(),
+            config: st.config.clone(),
+            started_at_ms: None,
+            last_error: Some("移动端精简构建已裁剪本地 ROS 2 DDS 桥接".into()),
+            monitor: Ros2MonitorSnapshot {
+                node_fqn: format!(
+                    "{}/{}",
+                    st.config.namespace.trim_end_matches('/'),
+                    st.config.node_name
+                ),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub async fn update_config(&self, _patch: Ros2ConfigPatch) -> Result<Ros2StatusSnapshot> {
+        Err(anyhow!("移动端精简构建不包含本地 ROS 2 DDS 桥接"))
+    }
+
+    pub async fn start(&self, _override_patch: Option<Ros2ConfigPatch>) -> Result<Ros2StatusSnapshot> {
+        Err(anyhow!("移动端精简构建不包含本地 ROS 2 DDS 桥接"))
+    }
+
+    pub async fn stop(&self) -> Ros2StatusSnapshot {
+        self.status().await
+    }
+}
+
+#[cfg(feature = "ros2")]
 impl Ros2Manager {
     pub fn load(config_path: impl AsRef<Path>, daemon_http_url: String, debug_token: Option<String>) -> Arc<Self> {
         let path = config_path.as_ref().to_path_buf();
@@ -162,6 +254,12 @@ impl Ros2Manager {
 
     pub async fn should_auto_start(&self) -> bool {
         self.inner.lock().await.config.auto_start
+    }
+
+    /// Set the in-memory default `auto_start` flag (e.g. macOS first launch before `ros2_config.json` exists)
+    /// so `GET /api/ros2/status` reflects the real runtime default without writing disk prematurely.
+    pub async fn set_default_auto_start(&self, enabled: bool) {
+        self.inner.lock().await.config.auto_start = enabled;
     }
 
     /// Override `domain_id` in memory for this process (e.g. CLI `--ros2-domain-id`)

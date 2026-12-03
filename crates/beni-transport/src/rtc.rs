@@ -18,7 +18,7 @@ use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::ChannelId;
 use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, Input, Output, Rtc};
+use str0m::{Candidate, Event, Input, Output, Rtc, RtcError};
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -64,6 +64,7 @@ pub struct ReceivedVideoAu {
     pub recv_unix_ms: u64,
     pub annexb_au: Vec<u8>,
     pub sei: Option<StereoSeiMetadata>,
+    pub contiguous: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -370,6 +371,9 @@ async fn run_rtc_loop(
 ) {
     let mut udp_buf = vec![0u8; 65_536];
     let mut pending_tx: Vec<Vec<u8>> = Vec::new();
+    let mut last_auto_pli_main: Option<Instant> = None;
+    let mut last_auto_pli_stereo: Option<Instant> = None;
+    const AUTO_PLI_COOLDOWN: Duration = Duration::from_secs(1);
 
     loop {
         // 1. Drain all str0m outputs until Timeout
@@ -432,6 +436,27 @@ async fn run_rtc_loop(
                             telemetry.main_video_frames.fetch_add(1, Ordering::Relaxed);
                             VideoTrackKind::Main
                         };
+                        let contiguous = md.contiguous;
+                        if !contiguous {
+                            let last_slot = match track {
+                                VideoTrackKind::Main => &mut last_auto_pli_main,
+                                VideoTrackKind::Stereo => &mut last_auto_pli_stereo,
+                            };
+                            let now = Instant::now();
+                            if last_slot.is_none_or(|t| now.duration_since(t) >= AUTO_PLI_COOLDOWN) {
+                                *last_slot = Some(now);
+                                if let Some(mut writer) = rtc.writer(md.mid) {
+                                    let res = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                                    info!(
+                                        ?track,
+                                        ?res,
+                                        bytes = md.data.len(),
+                                        "H.265 RTP discontinuity detected; requested RTCP PLI keyframe"
+                                    );
+                                    let _ = rtc.handle_input(Input::Timeout(now));
+                                }
+                            }
+                        }
                         let sei = if track == VideoTrackKind::Stereo {
                             let parsed = parse_stereo_sei(&md.data);
                             if parsed.is_some() {
@@ -448,10 +473,30 @@ async fn run_rtc_loop(
                             recv_unix_ms,
                             annexb_au: md.data.to_vec(),
                             sei,
+                            contiguous,
                         });
                     }
                     _ => {}
                 },
+                Err(RtcError::Packet(mid, pt, e)) => {
+                    // str0m already consumed/discarded the corrupted segment; never tear down
+                    // the whole WebRTC session on a single bad H.265 RTP packet—request PLI instead!
+                    warn!("str0m H.265 depacketize error on mid={mid:?} pt={pt:?}: {e}; requesting PLI recovery");
+                    let last_slot = if stereo_mid == Some(mid) {
+                        &mut last_auto_pli_stereo
+                    } else {
+                        &mut last_auto_pli_main
+                    };
+                    let now = Instant::now();
+                    if last_slot.is_none_or(|t| now.duration_since(t) >= AUTO_PLI_COOLDOWN) {
+                        *last_slot = Some(now);
+                        if let Some(mut writer) = rtc.writer(mid) {
+                            let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                            let _ = rtc.handle_input(Input::Timeout(now));
+                        }
+                    }
+                    continue;
+                }
                 Err(e) => {
                     warn!("str0m poll_output error: {e}");
                     return;
@@ -526,7 +571,11 @@ async fn run_rtc_loop(
                         VideoTrackKind::Stereo => stereo_mid.unwrap_or(main_mid),
                     };
                     if let Some(mut writer) = rtc.writer(target_mid) {
-                        let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                        let res = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                        info!(?track, ?target_mid, ?res, "Sent manual/watchdog RTCP PLI keyframe request");
+                        let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+                    } else {
+                        warn!(?track, ?target_mid, "RTCP PLI skipped: rtc.writer(mid) returned None");
                     }
                 }
             }

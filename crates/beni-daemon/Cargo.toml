@@ -7,19 +7,25 @@ license.workspace = true
 [[bin]]
 name = "beni-daemon"
 path = "src/main.rs"
+required-features = ["ros2", "desktop-dsh"]
 
 [features]
-default = ["builtin-odom"]
+default = ["builtin-odom", "ros2", "ffmpeg-video", "desktop-dsh", "desktop-tts"]
 builtin-odom = ["dep:beni-odom"]
+ros2 = ["dep:beni-ros2-bridge"]
+ffmpeg-video = []
+desktop-dsh = []
+desktop-tts = []
 
 [dependencies]
 beni-aec.workspace = true
+beni-kws.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 beni-odom = { workspace = true, optional = true }
 beni-protocol.workspace = true
-beni-ros2-bridge.workspace = true
+beni-ros2-bridge = { workspace = true, optional = true }
 beni-transport.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -28,6 +34,7 @@ futures-util.workspace = true
 hex.workspace = true
 openssl.workspace = true
 opus.workspace = true
+pinyin = "0.10"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -4,12 +4,24 @@
 //! - `debug` role: full access including raw `/api/topic/send` (still T2/T3 gated) & joystick.
 //! - `guardian` role: voice, E-Stop, resume, LEDs, gestures, telemetry — CANNOT call raw `/api/topic/send`.
 
-use crate::audio::transcode_bytes_to_pcm16k;
+use crate::audio::{
+    encode_pcm16_wav, encode_pcm24k_le_wav, transcode_bytes_to_pcm16k, SystemTtsVoiceInfo,
+};
 use crate::core::BeniCore;
 use crate::dsh::{DshConfigPatch, DshManager, StartDshRequest};
+use crate::gatekeeper::{
+    is_third_person_robot_mention, GatekeeperAction, GatekeeperDecision, GatekeeperDecisionRecord,
+    GatekeeperEvalInput, GatekeeperMainTurn,
+};
 use crate::mock_robot::RunningMockRobot;
-use crate::omni_realtime::{match_wake_word, OmniConfigPatch, OmniRealtimeManager, WakeMatch};
+use crate::omni_realtime::{
+    match_wake_word, OmniConfigPatch, OmniRealtimeManager, SynthesizedTts, WakeMatch,
+};
 use crate::ros2::{Ros2ConfigPatch, Ros2Manager};
+use crate::voiceprint::{
+    SpeakerMatchInfo, VoiceprintConfigPatch, VoiceprintManager,
+};
+use base64::Engine as _;
 use axum::{
     body::{Body, Bytes},
     extract::{
@@ -39,11 +51,13 @@ pub struct AppState {
     pub dsh: Arc<DshManager>,
     pub omni: Arc<OmniRealtimeManager>,
     pub ros2: Arc<Ros2Manager>,
+    pub voiceprint: Arc<VoiceprintManager>,
 }
 
 pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router {
     let api = Router::new()
         .route("/api/health", get(health))
+        .route("/api/server/network", get(get_server_network))
         .route("/api/state", get(get_state))
         .route("/api/manifest", get(get_manifest))
         .route("/api/registry", get(get_registry))
@@ -51,6 +65,10 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route(
             "/api/settings/credentials",
             get(get_settings_credentials).post(post_settings_credentials),
+        )
+        .route(
+            "/api/settings/soul",
+            get(get_settings_soul).post(post_settings_soul),
         )
         .route("/api/connect", post(post_connect))
         .route("/api/disconnect", post(post_disconnect))
@@ -65,8 +83,27 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/voice/aec/status",get(crate::voice_ws::status))
         .route("/api/voice/aec/dump",post(crate::voice_ws::dump))
         .route("/api/voice/audio", post(post_voice_audio))
+        .route("/api/voice/system", get(get_voice_system).post(post_voice_system))
         .route("/api/voice/wake", post(post_voice_wake))
         .route("/api/voice/enroll", post(post_voice_enroll))
+        .route("/api/voice/speakers", get(get_voice_speakers))
+        .route("/api/voice/speakers/config", post(post_voice_speakers_config))
+        .route("/api/voice/speakers/enroll", post(post_voice_speakers_enroll))
+        .route("/api/voice/speakers/verify", post(post_voice_speakers_verify))
+        .route(
+            "/api/voice/speakers/{id}",
+            post(post_voice_speaker_update).delete(delete_voice_speaker),
+        )
+        .route("/api/voice/gatekeeper", get(get_voice_gatekeeper))
+        .route(
+            "/api/voice/gatekeeper/config",
+            post(post_voice_gatekeeper_config),
+        )
+        .route(
+            "/api/voice/gatekeeper/clear",
+            post(post_voice_gatekeeper_clear),
+        )
+        .route("/api/voice/mailbox", get(get_voice_mailbox))
         .route("/api/sfx", post(post_sfx))
         .route("/api/led/preset", post(post_led_preset))
         .route("/api/led/pixels", post(post_led_pixels))
@@ -90,10 +127,12 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/odom/external", post(post_odom_external))
         .route("/api/video/snapshot", get(get_video_snapshot))
         .route("/api/video/stream", get(get_video_stream))
+        .route("/api/video/keyframe", post(post_video_keyframe))
         .route("/api/dsh/status", get(get_dsh_status))
         .route("/api/dsh/start", post(post_dsh_start))
         .route("/api/dsh/stop", post(post_dsh_stop))
         .route("/api/dsh/config", post(post_dsh_config))
+        .route("/api/dsh/embedded/register", post(post_dsh_embedded_register))
         .route(
             "/api/dsh/console/{*subpath}",
             get(proxy_dsh_console).post(proxy_dsh_console),
@@ -168,7 +207,20 @@ async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
         "ok": true,
         "instance_id": st.core.instance_id,
         "connected": st.core.current_session().await.is_some(),
+        "system_tts_available": st.core.audio.has_system_tts().await,
+        "system_asr_available": st.core.audio.has_system_asr().await,
+        "use_system_tts": st.core.audio.use_system_tts(),
+        "use_system_asr": st.core.audio.use_system_asr(),
     }))
+}
+
+async fn get_server_network(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let (bind_host, bind_port) = {
+        let cfg = st.core.config.read().await;
+        (cfg.bind_host.clone(), cfg.bind_port)
+    };
+    let info = crate::network::build_server_network_info(&bind_host, bind_port);
+    Json(json!({ "ok": true, "data": info }))
 }
 
 async fn get_state(State(st): State<Arc<AppState>>) -> Json<Value> {
@@ -209,6 +261,8 @@ async fn build_sanitized_credentials_view(st: &AppState) -> Value {
             "enable_stereo": cfg.enable_stereo,
             "zigzag_robot_status": cfg.zigzag_robot_status,
             "suppress_onboard_ego": cfg.suppress_onboard_ego,
+            "speech_body_sway": cfg.speech_body_sway,
+            "silent_action_loop": cfg.silent_action_loop,
         }),
         None => json!({
             "credentials_path": st.credentials_path.display().to_string(),
@@ -226,6 +280,8 @@ async fn build_sanitized_credentials_view(st: &AppState) -> Value {
             "enable_stereo": cfg.enable_stereo,
             "zigzag_robot_status": cfg.zigzag_robot_status,
             "suppress_onboard_ego": cfg.suppress_onboard_ego,
+            "speech_body_sway": cfg.speech_body_sway,
+            "silent_action_loop": cfg.silent_action_loop,
         }),
     }
 }
@@ -233,6 +289,45 @@ async fn build_sanitized_credentials_view(st: &AppState) -> Value {
 async fn get_settings_credentials(State(st): State<Arc<AppState>>) -> Json<Value> {
     let data = build_sanitized_credentials_view(&st).await;
     Json(json!({ "ok": true, "data": data }))
+}
+
+async fn get_settings_soul(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let data = st.core.read_soul_settings().await;
+    Json(json!({ "ok": true, "data": data }))
+}
+
+#[derive(Deserialize)]
+struct SaveSoulBody {
+    content: Option<String>,
+    silent_action_loop: Option<bool>,
+    robot_name: Option<String>,
+    reset_default: Option<bool>,
+}
+
+async fn post_settings_soul(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<SaveSoulBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅 debug 角色可修改人设 SOUL.md 与称呼配置",
+        ));
+    }
+    let data = st
+        .core
+        .save_soul_settings(
+            body.content,
+            body.silent_action_loop,
+            body.robot_name,
+            body.reset_default.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    st.omni.set_robot_name(&data.robot_name).await;
+    Ok(Json(json!({ "ok": true, "data": data })))
 }
 
 #[derive(Deserialize)]
@@ -248,6 +343,8 @@ struct SaveCredentialsBody {
     enable_stereo: Option<bool>,
     zigzag_robot_status: Option<bool>,
     suppress_onboard_ego: Option<bool>,
+    speech_body_sway: Option<bool>,
+    silent_action_loop: Option<bool>,
     connect_now: Option<bool>,
 }
 
@@ -324,6 +421,12 @@ async fn post_settings_credentials(
 
     if let Some(sup) = body.suppress_onboard_ego {
         st.core.set_suppress_onboard_ego(sup).await;
+    }
+    if let Some(sway) = body.speech_body_sway {
+        st.core.set_speech_body_sway(sway).await;
+    }
+    if let Some(silent) = body.silent_action_loop {
+        st.core.set_silent_action_loop(silent).await;
     }
 
     let sanitized = build_sanitized_credentials_view(&st).await;
@@ -419,6 +522,8 @@ struct UnlockBody {
     t3: Option<bool>,
     companion_mode: Option<bool>,
     suppress_onboard_ego: Option<bool>,
+    speech_body_sway: Option<bool>,
+    silent_action_loop: Option<bool>,
 }
 
 async fn post_safety_unlock(
@@ -439,6 +544,12 @@ async fn post_safety_unlock(
     }
     if let Some(sup) = body.suppress_onboard_ego {
         st.core.set_suppress_onboard_ego(sup).await;
+    }
+    if let Some(sway) = body.speech_body_sway {
+        st.core.set_speech_body_sway(sway).await;
+    }
+    if let Some(silent) = body.silent_action_loop {
+        st.core.set_silent_action_loop(silent).await;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -605,8 +716,12 @@ async fn post_voice_utterance(
 }
 
 async fn post_voice_cancel(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let was_speaking = st.core.audio.is_speaking();
     let spoken = st.core.audio.cancel(None).await;
-    st.core.set_led_preset("idle_breath").await;
+    if was_speaking || !spoken.trim().is_empty() {
+        st.core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
+    }
+    st.core.set_led_auto_preset("idle_breath").await;
     Json(json!({ "ok": true, "spokenText": spoken }))
 }
 
@@ -616,6 +731,102 @@ pub(crate) struct VoiceAudioQuery {
     pub mode: Option<String>,
     pub awake: Option<bool>,
     pub tz: Option<String>,
+}
+
+pub(crate) async fn transcribe_pcm16k_routed(st: &AppState, pcm16k: &[u8]) -> anyhow::Result<String> {
+    let cfg = st.omni.snapshot_config().await;
+    let has_sys_asr = st.core.audio.has_system_asr().await;
+    let want_system = cfg.asr_provider == "system" || st.core.audio.use_system_asr();
+
+    if want_system {
+        if has_sys_asr {
+            return st.core.audio.transcribe_system_asr(pcm16k).await;
+        }
+        if st.omni.has_cloud_asr_configured().await {
+            return st.omni.transcribe_pcm16k(pcm16k).await;
+        }
+        anyhow::bail!("当前未检测到本机系统离线语音识别引擎（需在 macOS/iOS 原生 App 中运行），请切换到 DeepSeek 或其他云端 ASR");
+    }
+
+    // Honor explicit BENI_ASR_URL override when user has not explicitly picked an ASR provider.
+    if !cfg.asr_provider_explicit && st.core.config.read().await.asr_url.is_some() {
+        return st
+            .core
+            .transcribe_audio(pcm16k_wav_bytes(pcm16k), "audio/wav")
+            .await;
+    }
+
+    if st.omni.has_cloud_asr_configured().await {
+        return st.omni.transcribe_pcm16k(pcm16k).await;
+    }
+    if has_sys_asr {
+        return st.core.audio.transcribe_system_asr(pcm16k).await;
+    }
+    // Fall back to legacy BENI_ASR_URL if configured; otherwise return provider-specific error.
+    let wav = pcm16k_wav_bytes(pcm16k);
+    match st.core.transcribe_audio(wav, "audio/wav").await {
+        Ok(t) => Ok(t),
+        Err(_) => st.omni.transcribe_pcm16k(pcm16k).await,
+    }
+}
+
+fn pcm16k_wav_bytes(pcm16k: &[u8]) -> Vec<u8> {
+    let len = pcm16k.len() as u32;
+    let mut w = Vec::with_capacity(44 + pcm16k.len());
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&36u32.saturating_add(len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&16_000u32.to_le_bytes());
+    w.extend_from_slice(&32_000u32.to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&len.to_le_bytes());
+    w.extend_from_slice(pcm16k);
+    w
+}
+
+pub(crate) fn attach_speaker_meta(val: &mut Value, speaker: Option<&SpeakerMatchInfo>) {
+    let Some(sp) = speaker else {
+        return;
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    obj.insert("voiceprint_mode".into(), json!(sp.mode.as_str()));
+    obj.insert("speaker_matched".into(), json!(sp.matched));
+    obj.insert("speaker_id".into(), json!(sp.speaker_id));
+    obj.insert("speaker_name".into(), json!(sp.speaker_name));
+    obj.insert("speaker_role".into(), json!(sp.speaker_role));
+    obj.insert("speaker_score".into(), json!(sp.score));
+    obj.insert("voiceprint_threshold".into(), json!(sp.threshold));
+    if sp.empty_whitelist_bypass {
+        obj.insert("empty_whitelist_bypass".into(), json!(true));
+    }
+}
+
+pub(crate) fn speaker_blocked_response(transcript: &str, vp: &SpeakerMatchInfo) -> Value {
+    let mut v = json!({
+        "ok": true,
+        "action": "ignored_non_whitelist",
+        "transcript": transcript,
+        "dsh_dispatched": false,
+    });
+    attach_speaker_meta(&mut v, Some(vp));
+    v
+}
+
+async fn decode_request_pcm16k(mime: &str, body: &[u8]) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
+    if mime.contains("audio/pcm") || mime.contains("audio/l16") {
+        Ok(body.to_vec())
+    } else {
+        transcode_bytes_to_pcm16k(body)
+            .await
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("音频转码 16kHz PCM 失败: {e:#}")))
+    }
 }
 
 async fn post_voice_audio(
@@ -630,26 +841,68 @@ async fn post_voice_audio(
         .unwrap_or("audio/webm");
 
     let mut pcm16k_opt: Option<Vec<u8>> = None;
-    let text = if st.omni.is_configured().await {
-        let pcm16k = if mime.contains("audio/pcm") || mime.contains("audio/l16") {
-            body.to_vec()
-        } else {
-            transcode_bytes_to_pcm16k(&body)
-                .await
-                .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("音频转码 16kHz PCM 失败: {e:#}")))?
-        };
-        let transcript = st
-            .omni
-            .transcribe_pcm16k(&pcm16k)
-            .await
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("Qwen 语音转写失败: {e:#}")))?;
+    let omni_cfg = st.omni.snapshot_config().await;
+    let force_legacy_asr_url = !omni_cfg.asr_provider_explicit
+        && omni_cfg.asr_provider != "system"
+        && !st.core.audio.use_system_asr()
+        && st.core.config.read().await.asr_url.is_some();
+    let can_route_pcm = !force_legacy_asr_url
+        && (st.core.audio.has_system_asr().await || st.omni.has_cloud_asr_configured().await);
+
+    let vp_active = st.voiceprint.is_active();
+    if can_route_pcm || vp_active {
+        let pcm16k = decode_request_pcm16k(mime, &body).await?;
         pcm16k_opt = Some(pcm16k);
-        transcript
+    }
+
+    let speaker = if vp_active {
+        if let Some(ref pcm16k) = pcm16k_opt {
+            let vp = st.voiceprint.verify_pcm16k(pcm16k, true, "live");
+            if !vp.allowed && !vp.fast_stop_exempt {
+                tracing::info!(
+                    bytes = body.len(),
+                    score = vp.score,
+                    threshold = vp.threshold,
+                    latency_ms = vp.latency_ms,
+                    action = "ignored_non_whitelist",
+                    "Blocked non-whitelisted voice before ASR"
+                );
+                return Ok(Json(speaker_blocked_response("", &vp)));
+            }
+            Some(vp)
+        } else {
+            None
+        }
     } else {
-        st.core
-            .transcribe_audio(body.to_vec(), mime)
-            .await
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?
+        None
+    };
+
+    let was_speaking =
+        st.core.audio.speaking_or_recently_spoke(1500) || st.core.audio.has_active_stream().await;
+
+    let text_res = if can_route_pcm {
+        let pcm16k = pcm16k_opt.as_deref().unwrap_or(&[]);
+        transcribe_pcm16k_routed(&st, pcm16k).await
+    } else {
+        st.core.transcribe_audio(body.to_vec(), mime).await
+    };
+    let text = match text_res {
+        Ok(t) => t,
+        Err(e) => {
+            let err_s = format!("{e:#}");
+            let req_mode = q.mode.as_deref().unwrap_or(&omni_cfg.wake_mode);
+            if req_mode != "manual"
+                && (err_s.contains("未识别到有效语音内容") || err_s.contains("录音太短"))
+            {
+                return Ok(Json(json!({
+                    "ok": true,
+                    "action": "ignored_noise",
+                    "transcript": "",
+                    "dsh_dispatched": false
+                })));
+            }
+            return Err(api_err(StatusCode::BAD_REQUEST, format!("语音识别失败: {err_s}")));
+        }
     };
 
     process_voice_transcript(
@@ -659,14 +912,16 @@ async fn post_voice_audio(
         TranscriptOptions {
             query: q,
             via_aec: false,
+            was_speaking,
             spoken: None,
             bytes: body.len(),
+            speaker,
         },
     )
     .await
 }
 
-fn echoes(text: &str, spoken: &str) -> bool {
+pub(crate) fn echoes(text: &str, spoken: &str) -> bool {
     let normalize = |s: &str| {
         s.chars()
             .filter(|c| c.is_alphanumeric())
@@ -679,11 +934,19 @@ fn echoes(text: &str, spoken: &str) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
-    if b.contains(&a) {
-        return true;
-    }
     let a: Vec<_> = a.chars().collect();
     let b: Vec<_> = b.chars().collect();
+    // For very short utterances (<=3 chars like "停下", "等一下", "不是", "为什么"), only treat as
+    // echo if it matches the entire spoken sentence — never drop a short barge-in command simply
+    // because those 2–3 characters happen to appear somewhere inside a long Beni paragraph!
+    if a.len() <= 3 {
+        return a == b;
+    }
+    let a_str: String = a.iter().collect();
+    let b_str: String = b.iter().collect();
+    if b_str.contains(&a_str) {
+        return true;
+    }
     // Minimum edit distance to a contiguous span of the spoken utterance.
     let mut row = vec![0usize; b.len() + 1];
     for (i, x) in a.iter().enumerate() {
@@ -701,8 +964,207 @@ fn echoes(text: &str, spoken: &str) -> bool {
 pub(crate) struct TranscriptOptions<'a> {
     pub query: VoiceAudioQuery,
     pub via_aec: bool,
+    pub was_speaking: bool,
     pub spoken: Option<&'a [String; 2]>,
     pub bytes: usize,
+    pub speaker: Option<SpeakerMatchInfo>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SpeechStopMatch {
+    None,
+    StopOnly,
+    StopAndCommand(String),
+}
+
+pub(crate) fn parse_speech_stop_utterance(
+    text: &str,
+    wake_words: &[String],
+    speaking_and_stationary: bool,
+) -> SpeechStopMatch {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+        return SpeechStopMatch::None;
+    }
+    // Strip optional leading wake word (e.g. "班尼，别讲了" / "Beni 停下")
+    let body = match match_wake_word(trimmed, wake_words) {
+        WakeMatch::WakeWithCommand(cmd) => cmd,
+        WakeMatch::WakeOnly => return SpeechStopMatch::None,
+        WakeMatch::NoMatch => trimmed.to_string(),
+    };
+    let clean = body
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '。' | '.' | '！' | '!' | '？' | '?' | '、' | '；' | ';'))
+        .trim();
+    if clean.is_empty() {
+        return SpeechStopMatch::None;
+    }
+    let lower = clean.to_lowercase();
+
+    // Always-unambiguous speech-only stop phrases (never lock robot into PAUSED)
+    const ALWAYS_SPEECH_STOP: &[&str] = &[
+        "好了别说了", "好了别讲了", "算了别说了", "算了别讲了", "行了别说了", "行了别讲了",
+        "不要再说了", "不要再讲了", "别再说了", "别再讲了", "别说了", "别讲了", "不要说了",
+        "不要讲了", "不用说了", "不用讲了", "先别说", "先别讲", "别念了", "不要念了",
+        "安静点", "安静一下", "安静", "闭嘴", "stop talking", "shut up", "be quiet",
+    ];
+    // Contextual speech-stop phrases ONLY while Beni is actively speaking and NOT moving
+    // (explicit emergency stops like "急停", "别动", "别走", "住手", "freeze", "halt", "estop"
+    // are intentionally excluded so they ALWAYS trigger immediate emergency_stop / PAUSED!).
+    const SPEAKING_ONLY_STOP: &[&str] = &[
+        "先停一下", "停一下", "暂停一下", "停下来", "停下", "停止", "暂停", "先停",
+        "别讲", "别说", "好了好了", "够了", "可以了", "行了", "stop", "pause", "停",
+    ];
+
+    let mut matched_rest: Option<String> = None;
+    for kw in ALWAYS_SPEECH_STOP
+        .iter()
+        .chain(if speaking_and_stationary { SPEAKING_ONLY_STOP } else { &[] }.iter())
+    {
+        if lower == *kw {
+            return SpeechStopMatch::StopOnly;
+        }
+        if let Some(rest) = lower.strip_prefix(kw) {
+            // Preserve original casing from `clean` for any follow-up command
+            let rest_orig = clean.get(kw.len()..).unwrap_or(rest);
+            let rest_trimmed = rest_orig
+                .trim_matches(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '。' | '.' | '！' | '!' | '？' | '?' | '、' | '吧' | '啊' | '呀' | '嘛' | '了'))
+                .trim();
+            if rest_trimmed.is_empty() {
+                return SpeechStopMatch::StopOnly;
+            }
+            if rest_trimmed.chars().count() >= 2 {
+                matched_rest = Some(rest_trimmed.to_string());
+                break;
+            }
+        }
+    }
+    match matched_rest {
+        Some(cmd) => SpeechStopMatch::StopAndCommand(cmd),
+        None => SpeechStopMatch::None,
+    }
+}
+
+pub(crate) fn spawn_cancel_dsh_mailbox(dsh: Arc<DshManager>) {
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(600),
+            dsh.proxy_console(Method::POST, "cancel", None, b"{}".to_vec()),
+        )
+        .await;
+    });
+}
+
+async fn sync_dsh_mailbox_for_cfg(dsh: &Arc<DshManager>, cfg: &crate::omni_realtime::OmniConfig) {
+    if !dsh.status(vec![]).await.console_ready {
+        return;
+    }
+    let body = json!({
+        "ttlSecs": cfg.mailbox_ttl_secs,
+        "idleCoalesceMs": cfg.mailbox_idle_coalesce_ms,
+    });
+    let bytes = serde_json::to_vec(&body).unwrap_or_default();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        dsh.proxy_console(Method::POST, "mailbox/config", None, bytes),
+    )
+    .await;
+}
+
+async fn peek_dsh_context_for_gatekeeper(dsh: &Arc<DshManager>) -> (bool, Vec<GatekeeperMainTurn>) {
+    if !dsh.status(vec![]).await.console_ready {
+        return (false, Vec::new());
+    }
+    let Ok(Ok((status, _, bytes))) = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        dsh.proxy_console(Method::GET, "state", None, Vec::new()),
+    )
+    .await
+    else {
+        return (false, Vec::new());
+    };
+    if !status.is_success() {
+        return (false, Vec::new());
+    }
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+        return (false, Vec::new());
+    };
+    let running = val.get("running").and_then(Value::as_bool).unwrap_or(false);
+    let mut turns = Vec::new();
+    if let Some(arr) = val.get("recentTurns").and_then(Value::as_array) {
+        for item in arr {
+            let role = item
+                .get("role")
+                .and_then(Value::as_str)
+                .map(|r| if r == "assistant" { "beni" } else { r })
+                .unwrap_or("user");
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                continue;
+            }
+            let ts_ms = item
+                .get("tsMs")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis().max(0) as u64);
+            let speaker = item
+                .get("speaker")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            turns.push(GatekeeperMainTurn {
+                ts_ms,
+                role: role.to_string(),
+                speaker,
+                text: text.chars().take(240).collect(),
+            });
+        }
+    }
+    (running, turns)
+}
+
+async fn fetch_dsh_mailbox_status(
+    dsh: &Arc<DshManager>,
+    cfg: &crate::omni_realtime::OmniConfig,
+) -> Value {
+    if dsh.status(vec![]).await.console_ready {
+        if let Ok(Ok((status, _, bytes))) = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            dsh.proxy_console(Method::GET, "mailbox", None, Vec::new()),
+        )
+        .await
+        {
+            if status.is_success() {
+                if let Ok(mut val) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("online".into(), json!(true));
+                    }
+                    return val;
+                }
+            }
+        }
+    }
+    json!({
+        "online": false,
+        "pendingCount": 0,
+        "pending": [],
+        "config": {
+            "ttlSecs": cfg.mailbox_ttl_secs,
+            "idleCoalesceMs": cfg.mailbox_idle_coalesce_ms,
+            "maxBuffered": 12
+        },
+        "stats": {
+            "enqueued": 0,
+            "flushedTurns": 0,
+            "coalescedUtterances": 0,
+            "droppedExpired": 0,
+            "droppedOverflow": 0,
+            "preemptions": 0
+        }
+    })
 }
 
 pub(crate) async fn process_voice_transcript(
@@ -714,33 +1176,162 @@ pub(crate) async fn process_voice_transcript(
     let TranscriptOptions {
         query: q,
         via_aec,
+        was_speaking,
         spoken,
         bytes,
+        speaker: precomputed_speaker,
     } = opts;
-    if via_aec && spoken.is_some_and(|texts| texts.iter().any(|s| echoes(&text, s))) {
+    let speaker = match precomputed_speaker {
+        Some(sp) => Some(sp),
+        None if st.voiceprint.is_active() => pcm16k_opt
+            .as_deref()
+            .map(|pcm| st.voiceprint.verify_pcm16k(pcm, true, "live")),
+        None => None,
+    };
+    let with_speaker = |mut v: Value| -> Json<Value> {
+        attach_speaker_meta(&mut v, speaker.as_ref());
+        Json(v)
+    };
+
+    let omni_cfg = st.omni.snapshot_config().await;
+    let eff_wakes = omni_cfg.effective_wake_words();
+    let is_urgent_stop_cmd = crate::core::BeniCore::is_real_fast_stop_utterance(&text)
+        || parse_speech_stop_utterance(&text, &eff_wakes, true) != SpeechStopMatch::None;
+    if via_aec
+        && !is_urgent_stop_cmd
+        && spoken.is_some_and(|texts| texts.iter().any(|s| echoes(&text, s)))
+    {
         st.core
             .audio
             .false_barge_suspects
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Ok(Json(
+        return Ok(with_speaker(
             json!({"ok":true,"action":"ignored_echo","transcript":text,"dsh_dispatched":false}),
         ));
     }
-    let omni_cfg = st.omni.snapshot_config().await;
+
+    // Strict household speaker whitelist gate (BENI-27):
+    // Runs BEFORE speech-stop, wake-word, and main-brain DSH dispatch so strangers cannot control
+    // Beni. When `fast_stop_exempt` is enabled, emergency stop phrases ("停下"/"别动") still pass!
+    if let Some(ref vp) = speaker {
+        if !vp.allowed {
+            if vp.fast_stop_exempt && crate::core::BeniCore::is_real_fast_stop_utterance(&text) {
+                tracing::warn!(
+                    bytes,
+                    transcript = %text,
+                    score = vp.score,
+                    threshold = vp.threshold,
+                    "Emergency fast-stop exempted from speaker whitelist"
+                );
+                let res = st
+                    .core
+                    .handle_voice_utterance(&text, "fast-stop-exempt", ClientRole::ChildSurface)
+                    .await
+                    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+                spawn_cancel_dsh_mailbox(st.dsh.clone());
+                return Ok(with_speaker(json!({
+                    "ok": true,
+                    "action": "fast_stop",
+                    "fast_stop_exempt": true,
+                    "transcript": text,
+                    "dsh_dispatched": false,
+                    "data": res
+                })));
+            }
+            tracing::info!(
+                bytes,
+                transcript = %text,
+                score = vp.score,
+                threshold = vp.threshold,
+                latency_ms = vp.latency_ms,
+                action = "ignored_non_whitelist",
+                "Voice utterance rejected by speaker whitelist"
+            );
+            return Ok(Json(speaker_blocked_response(&text, vp)));
+        }
+    }
+
+    let speaker_name_opt = speaker.as_ref().and_then(|s| s.speaker_name.as_deref());
+    let speaker_label: &str = speaker_name_opt.unwrap_or("child-mic");
+    let speaker_id_opt = speaker.as_ref().and_then(|s| s.speaker_id.as_deref());
+    let speaker_role_opt = speaker.as_ref().and_then(|s| s.speaker_role.as_deref());
+    let speaker_score_opt = speaker.as_ref().filter(|s| s.matched).map(|s| s.score);
+
     let mode = q.mode.as_deref().unwrap_or(&omni_cfg.wake_mode);
     let already_awake = q.awake.unwrap_or(false);
+    let beni_speaking_now = was_speaking
+        || spoken.is_some()
+        || st.core.audio.speaking_or_recently_spoke(1200)
+        || st.core.audio.has_active_stream().await;
+    let body_snapshot = st.core.body_state().await;
+    let active_goal_names: Vec<String> = body_snapshot
+        .active_goals
+        .iter()
+        .map(|g| g.skill.clone())
+        .collect();
+    let velocity_cms = body_snapshot
+        .digest
+        .get("velocity_cms")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let robot_moving_now = velocity_cms.abs() > 2
+        || body_snapshot.active_goals.iter().any(|g| {
+            g.resources
+                .iter()
+                .any(|r| matches!(r.as_str(), "drive" | "motion" | "gimbal" | "legs" | "base"))
+        });
 
-    // Check fast-stop keywords unconditionally before wake-word gating (using hardened matcher
+    // Check explicit speech-only stop ("别讲了", "别说了", "安静", or "停下"/"停一下" while speaking & stationary)
+    // BEFORE motion fast-stop so telling Beni to stop a story never locks the robot into PAUSED!
+    let mut text = text;
+    let mut speech_was_stopped = false;
+    match parse_speech_stop_utterance(
+        &text,
+        &eff_wakes,
+        beni_speaking_now && !robot_moving_now,
+    ) {
+        SpeechStopMatch::StopOnly => {
+            let prev_spoken = st.core.audio.cancel(None).await;
+            st.core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
+            st.core.set_led_auto_preset("listening_cyan").await;
+            tracing::info!(
+                bytes,
+                mode,
+                speaker = speaker_label,
+                transcript = %text,
+                action = "stopped_speaking",
+                "User asked Beni to stop speaking (audio cancelled without PAUSED lock)"
+            );
+            return Ok(with_speaker(json!({
+                "ok": true,
+                "action": "stopped_speaking",
+                "transcript": text,
+                "spoken_text": prev_spoken,
+                "awake_secs": omni_cfg.awake_window_secs,
+                "dsh_dispatched": false
+            })));
+        }
+        SpeechStopMatch::StopAndCommand(cmd) => {
+            let _ = st.core.audio.cancel(None).await;
+            st.core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
+            speech_was_stopped = true;
+            text = cmd;
+        }
+        SpeechStopMatch::None => {}
+    }
+
+    // Check motion fast-stop keywords unconditionally before wake-word gating (using hardened matcher
     // that rejects multi-comma ASR hotword dumps).
     let looks_like_stop = crate::core::BeniCore::is_real_fast_stop_utterance(&text);
 
     if looks_like_stop {
         let res = st
             .core
-            .handle_voice_utterance(&text, "child-mic", ClientRole::ChildSurface)
+            .handle_voice_utterance(&text, speaker_label, ClientRole::ChildSurface)
             .await
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
-        return Ok(Json(json!({
+        spawn_cancel_dsh_mailbox(st.dsh.clone());
+        return Ok(with_speaker(json!({
             "ok": true,
             "action": "fast_stop",
             "transcript": text,
@@ -755,8 +1346,8 @@ pub(crate) async fn process_voice_transcript(
         && omni_cfg.mute_while_speaking
         && st.core.audio.speaking_or_recently_spoke(850)
     {
-        tracing::info!(bytes, mode, awake = already_awake, transcript = %text, action = "ignored_echo", "Voice audio filtered");
-        return Ok(Json(json!({
+        tracing::info!(bytes, mode, awake = already_awake, speaker = speaker_label, transcript = %text, action = "ignored_echo", "Voice audio filtered");
+        return Ok(with_speaker(json!({
             "ok": true,
             "action": "ignored_echo",
             "transcript": text,
@@ -764,7 +1355,8 @@ pub(crate) async fn process_voice_transcript(
         })));
     }
 
-    // 2) Drop single-syllable ambient noise / breathing blips OR exact self-echo of short wake_reply_text
+    // 2) Drop single-syllable ambient noise / sighs / breathing blips, exact self-echo of short wake_reply_text,
+    //    and passive backchannel reactions while Beni is speaking (never interrupt a story on a sigh or "嗯嗯"!)
     if mode != "manual" {
         let meaningful: String = text
             .chars()
@@ -778,48 +1370,111 @@ pub(crate) async fn process_voice_transcript(
             .collect::<String>()
             .to_lowercase();
         let is_wake_reply_echo = !wake_reply_clean.is_empty() && lower_m == wake_reply_clean;
+        let is_speaking_backchannel = beni_speaking_now
+            && matches!(
+                lower_m.as_str(),
+                "好" | "好的" | "好吧" | "行" | "行吧" | "对" | "对的" | "是的"
+                    | "是吗" | "真的吗" | "这样啊" | "原来如此" | "哦哦" | "嗯嗯嗯"
+                    | "哎呀" | "哎哟" | "哈哈" | "哈哈哈" | "呵呵" | "嘻嘻"
+                    | "ok" | "okay" | "yeah" | "yep" | "uhhuh" | "haha"
+            );
         let is_filler_blip = meaningful.chars().count() <= 1
             || is_wake_reply_echo
+            || is_speaking_backchannel
             || matches!(
                 lower_m.as_str(),
-                "嗯" | "嗯嗯" | "啊" | "啊啊" | "哦" | "呃" | "哼" | "哈" | "喂"
+                "嗯" | "嗯嗯" | "啊" | "啊啊" | "哦" | "哦哦" | "呃" | "呃呃" | "哼" | "哈" | "喂" | "哎" | "唉"
                     | "uh" | "um" | "hm" | "hmm" | "un" | "en" | "er" | "ah" | "eh" | "oh" | "mm" | "mhm" | "ha"
             );
         if is_filler_blip {
-            tracing::info!(bytes, mode, awake = already_awake, transcript = %text, action = if is_wake_reply_echo { "ignored_echo" } else { "ignored_noise" }, "Voice audio filtered");
-            return Ok(Json(json!({
+            let action = if is_wake_reply_echo {
+                "ignored_echo"
+            } else if is_speaking_backchannel {
+                "ignored_backchannel"
+            } else {
+                "ignored_noise"
+            };
+            let gk_rec = if is_speaking_backchannel {
+                let dec = GatekeeperDecision {
+                    action: GatekeeperAction::Backchannel,
+                    tone: "开心".into(),
+                    confidence: 0.96,
+                    reason: "播报中简短附和".into(),
+                    backend: "fast_track".into(),
+                    model: "deterministic".into(),
+                    latency_ms: 0,
+                    fast_track: true,
+                    fallback: false,
+                    transcript_override: None,
+                };
+                let rec = st
+                    .core
+                    .gatekeeper
+                    .record_decision(
+                        &text,
+                        speaker_name_opt,
+                        speaker_role_opt,
+                        &dec,
+                        omni_cfg.gatekeeper_window_secs,
+                    )
+                    .await;
+                st.core
+                    .broadcast_ws(json!({ "type": "gatekeeper_decision", "data": &rec }));
+                Some(rec)
+            } else {
+                None
+            };
+            tracing::info!(bytes, mode, awake = already_awake, speaker = speaker_label, transcript = %text, action, "Voice audio filtered");
+            let mut resp = json!({
                 "ok": true,
-                "action": if is_wake_reply_echo { "ignored_echo" } else { "ignored_noise" },
+                "action": action,
                 "transcript": text,
                 "dsh_dispatched": false
-            })));
+            });
+            if let Some(rec) = gk_rec {
+                resp["gatekeeper"] = json!(rec);
+            }
+            return Ok(with_speaker(resp));
         }
     }
 
     // Allow natural follow-up without re-saying "Hi Beni" while Beni is speaking OR within
     // `awake_window_secs` right after Beni finishes speaking (unless robot was paused by stop).
-    let body_paused = st.core.body_state().await.mode == beni_protocol::BodyMode::Paused;
+    let body_paused = body_snapshot.mode == beni_protocol::BodyMode::Paused;
     let recently_spoke = !body_paused
-        && st
-            .core
-            .audio
-            .speaking_or_recently_spoke(omni_cfg.awake_window_secs.saturating_mul(1000));
+        && (speech_was_stopped
+            || st
+                .core
+                .audio
+                .speaking_or_recently_spoke(omni_cfg.awake_window_secs.saturating_mul(1000)));
     let effective_awake = already_awake || recently_spoke;
 
-    // Wake-word gate when in hands-free `wake_word` mode
-    let dispatch_text = if mode == "wake_word" {
-        match match_wake_word(&text, &omni_cfg.wake_words) {
+    // Wake-word gate (with 3rd-person Beni mention guard so "班尼刚才充了一会儿…" passes to Gatekeeper
+    // instead of blindly fast-tracking as a wake command!)
+    let mut explicit_wake_matched = false;
+    let mut dispatch_text = if mode == "wake_word" {
+        match match_wake_word(&text, &eff_wakes) {
             WakeMatch::NoMatch if !effective_awake => {
+                st.core
+                    .gatekeeper
+                    .note_ambient_utterance(
+                        speaker_name_opt,
+                        speaker_role_opt,
+                        &text,
+                        omni_cfg.gatekeeper_window_secs,
+                    )
+                    .await;
                 tracing::info!(
                     bytes,
                     mode,
                     awake = effective_awake,
+                    speaker = speaker_label,
                     transcript = %text,
-                    wake_words = ?omni_cfg.wake_words,
+                    wake_words = ?eff_wakes,
                     action = "ignored_no_wake",
                     "Voice audio did not match wake word"
                 );
-                return Ok(Json(json!({
+                return Ok(with_speaker(json!({
                     "ok": true,
                     "action": "ignored_no_wake",
                     "transcript": text,
@@ -828,9 +1483,10 @@ pub(crate) async fn process_voice_transcript(
             }
             WakeMatch::NoMatch => text.clone(),
             WakeMatch::WakeOnly => {
-                tracing::info!(bytes, mode, awake = already_awake, transcript = %text, action = "woke_up", "Hands-free wake word matched");
-                // Instant non-blocking physical wake cue: cyan ring + gentle nod + 15ms happy chime (or optional short reply)
-                st.core.set_led_preset("listening_cyan").await;
+                tracing::info!(bytes, mode, awake = already_awake, speaker = speaker_label, transcript = %text, action = "woke_up", "Hands-free wake word matched");
+                // Instant non-blocking physical wake cue: crisp cyan-white bloom + gentle nod + 15ms happy chime
+                st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+                st.core.set_led_auto_preset("listening_cyan").await;
                 let _ = st
                     .core
                     .start_goal(
@@ -857,7 +1513,7 @@ pub(crate) async fn process_voice_transcript(
                         let _ = core_ack.play_sfx(1).await;
                     }
                 });
-                return Ok(Json(json!({
+                return Ok(with_speaker(json!({
                     "ok": true,
                     "action": "woke_up",
                     "transcript": text,
@@ -865,30 +1521,254 @@ pub(crate) async fn process_voice_transcript(
                     "dsh_dispatched": false
                 })));
             }
-            WakeMatch::WakeWithCommand(cmd) => cmd,
+            WakeMatch::WakeWithCommand(cmd) => {
+                if omni_cfg.gatekeeper_enabled
+                    && is_third_person_robot_mention(&text, &omni_cfg.robot_name)
+                {
+                    // Third-person reference to robot ("班尼刚才充了一会儿…") -> let Gatekeeper judge!
+                    text.clone()
+                } else {
+                    if !speech_was_stopped {
+                        st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+                    }
+                    explicit_wake_matched = true;
+                    cmd
+                }
+            }
+        }
+    } else if mode == "continuous" {
+        match match_wake_word(&text, &eff_wakes) {
+            WakeMatch::WakeOnly => {
+                tracing::info!(bytes, mode, awake = already_awake, speaker = speaker_label, transcript = %text, action = "woke_up", "Continuous mode wake-only matched");
+                st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+                st.core.set_led_auto_preset("listening_cyan").await;
+                let _ = st
+                    .core
+                    .start_goal(
+                        "voice-wake",
+                        ClientRole::Agent,
+                        "gesture",
+                        json!({ "kind": "nod", "duration_ms": 650 }),
+                    )
+                    .await;
+                let core_ack = st.core.clone();
+                let omni_ack = st.omni.clone();
+                let ack_text = omni_cfg.wake_reply_text.clone();
+                tokio::spawn(async move {
+                    if ack_text.trim().is_empty() {
+                        let _ = core_ack.play_sfx(1).await;
+                    } else if let (Some(sess), Ok(pcm)) = (
+                        core_ack.current_session().await,
+                        omni_ack.cached_wake_ack_pcm24k(&ack_text).await,
+                    ) {
+                        if core_ack.audio.play_pcm24k_wake_ack(&sess, &pcm, &ack_text).await.is_err() {
+                            let _ = core_ack.play_sfx(1).await;
+                        }
+                    } else {
+                        let _ = core_ack.play_sfx(1).await;
+                    }
+                });
+                return Ok(with_speaker(json!({
+                    "ok": true,
+                    "action": "woke_up",
+                    "transcript": text,
+                    "awake_secs": omni_cfg.awake_window_secs,
+                    "dsh_dispatched": false
+                })));
+            }
+            WakeMatch::WakeWithCommand(cmd)
+                if !(omni_cfg.gatekeeper_enabled
+                    && is_third_person_robot_mention(&text, &omni_cfg.robot_name)) =>
+            {
+                if !speech_was_stopped {
+                    st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+                }
+                explicit_wake_matched = true;
+                cmd
+            }
+            _ => text.clone(),
         }
     } else {
         text.clone()
     };
+
+    // BENI-28 Independent Addressed-To-Beni Gatekeeper (fast-slow dual track):
+    // Keeps non-addressed family chatter completely isolated from the main DSH brain context!
+    let mut gatekeeper_record: Option<GatekeeperDecisionRecord> = None;
+    let mut cancel_speaking = speech_was_stopped || mode == "manual";
+    let mut mailbox_priority: &'static str = if speech_was_stopped { "preempt" } else { "normal" };
+    let mut gatekeeper_tone: Option<String> = None;
+
+    if mode != "manual" && omni_cfg.gatekeeper_enabled {
+        let decision = if explicit_wake_matched || speech_was_stopped {
+            let action = if speech_was_stopped || beni_speaking_now || robot_moving_now {
+                GatekeeperAction::InterruptAndDispatch
+            } else {
+                GatekeeperAction::Dispatch
+            };
+            GatekeeperDecision {
+                action,
+                tone: if speech_was_stopped { "严肃".into() } else { "平静".into() },
+                confidence: 0.99,
+                reason: if speech_was_stopped {
+                    "显式停止播报并转新指令".into()
+                } else {
+                    "唤醒词 0ms 直通".into()
+                },
+                backend: "fast_track".into(),
+                model: "deterministic".into(),
+                latency_ms: 0,
+                fast_track: true,
+                fallback: false,
+                transcript_override: None,
+            }
+        } else {
+            let (dsh_running, extra_main_turns) = peek_dsh_context_for_gatekeeper(&st.dsh).await;
+            let speaking_snip = if beni_speaking_now {
+                let st_audio = st.core.audio.status().await;
+                let snip: String = st_audio.current_text.trim().chars().take(80).collect();
+                if snip.is_empty() { None } else { Some(snip) }
+            } else {
+                None
+            };
+            st.core
+                .gatekeeper
+                .evaluate(
+                    &omni_cfg,
+                    GatekeeperEvalInput {
+                        utterance: &dispatch_text,
+                        speaker_name: speaker_name_opt,
+                        speaker_role: speaker_role_opt,
+                        wake_mode: mode,
+                        effective_awake,
+                        beni_speaking: beni_speaking_now,
+                        speaking_snippet: speaking_snip.as_deref(),
+                        active_goals: active_goal_names,
+                        dsh_running,
+                        extra_main_turns,
+                        pcm16k: pcm16k_opt.as_deref(),
+                    },
+                )
+                .await
+        };
+
+        let rec = st
+            .core
+            .gatekeeper
+            .record_decision(
+                &text,
+                speaker_name_opt,
+                speaker_role_opt,
+                &decision,
+                omni_cfg.gatekeeper_window_secs,
+            )
+            .await;
+        st.core
+            .broadcast_ws(json!({ "type": "gatekeeper_decision", "data": &rec }));
+
+        match decision.action {
+            GatekeeperAction::Ignore => {
+                tracing::info!(
+                    bytes,
+                    mode,
+                    speaker = speaker_label,
+                    transcript = %text,
+                    reason = %decision.reason,
+                    latency_ms = decision.latency_ms,
+                    backend = %decision.backend,
+                    action = "ignored_side_chat",
+                    "Gatekeeper filtered non-addressed side conversation (isolated from main DSH)"
+                );
+                return Ok(with_speaker(json!({
+                    "ok": true,
+                    "action": "ignored_side_chat",
+                    "transcript": text,
+                    "dsh_dispatched": false,
+                    "gatekeeper": rec
+                })));
+            }
+            GatekeeperAction::Backchannel => {
+                tracing::info!(
+                    bytes,
+                    mode,
+                    speaker = speaker_label,
+                    transcript = %text,
+                    reason = %decision.reason,
+                    latency_ms = decision.latency_ms,
+                    backend = %decision.backend,
+                    action = "ignored_backchannel",
+                    "Gatekeeper kept playback alive on appreciative backchannel"
+                );
+                return Ok(with_speaker(json!({
+                    "ok": true,
+                    "action": "ignored_backchannel",
+                    "transcript": text,
+                    "dsh_dispatched": false,
+                    "gatekeeper": rec
+                })));
+            }
+            GatekeeperAction::InterruptAndDispatch => {
+                cancel_speaking = true;
+                mailbox_priority = "preempt";
+                gatekeeper_tone = Some(decision.tone.clone());
+                if dispatch_text.trim().is_empty() {
+                    if let Some(ref ov) = decision.transcript_override {
+                        dispatch_text = ov.clone();
+                    }
+                }
+                gatekeeper_record = Some(rec);
+            }
+            GatekeeperAction::Dispatch => {
+                // Gatekeeper already filtered pure BACKCHANNEL ("嗯嗯"/"讲得真好"/"继续讲") above.
+                // If Beni is actively speaking when a real question or command is dispatched, preempt
+                // cleanly so the main brain answers directly instead of emitting `[CONTINUE]`!
+                if beni_speaking_now {
+                    cancel_speaking = true;
+                    mailbox_priority = "preempt";
+                } else {
+                    cancel_speaking = false;
+                    mailbox_priority = "normal";
+                }
+                gatekeeper_tone = Some(decision.tone.clone());
+                if dispatch_text.trim().is_empty() {
+                    if let Some(ref ov) = decision.transcript_override {
+                        dispatch_text = ov.clone();
+                    }
+                }
+                gatekeeper_record = Some(rec);
+            }
+        }
+    }
 
     let want_dsh_prompt = q.dispatch.as_deref() == Some("dsh");
     // IMPORTANT: When dispatching via DSH Console `/prompt`, suppress the redundant UDS `utterance`
     // Wake event so the agent NEVER receives the same voice instruction twice!
     let res = st
         .core
-        .handle_voice_utterance_ex(
+        .handle_voice_utterance_full(
             &dispatch_text,
-            "child-mic",
+            speaker_label,
             ClientRole::ChildSurface,
             !want_dsh_prompt,
+            cancel_speaking,
         )
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
 
     let is_fast_stop = res.get("action").and_then(Value::as_str) == Some("fast_stop");
+    if is_fast_stop {
+        spawn_cancel_dsh_mailbox(st.dsh.clone());
+    } else {
+        st.core
+            .gatekeeper
+            .note_main_turn("user", speaker_name_opt, &dispatch_text)
+            .await;
+    }
     let mut dsh_dispatched = false;
     let mut layered_ack: Option<String> = None;
     let mut delegated_task: Option<String> = None;
+    let mut mailbox_ack: Option<Value> = None;
+    let received_at_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
 
     if !is_fast_stop {
         let tz_opt = q
@@ -906,6 +1786,9 @@ pub(crate) async fn process_voice_transcript(
             let dsh_bg = st.dsh.clone();
             let cfg_bg = omni_cfg.clone();
             let tz_bg = tz_opt.clone();
+            let sp_bg = speaker.clone();
+            let tone_bg = gatekeeper_tone.clone();
+            let prio_bg = mailbox_priority;
             let pcm_for_front = pcm16k_opt.clone();
             match st
                 .omni
@@ -916,7 +1799,30 @@ pub(crate) async fn process_voice_transcript(
                     move |worker_task| {
                         tokio::spawn(async move {
                             sync_dsh_model_for_cfg(&dsh_bg, &cfg_bg).await;
-                            let mut prompt_obj = json!({ "text": worker_task });
+                            let mut prompt_obj = json!({
+                                "text": worker_task,
+                                "source": "voice",
+                                "priority": prio_bg,
+                                "receivedAtMs": received_at_ms,
+                            });
+                            if let Some(ref tone) = tone_bg {
+                                prompt_obj["tone"] = json!(tone);
+                            }
+                            if let Some(ref sp) = sp_bg {
+                                if let Some(ref name) = sp.speaker_name {
+                                    prompt_obj["speaker"] = json!(name);
+                                    prompt_obj["speakerName"] = json!(name);
+                                }
+                                if let Some(ref id) = sp.speaker_id {
+                                    prompt_obj["speakerId"] = json!(id);
+                                }
+                                if let Some(ref role) = sp.speaker_role {
+                                    prompt_obj["speakerRole"] = json!(role);
+                                }
+                                if sp.matched {
+                                    prompt_obj["speakerScore"] = json!(sp.score);
+                                }
+                            }
                             if let Some(tz) = tz_bg {
                                 prompt_obj["timeZone"] = json!(tz);
                             }
@@ -959,23 +1865,69 @@ pub(crate) async fn process_voice_transcript(
             }
             if want_dsh_prompt {
                 sync_dsh_model_for_cfg(&st.dsh, &omni_cfg).await;
-                let mut prompt_obj = json!({ "text": dispatch_text });
+                let mut prompt_obj = json!({
+                    "text": dispatch_text,
+                    "source": "voice",
+                    "priority": mailbox_priority,
+                    "receivedAtMs": received_at_ms,
+                });
+                if let Some(ref tone) = gatekeeper_tone {
+                    prompt_obj["tone"] = json!(tone);
+                }
+                if let Some(ref sp) = speaker {
+                    if let Some(ref name) = sp.speaker_name {
+                        prompt_obj["speaker"] = json!(name);
+                        prompt_obj["speakerName"] = json!(name);
+                    }
+                    if let Some(ref id) = sp.speaker_id {
+                        prompt_obj["speakerId"] = json!(id);
+                    }
+                    if let Some(ref role) = sp.speaker_role {
+                        prompt_obj["speakerRole"] = json!(role);
+                    }
+                    if sp.matched {
+                        prompt_obj["speakerScore"] = json!(sp.score);
+                    }
+                }
+                if !cancel_speaking && !speech_was_stopped {
+                    let audio_st = st.core.audio.status().await;
+                    if audio_st.speaking {
+                        let snippet: String = audio_st
+                            .current_text
+                            .trim()
+                            .chars()
+                            .take(100)
+                            .collect();
+                        prompt_obj["speakingText"] = json!(snippet);
+                    }
+                }
                 if let Some(tz) = tz_opt {
                     prompt_obj["timeZone"] = json!(tz);
                 }
                 let prompt_body = serde_json::to_vec(&prompt_obj).unwrap_or_default();
-                if let Ok((code, _, _)) = st
+                if let Ok((code, _, resp_bytes)) = st
                     .dsh
                     .proxy_console(Method::POST, "prompt", None, prompt_body)
                     .await
                 {
                     dsh_dispatched = code.is_success();
+                    if let Ok(parsed) = serde_json::from_slice::<Value>(&resp_bytes) {
+                        mailbox_ack = Some(parsed);
+                    }
                 }
                 // Fallback to UDS Wake event ONCE only if the console bridge wasn't reachable
                 if !dsh_dispatched {
                     let barge = res.get("barge_in_spoken").and_then(Value::as_str);
                     st.core
-                        .emit_voice_wake_event(&dispatch_text, "child-mic", ClientRole::ChildSurface, barge)
+                        .emit_voice_wake_event_with_speaker(
+                            &dispatch_text,
+                            speaker_label,
+                            ClientRole::ChildSurface,
+                            barge,
+                            speaker_id_opt,
+                            speaker_role_opt,
+                            speaker_score_opt,
+                        )
                         .await;
                 }
             }
@@ -987,15 +1939,18 @@ pub(crate) async fn process_voice_transcript(
         mode,
         arch = %omni_cfg.voice_architecture,
         awake = already_awake,
+        speaker = speaker_label,
+        speaker_score = ?speaker_score_opt,
         transcript = %text,
         command = %dispatch_text,
+        priority = mailbox_priority,
         dsh_dispatched,
         delegated = ?delegated_task,
         action = if is_fast_stop { "fast_stop" } else { "dispatched" },
         "Voice audio processed"
     );
 
-    Ok(Json(json!({
+    let mut response = json!({
         "ok": true,
         "action": if is_fast_stop { "fast_stop" } else { "dispatched" },
         "voice_architecture": omni_cfg.voice_architecture,
@@ -1006,7 +1961,14 @@ pub(crate) async fn process_voice_transcript(
         "awake_secs": omni_cfg.awake_window_secs,
         "dsh_dispatched": dsh_dispatched,
         "data": res
-    })))
+    });
+    if let Some(rec) = gatekeeper_record {
+        response["gatekeeper"] = json!(rec);
+    }
+    if let Some(mb) = mailbox_ack {
+        response["mailbox"] = mb;
+    }
+    Ok(with_speaker(response))
 }
 
 #[derive(Deserialize, Default)]
@@ -1024,7 +1986,8 @@ async fn post_voice_wake(State(st): State<Arc<AppState>>, body: Option<Json<Voic
 }
 pub(crate) async fn local_wake(st: &AppState) -> Json<Value> {
     let omni_cfg = st.omni.snapshot_config().await;
-    st.core.set_led_preset("listening_cyan").await;
+    st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+    st.core.set_led_auto_preset("listening_cyan").await;
     let _ = st
         .core
         .start_goal(
@@ -1105,14 +2068,9 @@ async fn post_voice_enroll(
     }
     let recommended_vad = (max_rms * 0.25).clamp(0.006, 0.032);
 
-    let transcript = if st.omni.is_configured().await {
-        st.omni
-            .transcribe_pcm16k(&pcm16k)
-            .await
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let transcript = transcribe_pcm16k_routed(&st, &pcm16k)
+        .await
+        .unwrap_or_default();
 
     let clean_word = transcript
         .trim()
@@ -1156,6 +2114,156 @@ async fn post_voice_enroll(
         "peak_rms": max_rms,
         "recommended_vad": recommended_vad,
         "data": updated
+    })))
+}
+
+async fn get_voice_speakers(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "data": st.voiceprint.public_status()
+    }))
+}
+
+async fn post_voice_speakers_config(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(patch): Json<VoiceprintConfigPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅调试角色可修改家庭成员声纹与白名单配置",
+        ));
+    }
+    let data = st
+        .voiceprint
+        .update_config(patch)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "ok": true, "data": data })))
+}
+
+#[derive(Deserialize, Default)]
+struct EnrollSpeakerQuery {
+    id: Option<String>,
+    name: Option<String>,
+    role: Option<String>,
+    replace: Option<bool>,
+}
+
+async fn post_voice_speakers_enroll(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<EnrollSpeakerQuery>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅调试角色可录入家庭成员声纹样本",
+        ));
+    }
+    let mime = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/pcm");
+    let pcm16k = decode_request_pcm16k(mime, &body).await?;
+    let name = q.name.as_deref().unwrap_or("");
+    let outcome = st
+        .voiceprint
+        .enroll_pcm16k(
+            q.id.as_deref(),
+            name,
+            q.role.as_deref(),
+            q.replace.unwrap_or(false),
+            &pcm16k,
+        )
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    tracing::info!(
+        member_id = %outcome.member.id,
+        member_name = %outcome.member.name,
+        sample_count = outcome.sample_count,
+        quality = outcome.quality_score,
+        voiced_ms = outcome.voiced_ms,
+        f0_hz = outcome.estimated_f0_hz,
+        "Enrolled household member voiceprint sample"
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "member": outcome.member,
+        "sample_count": outcome.sample_count,
+        "quality_score": outcome.quality_score,
+        "voiced_ms": outcome.voiced_ms,
+        "duration_ms": outcome.duration_ms,
+        "estimated_f0_hz": outcome.estimated_f0_hz,
+        "peak_rms": outcome.peak_rms,
+        "recommended_more_samples": outcome.recommended_more_samples,
+        "data": outcome.status
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateSpeakerBody {
+    name: Option<String>,
+    role: Option<String>,
+}
+
+async fn post_voice_speaker_update(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateSpeakerBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅调试角色可修改家庭成员声纹名称或角色",
+        ));
+    }
+    let data = st
+        .voiceprint
+        .update_member(&id, body.name.as_deref(), body.role.as_deref())
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "ok": true, "data": data })))
+}
+
+async fn delete_voice_speaker(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅调试角色可删除家庭成员声纹档案",
+        ));
+    }
+    let data = st
+        .voiceprint
+        .delete_member(&id)
+        .map_err(|e| api_err(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    Ok(Json(json!({ "ok": true, "data": data })))
+}
+
+async fn post_voice_speakers_verify(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _role = resolve_role(&headers, &st.core).await?;
+    let mime = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/pcm");
+    let pcm16k = decode_request_pcm16k(mime, &body).await?;
+    let res = st.voiceprint.verify_pcm16k(&pcm16k, true, "verify");
+    Ok(Json(json!({
+        "ok": true,
+        "data": res,
+        "status": st.voiceprint.public_status()
     })))
 }
 
@@ -1472,6 +2580,7 @@ async fn post_capture_toggle(
 #[derive(Deserialize)]
 struct SnapshotQuery {
     camera: Option<String>,
+    format: Option<String>,
 }
 
 async fn get_video_snapshot(
@@ -1500,6 +2609,17 @@ async fn get_video_stream(
 ) -> Response {
     let camera = q.camera.unwrap_or_else(|| "main".into());
     let (initial, rx) = st.core.subscribe_decoded_video(&camera).await;
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    if initial
+        .as_ref()
+        .is_none_or(|f| now_ms.saturating_sub(f.decoded_ms) > 1_500)
+    {
+        let core = st.core.clone();
+        let cam = camera.clone();
+        tokio::spawn(async move {
+            let _ = core.request_video_keyframe(Some(&cam)).await;
+        });
+    }
     let stream = futures_util::stream::unfold(
         (initial, Some(rx)),
         |(mut initial, mut rx_opt)| async move {
@@ -1522,13 +2642,37 @@ async fn get_video_stream(
         },
     );
 
+    // Apple WebKit's fetch() SubresourceLoader explicitly cancels `multipart/x-mixed-replace`
+    // responses with code -999; `?format=raw` serves identical length-delimited JPEG frames
+    // over `application/octet-stream` so WKWebView fetch ReadableStream works at full frame rate.
+    let content_type = if q.format.as_deref() == Some("raw") {
+        "application/octet-stream"
+    } else {
+        "multipart/x-mixed-replace; boundary=frame"
+    };
+
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "multipart/x-mixed-replace; boundary=frame")
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
         .header(header::PRAGMA, "no-cache")
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct KeyframeBody {
+    camera: Option<String>,
+}
+
+async fn post_video_keyframe(
+    State(st): State<Arc<AppState>>,
+    body: Option<Json<KeyframeBody>>,
+) -> Json<Value> {
+    let cam = body.and_then(|b| b.0.camera);
+    let requested = st.core.request_video_keyframe(cam.as_deref()).await;
+    Json(json!({ "ok": true, "requested": requested, "camera": cam.unwrap_or_else(|| "active".into()) }))
 }
 
 async fn get_odom(State(st): State<Arc<AppState>>) -> Json<Value> {
@@ -1650,6 +2794,129 @@ async fn post_dsh_stop(
     Ok(Json(json!({ "ok": true, "data": status })))
 }
 
+#[derive(Deserialize, Default)]
+struct VoiceSystemPatch {
+    use_system_tts: Option<bool>,
+    use_system_asr: Option<bool>,
+    system_tts_voice_name: Option<String>,
+    system_tts_voice_id: Option<String>,
+    system_tts_voice_quality: Option<String>,
+    system_tts_is_neural: Option<bool>,
+}
+
+async fn get_voice_system(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let voice_info = st.core.audio.system_tts_voice_info().await;
+    Json(json!({
+        "ok": true,
+        "data": {
+            "system_tts_available": st.core.audio.has_system_tts().await,
+            "system_asr_available": st.core.audio.has_system_asr().await,
+            "use_system_tts": st.core.audio.use_system_tts(),
+            "use_system_asr": st.core.audio.use_system_asr(),
+            "system_tts_voice": voice_info,
+        }
+    }))
+}
+
+async fn post_voice_system(
+    State(st): State<Arc<AppState>>,
+    Json(patch): Json<VoiceSystemPatch>,
+) -> Json<Value> {
+    if let Some(v) = patch.use_system_tts {
+        st.core.audio.set_use_system_tts(v);
+        let cur = st.omni.snapshot_config().await;
+        if v && cur.tts_provider != "system" {
+            let _ = st
+                .omni
+                .update_config(OmniConfigPatch {
+                    tts_provider: Some("system".into()),
+                    ..Default::default()
+                })
+                .await;
+        } else if !v && cur.tts_provider == "system" {
+            let _ = st
+                .omni
+                .update_config(OmniConfigPatch {
+                    tts_provider: Some("deepseek".into()),
+                    ..Default::default()
+                })
+                .await;
+        }
+    }
+    if let Some(v) = patch.use_system_asr {
+        st.core.audio.set_use_system_asr(v);
+        let cur = st.omni.snapshot_config().await;
+        if v && cur.asr_provider != "system" {
+            let _ = st
+                .omni
+                .update_config(OmniConfigPatch {
+                    asr_provider: Some("system".into()),
+                    ..Default::default()
+                })
+                .await;
+        } else if !v && cur.asr_provider == "system" {
+            let _ = st
+                .omni
+                .update_config(OmniConfigPatch {
+                    asr_provider: Some("deepseek".into()),
+                    ..Default::default()
+                })
+                .await;
+        }
+    }
+    if let Some(name) = patch
+        .system_tts_voice_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        st.core
+            .audio
+            .set_system_tts_voice_info(Some(SystemTtsVoiceInfo {
+                name: name.to_string(),
+                identifier: patch
+                    .system_tts_voice_id
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                quality: patch
+                    .system_tts_voice_quality
+                    .unwrap_or_else(|| "default".into())
+                    .trim()
+                    .to_string(),
+                is_neural: patch.system_tts_is_neural.unwrap_or(false),
+            }))
+            .await;
+    }
+    get_voice_system(State(st)).await
+}
+
+#[derive(Deserialize)]
+struct EmbeddedDshRegisterBody {
+    console_url: String,
+    console_token: Option<String>,
+    web_url: Option<String>,
+    version: Option<String>,
+}
+
+async fn post_dsh_embedded_register(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<EmbeddedDshRegisterBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.dsh
+        .register_embedded_console(body.console_url, body.console_token, body.web_url, body.version)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let cfg_mb = st.omni.snapshot_config().await;
+    let dsh_mb = st.dsh.clone();
+    tokio::spawn(async move {
+        sync_dsh_mailbox_for_cfg(&dsh_mb, &cfg_mb).await;
+    });
+    let clients = st.core.list_uds_clients().await;
+    let status = st.dsh.status(clients).await;
+    Ok(Json(json!({ "ok": true, "data": status })))
+}
+
 async fn post_dsh_config(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1698,7 +2965,9 @@ async fn proxy_dsh_console(
 }
 
 async fn get_omni_config(State(st): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({ "ok": true, "data": st.omni.public_status().await }))
+    let mut status = st.omni.public_status().await;
+    status.kws = Some(st.core.kws.status(&status.robot_name, &status.wake_words));
+    Json(json!({ "ok": true, "data": status }))
 }
 
 async fn sync_dsh_model_for_cfg(dsh: &Arc<DshManager>, cfg: &crate::omni_realtime::OmniConfig) {
@@ -1730,7 +2999,7 @@ async fn post_omni_config(
     if role != ClientRole::Debug {
         return Err(api_err(
             StatusCode::FORBIDDEN,
-            "仅 debug 角色可修改百炼 Realtime 语音配置",
+            "仅 debug 角色可修改语音合成与实时语音配置",
         ));
     }
     let arch_or_model_changed = patch.voice_architecture.is_some()
@@ -1744,24 +3013,118 @@ async fn post_omni_config(
         || patch.ws_base_url.is_some()
         || patch.voice.is_some()
         || patch.tts_voice.is_some();
-    let updated = st
+    let mailbox_cfg_changed =
+        patch.mailbox_ttl_secs.is_some() || patch.mailbox_idle_coalesce_ms.is_some();
+    let mut updated = st
         .omni
         .update_config(patch)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    updated.kws = Some(st.core.kws.status(&updated.robot_name, &updated.wake_words));
     st.core.audio.set_volume_pct(updated.speaker_volume);
+    st.core
+        .audio
+        .set_use_system_tts(updated.tts_provider == "system");
+    st.core
+        .audio
+        .set_use_system_asr(updated.asr_provider == "system");
     if needs_prewarm {
         st.omni.spawn_prewarm();
     }
-    if arch_or_model_changed {
+    if arch_or_model_changed || mailbox_cfg_changed {
         let cfg = st.omni.snapshot_config().await;
-        sync_dsh_model_for_cfg(&st.dsh, &cfg).await;
+        if arch_or_model_changed {
+            sync_dsh_model_for_cfg(&st.dsh, &cfg).await;
+        }
+        if mailbox_cfg_changed {
+            sync_dsh_mailbox_for_cfg(&st.dsh, &cfg).await;
+        }
     }
     Ok(Json(json!({ "ok": true, "data": updated })))
 }
 
 #[derive(Deserialize, Default)]
+struct GatekeeperConfigPatch {
+    gatekeeper_enabled: Option<bool>,
+    gatekeeper_backend: Option<String>,
+    gatekeeper_model: Option<String>,
+    gatekeeper_timeout_ms: Option<u64>,
+    gatekeeper_window_secs: Option<u64>,
+    gemini_api_key: Option<String>,
+    mailbox_ttl_secs: Option<u64>,
+    mailbox_idle_coalesce_ms: Option<u64>,
+}
+
+async fn get_voice_gatekeeper(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let cfg = st.omni.snapshot_config().await;
+    let snap = st.core.gatekeeper.snapshot(&cfg).await;
+    let mailbox = fetch_dsh_mailbox_status(&st.dsh, &cfg).await;
+    let mut data = serde_json::to_value(snap).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("mailbox".into(), mailbox);
+    }
+    Json(json!({ "ok": true, "data": data }))
+}
+
+async fn post_voice_gatekeeper_config(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(patch): Json<GatekeeperConfigPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅 debug 角色可修改听觉守门员与信箱配置",
+        ));
+    }
+    let sync_mailbox =
+        patch.mailbox_ttl_secs.is_some() || patch.mailbox_idle_coalesce_ms.is_some();
+    st.omni
+        .update_config(OmniConfigPatch {
+            gatekeeper_enabled: patch.gatekeeper_enabled,
+            gatekeeper_backend: patch.gatekeeper_backend,
+            gatekeeper_model: patch.gatekeeper_model,
+            gatekeeper_timeout_ms: patch.gatekeeper_timeout_ms,
+            gatekeeper_window_secs: patch.gatekeeper_window_secs,
+            gemini_api_key: patch.gemini_api_key,
+            mailbox_ttl_secs: patch.mailbox_ttl_secs,
+            mailbox_idle_coalesce_ms: patch.mailbox_idle_coalesce_ms,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    if sync_mailbox {
+        let cfg = st.omni.snapshot_config().await;
+        sync_dsh_mailbox_for_cfg(&st.dsh, &cfg).await;
+    }
+    Ok(get_voice_gatekeeper(State(st)).await)
+}
+
+async fn post_voice_gatekeeper_clear(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅 debug 角色可清空听觉守门员记录",
+        ));
+    }
+    st.core.gatekeeper.clear_history().await;
+    Ok(get_voice_gatekeeper(State(st)).await)
+}
+
+async fn get_voice_mailbox(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let cfg = st.omni.snapshot_config().await;
+    let mailbox = fetch_dsh_mailbox_status(&st.dsh, &cfg).await;
+    Json(json!({ "ok": true, "data": mailbox }))
+}
+
+#[derive(Deserialize, Default)]
 struct AuditionBody {
+    provider: Option<String>,
     voice: Option<String>,
     text: Option<String>,
 }
@@ -1778,32 +3141,126 @@ async fn post_omni_audition(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("你好，我是班尼，以后就用这个声音跟你对话。");
+        .unwrap_or("你好呀，我是班尼，以后就用这个声音跟你聊天。");
 
-    if let Some(voice) = req.voice.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let (pcm24, label) = st
-            .omni
-            .synthesize_best_pcm24k(sample_text, Some(voice))
-            .await
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-        if let Some(sess) = st.core.current_session().await {
-            let ok = st
-                .core
-                .audio
-                .play_pcm24k_bytes(&sess, &pcm24, sample_text, &label)
-                .await
-                .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-            return Ok(Json(json!({ "ok": true, "data": { "completed": ok, "voice": voice, "provider": label } })));
-        }
-        return Ok(Json(json!({ "ok": true, "data": { "completed": true, "voice": voice, "provider": label, "offline": true } })));
-    }
+    let provider_opt = req
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let voice_opt = req
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let res = st
-        .core
-        .speak_now(sample_text, Some("auto"))
+    let synthesized = st
+        .omni
+        .synthesize_provider_tts(sample_text, provider_opt, voice_opt)
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    Ok(Json(json!({ "ok": true, "data": res })))
+
+    let sess_opt = st.core.current_session().await;
+    match synthesized {
+        SynthesizedTts::Pcm24k { bytes, label } => {
+            if let Some(sess) = sess_opt {
+                let ok = st
+                    .core
+                    .audio
+                    .play_pcm24k_bytes(&sess, &bytes, sample_text, &label)
+                    .await
+                    .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+                return Ok(Json(json!({
+                    "ok": true,
+                    "data": {
+                        "completed": ok,
+                        "voice": voice_opt.unwrap_or(""),
+                        "provider": label,
+                        "offline": false
+                    }
+                })));
+            }
+            let wav_b64 = base64::engine::general_purpose::STANDARD.encode(encode_pcm24k_le_wav(&bytes));
+            Ok(Json(json!({
+                "ok": true,
+                "data": {
+                    "completed": true,
+                    "voice": voice_opt.unwrap_or(""),
+                    "provider": label,
+                    "offline": true,
+                    "audio_wav_base64": wav_b64
+                }
+            })))
+        }
+        SynthesizedTts::Pcm48k { samples, label } => {
+            if let Some(sess) = sess_opt {
+                let epoch = st.core.audio.epoch();
+                let ok = st
+                    .core
+                    .audio
+                    .play_pcm48k_at(&sess, &samples, sample_text, &label, None, epoch)
+                    .await
+                    .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+                return Ok(Json(json!({
+                    "ok": true,
+                    "data": {
+                        "completed": ok,
+                        "voice": voice_opt.unwrap_or(""),
+                        "provider": label,
+                        "offline": false
+                    }
+                })));
+            }
+            let wav_b64 = base64::engine::general_purpose::STANDARD.encode(encode_pcm16_wav(&samples, 48_000));
+            Ok(Json(json!({
+                "ok": true,
+                "data": {
+                    "completed": true,
+                    "voice": voice_opt.unwrap_or(""),
+                    "provider": label,
+                    "offline": true,
+                    "audio_wav_base64": wav_b64
+                }
+            })))
+        }
+        SynthesizedTts::UseSystem { voice_hint } => {
+            let (samples, label) = st
+                .core
+                .audio
+                .synthesize_system_only(sample_text, voice_hint.as_deref())
+                .await
+                .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+            if let Some(sess) = sess_opt {
+                let epoch = st.core.audio.epoch();
+                let ok = st
+                    .core
+                    .audio
+                    .play_pcm48k_at(&sess, &samples, sample_text, &label, None, epoch)
+                    .await
+                    .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+                return Ok(Json(json!({
+                    "ok": true,
+                    "data": {
+                        "completed": ok,
+                        "voice": voice_hint.unwrap_or_default(),
+                        "provider": label,
+                        "offline": false
+                    }
+                })));
+            }
+            let wav_b64 = base64::engine::general_purpose::STANDARD.encode(encode_pcm16_wav(&samples, 48_000));
+            Ok(Json(json!({
+                "ok": true,
+                "data": {
+                    "completed": true,
+                    "voice": voice_hint.unwrap_or_default(),
+                    "provider": label,
+                    "offline": true,
+                    "audio_wav_base64": wav_b64
+                }
+            })))
+        }
+    }
 }
 
 async fn post_omni_chat_completions(
@@ -1921,12 +3378,90 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
 
 #[cfg(test)]
 mod aec_transcript_tests {
-    use super::echoes;
+    use super::{echoes, parse_speech_stop_utterance, SpeechStopMatch};
     #[test]
     fn normalized_span_similarity() {
         assert!(echoes("Beni，灯打开了！", "刚刚 BENI 灯打开了。"));
         assert!(echoes("故事里的小兔子", "今天的故事里有小兔子和大黄狗"));
         assert!(!echoes("请等一下", "接下来我给你讲个故事"));
+        // Short barge-in commands (<=3 chars) must NOT be swallowed as echo inside a long Beni reply!
+        assert!(!echoes("等一下", "好的，等一下我给你讲个恐龙故事。"));
+        assert!(!echoes("停下", "你可以让我停下来休息一会儿。"));
+        assert!(echoes("好了", "好了。"));
         assert!(!echoes("", "hello"));
+    }
+
+    #[test]
+    fn parses_speech_stop_without_breaking_motion_fast_stop() {
+        let wakes = vec!["Beni".into(), "班尼".into()];
+        assert_eq!(
+            parse_speech_stop_utterance("别讲了。", &wakes, true),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("班尼，别说了", &wakes, false),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("别讲了，帮我站起来看看前面", &wakes, true),
+            SpeechStopMatch::StopAndCommand("帮我站起来看看前面".into())
+        );
+        // "停一下" is speech-stop ONLY while speaking & stationary
+        assert_eq!(
+            parse_speech_stop_utterance("停一下", &wakes, true),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("停一下", &wakes, false),
+            SpeechStopMatch::None
+        );
+        // "停下" / "停止" / "停" / "stop" while speaking & stationary -> stops speech ONLY (never PAUSED lock!)
+        assert_eq!(
+            parse_speech_stop_utterance("停下", &wakes, true),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("停止", &wakes, true),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("停", &wakes, true),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("stop", &wakes, true),
+            SpeechStopMatch::StopOnly
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("Beni，停下，站起来看看", &wakes, true),
+            SpeechStopMatch::StopAndCommand("站起来看看".into())
+        );
+        // When moving or NOT speaking, "停下" / "stop" MUST fall through to motion fast-stop (PAUSED)
+        assert_eq!(
+            parse_speech_stop_utterance("停下", &wakes, false),
+            SpeechStopMatch::None
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("stop", &wakes, false),
+            SpeechStopMatch::None
+        );
+        // Explicit emergency/motion stops ("别动" / "急停" / "别走" / "住手" / "freeze" / "halt")
+        // MUST NEVER be intercepted as speech-only stop, even while speaking & stationary!
+        assert_eq!(
+            parse_speech_stop_utterance("别动", &wakes, true),
+            SpeechStopMatch::None
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("急停", &wakes, true),
+            SpeechStopMatch::None
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("别走", &wakes, true),
+            SpeechStopMatch::None
+        );
+        assert_eq!(
+            parse_speech_stop_utterance("freeze", &wakes, true),
+            SpeechStopMatch::None
+        );
     }
 }

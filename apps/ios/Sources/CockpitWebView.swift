@@ -1,0 +1,208 @@
+import SwiftUI
+import UIKit
+import WebKit
+import os.log
+
+struct CockpitWebView: UIViewRepresentable {
+    let url: URL
+    let onHaptic: (String) -> Void
+    let onOrientationLock: (String) -> Void
+    let onMicActive: (Bool) -> Void
+    let onSetDeepSeekApiKey: (String) -> Void
+    let onSetSystemVoicePrefs: (Bool?, Bool?) -> Void
+    let onOpenSettings: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.allowsAirPlayForMediaPlayback = false
+        config.websiteDataStore = .default()
+
+        let contentController = WKUserContentController()
+        contentController.add(context.coordinator, name: "ohmybeni")
+
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        let appVersion = "\(shortVer) (\(buildVer))"
+        let osVersion = UIDevice.current.systemVersion
+        let hasKey = KeychainStore.hasDeepSeekApiKey() ? "true" : "false"
+        let sysVoiceJson: String = {
+            guard let info = NativeAudioManager.resolvedChineseVoiceInfo(),
+                  let data = try? JSONSerialization.data(withJSONObject: [
+                      "name": info.name,
+                      "identifier": info.identifier,
+                      "quality": info.quality,
+                      "is_neural": info.isNeural,
+                  ]),
+                  let str = String(data: data, encoding: .utf8)
+            else { return "null" }
+            return str
+        }()
+
+        let bridgeScript = """
+        (function() {
+          if (window.__OHMYBENI_NATIVE__) return;
+          const post = (payload) => {
+            try {
+              window.webkit?.messageHandlers?.ohmybeni?.postMessage(payload);
+            } catch (_) {}
+          };
+          window.__OHMYBENI_NATIVE__ = {
+            platform: "ios",
+            appVersion: "\(appVersion)",
+            osVersion: "\(osVersion)",
+            hasDeepSeekApiKey: \(hasKey),
+            systemTtsVoice: \(sysVoiceJson),
+            capabilities: {
+              hardwareVideoDecoder: true,
+              nativeAudioCapture: true,
+              systemTts: true,
+              systemAsr: true,
+              embeddedDsh: true,
+              remoteTunnel: false,
+              localRos2: false
+            },
+            haptic: function(style) {
+              post({ type: "haptic", style: String(style || "light") });
+            },
+            setOrientationLock: function(mode) {
+              post({ type: "orientation", mode: String(mode || "auto") });
+            },
+            setNativeMicActive: function(active) {
+              post({ type: "mic", active: Boolean(active) });
+              return Promise.resolve(true);
+            },
+            setDeepSeekApiKey: function(apiKey) {
+              post({ type: "setDeepSeekApiKey", apiKey: String(apiKey || "") });
+              this.hasDeepSeekApiKey = Boolean(String(apiKey || "").trim());
+              return Promise.resolve(true);
+            },
+            setSystemVoicePrefs: function(prefs) {
+              post({
+                type: "setSystemVoicePrefs",
+                useSystemTts: typeof prefs?.useSystemTts === "boolean" ? prefs.useSystemTts : null,
+                useSystemAsr: typeof prefs?.useSystemAsr === "boolean" ? prefs.useSystemAsr : null
+              });
+            },
+            openNativeSettings: function() {
+              post({ type: "openSettings" });
+            }
+          };
+        })();
+        """
+
+        let userScript = WKUserScript(
+            source: bridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        contentController.addUserScript(userScript)
+        config.userContentController = contentController
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.isOpaque = false
+        webView.backgroundColor = UIColor(red: 0.969, green: 0.961, blue: 0.945, alpha: 1.0)
+        webView.scrollView.backgroundColor = UIColor(red: 0.969, green: 0.961, blue: 0.945, alpha: 1.0)
+        webView.scrollView.bounces = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.allowsBackForwardNavigationGestures = false
+        #if DEBUG
+        if #available(iOS 16.4, *) {
+            webView.isInspectable = true
+        }
+        #endif
+
+        context.coordinator.loadedUrl = url
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        if context.coordinator.loadedUrl != url {
+            context.coordinator.loadedUrl = url
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+        private let parent: CockpitWebView
+        private let logger = Logger(subsystem: "com.soarlab.ohmybeni", category: "WebView")
+        var loadedUrl: URL?
+
+        init(_ parent: CockpitWebView) {
+            self.parent = parent
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            guard message.name == "ohmybeni", let dict = message.body as? [String: Any] else { return }
+            let type = dict["type"] as? String ?? ""
+            switch type {
+            case "haptic":
+                parent.onHaptic(dict["style"] as? String ?? "light")
+            case "orientation":
+                parent.onOrientationLock(dict["mode"] as? String ?? "auto")
+            case "mic":
+                parent.onMicActive(dict["active"] as? Bool ?? false)
+            case "setDeepSeekApiKey":
+                parent.onSetDeepSeekApiKey(dict["apiKey"] as? String ?? "")
+            case "setSystemVoicePrefs":
+                let tts = dict["useSystemTts"] as? Bool
+                let asr = dict["useSystemAsr"] as? Bool
+                parent.onSetSystemVoicePrefs(tts, asr)
+            case "openSettings":
+                parent.onOpenSettings()
+            default:
+                break
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
+        ) {
+            if origin.host == "127.0.0.1" || origin.host == "localhost" {
+                decisionHandler(.grant)
+            } else {
+                decisionHandler(.prompt)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            logger.error("WebView navigation error: \(error.localizedDescription, privacy: .public)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            logger.error("WebView provisional navigation error: \(error.localizedDescription, privacy: .public)")
+            // Retry cleanly once after 400ms if local server was still finishing warm-up
+            let target = loadedUrl
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak webView] in
+                if let target, let webView, webView.url == nil {
+                    webView.load(URLRequest(url: target))
+                }
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            logger.error("WKWebView WebContent process terminated; reloading local cockpit")
+            if let target = loadedUrl {
+                webView.load(URLRequest(url: target))
+            } else {
+                webView.reload()
+            }
+        }
+    }
+}

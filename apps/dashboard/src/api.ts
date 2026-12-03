@@ -304,6 +304,7 @@ export type VoiceArchitecture = "layered" | "asr_worker_tts" | "omni_direct";
 export type WorkerReasoningEffort = "off" | "low" | "high" | "max";
 
 export interface OmniPublicStatus {
+  robot_name?: string;
   configured: boolean;
   provider: string;
   model: string;
@@ -428,6 +429,12 @@ export function getDaemonBaseUrl(): string {
     if (q !== null) {
       return q.replace(/\/+$/, "");
     }
+    // Native iOS/macOS/Android shells always serve Dashboard directly from their own embedded daemon.
+    // Ignoring stale localStorage URLs prevents accidental cross-port failures or demoMode fallback.
+    const nativePlatform = window.__OHMYBENI_NATIVE__?.platform;
+    if (nativePlatform === "ios" || nativePlatform === "macos" || nativePlatform === "android") {
+      return "";
+    }
     const saved = window.localStorage.getItem(DAEMON_STORAGE_KEY);
     if (saved) return saved.replace(/\/+$/, "");
   } catch {
@@ -503,9 +510,49 @@ export interface AecTelemetry {
   barge_in_count: number;
 }
 
+export type GatekeeperAction = "IGNORE" | "BACKCHANNEL" | "INTERRUPT_AND_DISPATCH" | "DISPATCH";
+
+export type VoiceprintMode = "off" | "tag_only" | "whitelist";
+
+export interface GatekeeperDecisionRecord {
+  id: string;
+  ts_ms: number;
+  speaker?: string | null;
+  speaker_role?: string | null;
+  utterance: string;
+  action: GatekeeperAction;
+  tone: string;
+  confidence: number;
+  reason: string;
+  backend: string;
+  model: string;
+  latency_ms: number;
+  fast_track: boolean;
+  fallback: boolean;
+}
+
+export interface MailboxPromptAck {
+  accepted?: boolean;
+  queued?: boolean;
+  pendingCount?: number;
+  coalesced?: boolean;
+  preempted?: boolean;
+  droppedExpired?: number;
+}
+
 export interface VoiceAudioUploadResult {
   ok: boolean;
-  action?: "fast_stop" | "ignored_no_wake" | "ignored_echo" | "ignored_noise" | "woke_up" | "dispatched";
+  action?:
+    | "fast_stop"
+    | "stopped_speaking"
+    | "ignored_no_wake"
+    | "ignored_echo"
+    | "ignored_noise"
+    | "ignored_backchannel"
+    | "ignored_side_chat"
+    | "ignored_non_whitelist"
+    | "woke_up"
+    | "dispatched";
   voice_architecture?: VoiceArchitecture;
   transcript: string;
   command?: string;
@@ -513,6 +560,16 @@ export interface VoiceAudioUploadResult {
   delegated_task?: string | null;
   awake_secs?: number;
   dsh_dispatched?: boolean;
+  voiceprint_mode?: VoiceprintMode;
+  speaker_matched?: boolean;
+  speaker_id?: string | null;
+  speaker_name?: string | null;
+  speaker_role?: string | null;
+  speaker_score?: number;
+  voiceprint_threshold?: number;
+  fast_stop_exempt?: boolean;
+  gatekeeper?: GatekeeperDecisionRecord | null;
+  mailbox?: MailboxPromptAck | null;
 }
 
 export async function uploadVoiceAudio(
@@ -561,6 +618,16 @@ export async function uploadVoiceAudio(
     delegated_task?: string | null;
     awake_secs?: number;
     dsh_dispatched?: boolean;
+    voiceprint_mode?: VoiceprintMode;
+    speaker_matched?: boolean;
+    speaker_id?: string | null;
+    speaker_name?: string | null;
+    speaker_role?: string | null;
+    speaker_score?: number;
+    voiceprint_threshold?: number;
+    fast_stop_exempt?: boolean;
+    gatekeeper?: GatekeeperDecisionRecord | null;
+    mailbox?: MailboxPromptAck | null;
   };
   if (!res.ok || json.ok === false) {
     throw new Error(json.error ?? `HTTP ${res.status}`);
@@ -575,6 +642,16 @@ export async function uploadVoiceAudio(
     delegated_task: json.delegated_task ?? null,
     awake_secs: json.awake_secs,
     dsh_dispatched: Boolean(json.dsh_dispatched),
+    voiceprint_mode: json.voiceprint_mode,
+    speaker_matched: json.speaker_matched,
+    speaker_id: json.speaker_id ?? null,
+    speaker_name: json.speaker_name ?? null,
+    speaker_role: json.speaker_role ?? null,
+    speaker_score: json.speaker_score,
+    voiceprint_threshold: json.voiceprint_threshold,
+    fast_stop_exempt: json.fast_stop_exempt,
+    gatekeeper: json.gatekeeper ?? null,
+    mailbox: json.mailbox ?? null,
   };
 }
 

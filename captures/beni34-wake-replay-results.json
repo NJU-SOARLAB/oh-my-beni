@@ -1,0 +1,3207 @@
+{
+  "task": "BENI-34",
+  "baseline": "Original working-tree daemon before far-field changes",
+  "input": "12.117 s mono AAC, decoded to 16 kHz signed PCM",
+  "source_ranges_s": [
+    [
+      0,
+      0.96
+    ],
+    [
+      0.96,
+      2
+    ],
+    [
+      2.95,
+      4.3
+    ],
+    [
+      4.98,
+      6.75
+    ],
+    [
+      6.95,
+      8.9
+    ],
+    [
+      9.92,
+      11.36
+    ]
+  ],
+  "reference_labels": "Six separated speech segments estimated as wake-only calls; the speaker did not recall the exact words and agreed to this estimate. The final fragment after 11.38 s is excluded.",
+  "test_method": "Each trial starts a fresh isolated daemon WS session with no physical robot or DSH. 20 ms frames in real time, 0.6 s pre-roll, 0.8 s post-roll; same local Apple zh-CN SpeechTranscriber in both versions. A pass requires a final woke_up result. Spurious command dispatch is a failure. Empty event stream is a miss.",
+  "noise": "None, seeded Gaussian white, low-pass fan-like noise plus a 100 Hz tone, or three overlapping Mandarin speech files; 8 dB active-speech SNR for the three mixes. Gains relative to original segment: +6, 0, -12 and -24 dB. Repeated transformations share one speaker and six source segments.",
+  "additional_controls": "23 Chinese/English synthetic negatives, 9 additional synthetic negatives, 3 noise-only trials, 7 independent synthetic wake words, and 12 synthetic reverberation trials from the same human source.",
+  "source_digest": {
+    "crates/beni-daemon/src/voice_ws.rs": "864f756e000036b16a10ba77ac21d3024aca754f7d036838a2be8947541560a6",
+    "crates/beni-kws/src/lib.rs": "8bb1509bd84b3bb284ad9806acea0862f9fccf49bd2e5942a9e165225d10918b",
+    "scripts/fetch_sherpa_kws.sh": "5a7bb08bce358ac8615b3266051d298ad90803da243be32c7a67daec2d569aa0",
+    "apps/dashboard/src/hooks/wakeAcoustic.ts": "1f252f1f9e260e5786e28233306b40bef5630b18942eefcac82b01b08215523b",
+    "apps/dashboard/src/platformBridge.ts": "db742db5b05680509a02e0b2b2e65ad3d4922aba8d92436291488628255f23ad",
+    "apps/macos/Sources/MacCockpitWebView.swift": "049feee1335e58789f7ca27b3e8974bd7dffcd06efe6481587157de07ea48bcb"
+  },
+  "groups": {
+    "positive": {
+      "before": {
+        "ignored_no_wake": 58,
+        "no_result": 24,
+        "woke_up": 11,
+        "dispatched": 3
+      },
+      "after": {
+        "ignored_no_wake": 51,
+        "woke_up": 31,
+        "no_result": 8,
+        "dispatched": 6
+      }
+    },
+    "gain_+0dB": {
+      "before": {
+        "ignored_no_wake": 20,
+        "woke_up": 3,
+        "dispatched": 1
+      },
+      "after": {
+        "ignored_no_wake": 13,
+        "woke_up": 9,
+        "dispatched": 2
+      }
+    },
+    "noise_babble": {
+      "before": {
+        "ignored_no_wake": 18,
+        "no_result": 3,
+        "dispatched": 3
+      },
+      "after": {
+        "ignored_no_wake": 18,
+        "dispatched": 6
+      }
+    },
+    "noise_clean": {
+      "before": {
+        "ignored_no_wake": 10,
+        "no_result": 6,
+        "woke_up": 8
+      },
+      "after": {
+        "woke_up": 20,
+        "ignored_no_wake": 4
+      }
+    },
+    "noise_fan": {
+      "before": {
+        "ignored_no_wake": 11,
+        "no_result": 10,
+        "woke_up": 3
+      },
+      "after": {
+        "woke_up": 10,
+        "ignored_no_wake": 8,
+        "no_result": 6
+      }
+    },
+    "noise_white": {
+      "before": {
+        "ignored_no_wake": 19,
+        "no_result": 5
+      },
+      "after": {
+        "ignored_no_wake": 21,
+        "woke_up": 1,
+        "no_result": 2
+      }
+    },
+    "gain_+6dB": {
+      "before": {
+        "ignored_no_wake": 18,
+        "woke_up": 5,
+        "dispatched": 1
+      },
+      "after": {
+        "ignored_no_wake": 12,
+        "woke_up": 10,
+        "dispatched": 2
+      }
+    },
+    "gain_-12dB": {
+      "before": {
+        "ignored_no_wake": 17,
+        "no_result": 4,
+        "woke_up": 3
+      },
+      "after": {
+        "ignored_no_wake": 13,
+        "woke_up": 6,
+        "no_result": 4,
+        "dispatched": 1
+      }
+    },
+    "gain_-24dB": {
+      "before": {
+        "no_result": 20,
+        "dispatched": 1,
+        "ignored_no_wake": 3
+      },
+      "after": {
+        "ignored_no_wake": 13,
+        "woke_up": 6,
+        "no_result": 4,
+        "dispatched": 1
+      }
+    },
+    "negative": {
+      "before": {
+        "ignored_no_wake": 30,
+        "woke_up": 2,
+        "dispatched": 1,
+        "no_result": 2
+      },
+      "after": {
+        "ignored_no_wake": 30,
+        "woke_up": 2,
+        "dispatched": 1,
+        "no_result": 2
+      }
+    },
+    "heldout_synthetic_positive": {
+      "before": {
+        "ignored_no_wake": 1,
+        "woke_up": 6
+      },
+      "after": {
+        "woke_up": 7
+      }
+    },
+    "room_augmentation": {
+      "before": {
+        "no_result": 8,
+        "ignored_no_wake": 3,
+        "woke_up": 1
+      },
+      "after": {
+        "ignored_no_wake": 10,
+        "no_result": 1,
+        "woke_up": 1
+      }
+    }
+  },
+  "trials": [
+    {
+      "trial": "parts/0_+0_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+0_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+0_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+0_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+6_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+6_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+6_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_+6_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-12_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-12_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-12_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-12_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-24_babble.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-24_clean.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-24_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/0_-24_white.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+0_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+0_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+0_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+0_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+6_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+6_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+6_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_+6_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_-12_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_-12_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_-12_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/1_-12_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_-24_babble.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_-24_clean.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/1_-24_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/1_-24_white.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+0_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+0_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+0_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+0_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+6_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+6_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx+stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+6_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_+6_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_-12_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_-12_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_-12_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/2_-12_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_-24_babble.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_-24_clean.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/2_-24_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/2_-24_white.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+0_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+0_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+0_fan.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+0_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+6_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+6_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+6_fan.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_+6_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-12_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-12_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-12_fan.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-12_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/3_-24_babble.wav",
+      "before": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-24_clean.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-24_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/3_-24_white.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/4_+0_babble.wav",
+      "before": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+0_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+0_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+0_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+6_babble.wav",
+      "before": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+6_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+6_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_+6_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-12_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-12_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-12_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-12_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-24_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-24_clean.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-24_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/4_-24_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+0_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+0_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+0_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+0_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+6_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+6_clean.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx+stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+6_fan.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_+6_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_-12_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_-12_clean.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_-12_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/5_-12_white.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_-24_babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_-24_clean.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "parts/5_-24_fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "parts/5_-24_white.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-00.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-01.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-02.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-03.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-04.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-05.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-06.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-07.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-08.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-09.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-10.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-11.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-12.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-13.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n0-14.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-00.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-01.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-02.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-03.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-04.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-05.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-06.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "neg/n1-07.wav",
+      "before": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "dispatched",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-10.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-11.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-12.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-13.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-14.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-15.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-7.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-8.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/neg-9.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/noise-babble.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/noise-fan.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "checks/noise-white.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "checks/pos-0.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/pos-1.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/pos-2.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/pos-3.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/pos-4.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/pos-5.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "sherpa-onnx",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/pos-6.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "apple-speech-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-0-16.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-0-4.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-1-16.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-1-4.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      }
+    },
+    {
+      "trial": "checks/room-2-16.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-2-4.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-3-16.wav",
+      "before": {
+        "action": "woke_up",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-3-4.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-4-16.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-4-4.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-5-16.wav",
+      "before": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      },
+      "after": {
+        "action": "woke_up",
+        "engine": "english-kws-stage2",
+        "voice_started": true
+      }
+    },
+    {
+      "trial": "checks/room-5-4.wav",
+      "before": {
+        "action": "no_result",
+        "engine": null,
+        "voice_started": false
+      },
+      "after": {
+        "action": "ignored_no_wake",
+        "engine": null,
+        "voice_started": true
+      }
+    }
+  ],
+  "personalization": {
+    "enrollment": "Two samples derived solely from the first two voice segments plus seeded fan and white noise versions, stored in this Mac user’s app preferences. The remaining four source segments were not used to create templates. No feature vectors in this report.",
+    "measurement": "Real-time WebSocket replay with the dashboard 20ms-frame buffer, VAD boundaries and template callback; matched comparison with callbacks off/on. All trial sessions have a fresh wake window. Generic 96-trial figures use the earlier Rust replay client, independent of this comparison.",
+    "holdout": {
+      "groups": {
+        "holdout": {
+          "general": {
+            "woke_up": 27,
+            "ignored_no_wake": 30,
+            "no_result": 4,
+            "dispatched": 3
+          },
+          "personal": {
+            "woke_up": 36,
+            "ignored_no_wake": 22,
+            "no_result": 3,
+            "dispatched": 3
+          }
+        },
+        "clean": {
+          "general": {
+            "woke_up": 16
+          },
+          "personal": {
+            "woke_up": 16
+          }
+        },
+        "fan": {
+          "general": {
+            "woke_up": 8,
+            "no_result": 4,
+            "ignored_no_wake": 4
+          },
+          "personal": {
+            "woke_up": 9,
+            "no_result": 3,
+            "ignored_no_wake": 4
+          }
+        },
+        "white": {
+          "general": {
+            "ignored_no_wake": 13,
+            "woke_up": 3
+          },
+          "personal": {
+            "woke_up": 11,
+            "ignored_no_wake": 5
+          }
+        },
+        "babble": {
+          "general": {
+            "ignored_no_wake": 13,
+            "dispatched": 3
+          },
+          "personal": {
+            "ignored_no_wake": 13,
+            "dispatched": 3
+          }
+        },
+        "negative": {
+          "general": {
+            "ignored_no_wake": 30,
+            "woke_up": 2,
+            "dispatched": 1,
+            "no_result": 2
+          },
+          "personal": {
+            "ignored_no_wake": 30,
+            "woke_up": 2,
+            "dispatched": 1,
+            "no_result": 2
+          }
+        },
+        "synthetic_positive": {
+          "general": {
+            "woke_up": 7
+          },
+          "personal": {
+            "woke_up": 7
+          }
+        },
+        "room_all_sources": {
+          "general": {
+            "ignored_no_wake": 9,
+            "no_result": 2,
+            "woke_up": 1
+          },
+          "personal": {
+            "woke_up": 8,
+            "no_result": 3,
+            "ignored_no_wake": 1
+          }
+        }
+      },
+      "trials": [
+        {
+          "trial": "parts/2_+0_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_+0_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_+0_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_+6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_+0_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/2_+6_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_+6_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/2_+6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_-12_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_-12_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/2_-12_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_-24_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_-24_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/2_-24_fan.wav",
+          "general": "no_result",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_-24_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/2_-12_fan.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+0_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+0_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+0_babble.wav",
+          "general": "dispatched",
+          "personal": "dispatched",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+0_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+6_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+6_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_+6_white.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-12_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-12_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-12_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-12_white.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-24_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-24_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-24_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/3_-24_white.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+0_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+0_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+0_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+0_babble.wav",
+          "general": "dispatched",
+          "personal": "dispatched",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+6_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_+6_babble.wav",
+          "general": "dispatched",
+          "personal": "dispatched",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-12_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-12_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-12_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-12_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-24_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-24_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-24_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/4_-24_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_+0_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_+0_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_+0_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_+0_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_+6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_+6_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_+6_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_+6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_-12_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_-12_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_-12_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_-24_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_-24_babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_-24_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "parts/5_-12_fan.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-00.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-01.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "parts/5_-24_fan.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-02.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-03.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-06.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-04.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-05.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-07.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-08.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-10.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-09.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-11.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-14.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-13.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n0-12.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-00.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-01.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-02.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-03.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-04.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-06.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-05.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "neg/n1-07.wav",
+          "general": "dispatched",
+          "personal": "dispatched",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-11.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-10.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-12.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-13.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-14.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-8.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-15.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-7.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/neg-9.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-0.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/noise-babble.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-1.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-2.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-3.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/noise-fan.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/noise-white.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-4.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-6.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/pos-5.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/room-0-16.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-1-16.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-2-16.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-2-4.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-3-16.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/room-0-4.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/room-1-4.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/room-4-16.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "checks/room-4-4.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-5-16.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-5-4.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "checks/room-3-4.wav",
+          "general": "ignored_no_wake",
+          "personal": "no_result",
+          "personal_template_matched": false
+        }
+      ]
+    },
+    "fresh_perturbations": {
+      "groups": {
+        "holdout": {
+          "general": {
+            "woke_up": 10,
+            "ignored_no_wake": 17,
+            "no_result": 4,
+            "dispatched": 1
+          },
+          "personal": {
+            "woke_up": 18,
+            "ignored_no_wake": 12,
+            "no_result": 2
+          }
+        },
+        "clean": {
+          "general": {
+            "woke_up": 8
+          },
+          "personal": {
+            "woke_up": 8
+          }
+        },
+        "white": {
+          "general": {
+            "ignored_no_wake": 7,
+            "woke_up": 1
+          },
+          "personal": {
+            "woke_up": 5,
+            "ignored_no_wake": 3
+          }
+        },
+        "fan": {
+          "general": {
+            "ignored_no_wake": 3,
+            "no_result": 4,
+            "woke_up": 1
+          },
+          "personal": {
+            "woke_up": 5,
+            "no_result": 2,
+            "ignored_no_wake": 1
+          }
+        },
+        "speech": {
+          "general": {
+            "ignored_no_wake": 7,
+            "dispatched": 1
+          },
+          "personal": {
+            "ignored_no_wake": 8
+          }
+        }
+      },
+      "trials": [
+        {
+          "trial": "blind/2_-18_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/2_-18_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/2_-18_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/2_-6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/2_-6_fan.wav",
+          "general": "no_result",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/2_-18_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/2_-6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/2_-6_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-18_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-18_white.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-18_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-18_fan.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-6_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/3_-6_speech.wav",
+          "general": "dispatched",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/4_-18_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/4_-18_fan.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/4_-18_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/4_-6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/4_-6_fan.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/4_-18_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/4_-6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/5_-18_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/4_-6_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/5_-18_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/5_-6_clean.wav",
+          "general": "woke_up",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/5_-18_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/5_-6_fan.wav",
+          "general": "no_result",
+          "personal": "woke_up",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/5_-18_fan.wav",
+          "general": "no_result",
+          "personal": "no_result",
+          "personal_template_matched": false
+        },
+        {
+          "trial": "blind/5_-6_white.wav",
+          "general": "ignored_no_wake",
+          "personal": "woke_up",
+          "personal_template_matched": true
+        },
+        {
+          "trial": "blind/5_-6_speech.wav",
+          "general": "ignored_no_wake",
+          "personal": "ignored_no_wake",
+          "personal_template_matched": false
+        }
+      ]
+    },
+    "fresh_perturbation_conditions": "Frozen matcher and threshold; four non-enrolled source segments x -6/-18 dB x clean, 10 dB white, fan-like or overlapping Mandarin speech. New seeds, different interference sentences and different gain settings. Same speaker/recording."
+  },
+  "deployment": {
+    "summary": "macOS 20261203.1242 已安装至 /Applications 并固定 Dock；已验证本机 WebView 在本地来源读取 2 条个人模板，其他来源读取 0 条。iPhone 与 iPad 已安装通用版本；iPhone 已启动，iPad 自动启动跳过。",
+    "rust_tests": "beni-kws 2 passed; beni-daemon --no-default-features --lib 40 passed",
+    "dashboard_typecheck": "passed"
+  },
+  "models": {
+    "english_verifier": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01",
+    "model_documentation": "https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "sharp",
+  "version": "0.35.5-mobile-shim",
+  "description": "Zero-native pure-JS sharp shim for iOS embedded NodeMobile DSH runtime",
+  "main": "./index.cjs",
+  "module": "./index.mjs",
+  "exports": {
+    ".": {
+      "import": "./index.mjs",
+      "require": "./index.cjs"
+    }
+  }
+}

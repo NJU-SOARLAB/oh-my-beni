@@ -242,6 +242,7 @@ async fn dispatch_rpc(
         "ping" => Ok(json!({ "pong": true, "instanceId": core.instance_id })),
         "manifest" => Ok(serde_json::to_value(core.body_manifest())?),
         "state" => Ok(serde_json::to_value(core.body_state().await)?),
+        "soul" => Ok(serde_json::to_value(core.read_soul_settings().await)?),
         "look" => {
             let cam = params.get("camera").and_then(Value::as_str).unwrap_or("main");
             Ok(serde_json::to_value(core.look(cam).await)?)
@@ -271,9 +272,9 @@ async fn dispatch_rpc(
         "attention" => {
             let kind = params.get("kind").and_then(Value::as_str).unwrap_or("thinking");
             if kind == "thinking" {
-                core.set_led_preset("thinking_amber").await;
+                core.set_led_auto_preset("thinking_amber").await;
             } else if kind == "listening" {
-                core.set_led_preset("listening_cyan").await;
+                core.set_led_auto_preset("listening_cyan").await;
             }
             Ok(json!({ "ok": true, "kind": kind }))
         }
@@ -308,8 +309,12 @@ async fn dispatch_rpc(
             let native_active = omni_opt
                 .as_ref()
                 .is_some_and(|o| o.native_audio_active_within(8_000));
+            // If a new reply preempts currently playing speech, flash crisp BargeIn cue first!
+            if core.audio.is_speaking() {
+                core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
+            }
             if !native_active {
-                core.set_led_preset("speaking_wave").await;
+                core.set_led_auto_preset("speaking_wave").await;
             }
             let core_done = core.clone();
             let omni_done = omni_opt.clone();
@@ -329,7 +334,7 @@ async fn dispatch_rpc(
                         .and_then(Value::as_str)
                         == Some("speaking_wave")
                     {
-                        c.set_led_preset("idle_breath").await;
+                        c.set_led_auto_preset("idle_breath").await;
                     }
                 });
             });
@@ -351,8 +356,12 @@ async fn dispatch_rpc(
             Ok(json!({ "spokenText": spoken }))
         }
         "speech.cancel" => {
+            let was_speaking = core.audio.is_speaking();
             let spoken = core.audio.cancel(None).await;
-            core.set_led_preset("idle_breath").await;
+            if was_speaking || !spoken.trim().is_empty() {
+                core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
+            }
+            core.set_led_auto_preset("idle_breath").await;
             Ok(json!({ "spokenText": spoken }))
         }
         "voice.utterance" => {

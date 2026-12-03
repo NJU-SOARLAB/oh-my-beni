@@ -2,7 +2,7 @@
 //! 14-LED RGBW animation engine, BodyProtocol 2.1 goal scheduler, watch rules, and voice-first reflex.
 
 use crate::audio::{generate_sine_tone_pcm, AudioEngine, AudioLeaseStatus, TtsConfig};
-use crate::omni_realtime::OmniRealtimeManager;
+use crate::omni_realtime::{OmniRealtimeManager, SynthesizedTts};
 use crate::tx_scheduler::{TrafficClass, TxScheduler, TxSchedulerStats};
 use crate::video::{DecodedJpegFrame, VideoDecoderHub};
 use anyhow::{anyhow, bail, Result};
@@ -25,9 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, Notify, RwLock};
 use tracing::{debug, info};
@@ -36,6 +36,113 @@ const FAST_STOP_KEYWORDS: &[&str] = &[
     "停下", "停止", "别动", "住手", "暂停", "急停", "别走", "停", "stop", "halt", "freeze",
     "estop", "pause",
 ];
+
+/// Default companion persona & embodied behavior contract (`SOUL.md` in workspace root).
+pub const DEFAULT_SOUL_MD: &str = include_str!("../../../SOUL.md");
+
+/// Default user-facing call-name for the robot (editable at the top of the SOUL settings page,
+/// automatically injected into system prompts, ASR hotword vocabularies, and offline KWS).
+pub const DEFAULT_ROBOT_NAME: &str = "Beni";
+
+/// Normalize user-edited robot call-name (trims whitespace/quotes, caps length, defaults to `"Beni"`).
+pub fn normalize_robot_name(raw: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '「' | '」' | '『' | '』' | '"' | '\'' | '“' | '”' | '‘' | '’')
+        })
+        .trim();
+    if cleaned.is_empty() {
+        return DEFAULT_ROBOT_NAME.to_string();
+    }
+    cleaned.chars().take(24).collect()
+}
+
+/// True when `name` refers to the built-in Beni / 班尼 family (enables bilingual Beni/班尼 aliases).
+pub fn is_beni_family_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    ["beni", "benny", "benni", "bennie", "班尼", "本尼", "巴尼", "板尼"]
+        .iter()
+        .any(|k| lower.contains(k))
+}
+
+fn is_default_beni_wake_term(term: &str) -> bool {
+    matches!(
+        term.trim().to_lowercase().as_str(),
+        "beni" | "hey beni" | "hi beni" | "班尼" | "本尼"
+    )
+}
+
+/// Build authoritative ASR hotword / contextual bias terms from `robot_name` + optional extra wake words.
+/// Strictly excludes fast-stop words (`停下`, `别动`, `stop`, etc.) so ASR hotwords can never
+/// hallucinate emergency stops on silence.
+pub fn expand_robot_name_terms(
+    robot_name: &str,
+    extra_wake_words: &[String],
+    max_terms: usize,
+) -> Vec<String> {
+    const FORBIDDEN: [&str; 9] = [
+        "停下", "停止", "别动", "住手", "暂停", "急停", "闭嘴", "stop", "halt",
+    ];
+    let name = normalize_robot_name(robot_name);
+    let beni_family = is_beni_family_name(&name);
+    let mut terms: Vec<String> = Vec::new();
+    let mut push_unique = |cand: String| {
+        let trimmed = cand.trim();
+        let lower = trimmed.to_lowercase();
+        if trimmed.is_empty()
+            || FORBIDDEN.iter().any(|bad| lower.contains(bad))
+            || terms.iter().any(|t| t.eq_ignore_ascii_case(trimmed))
+        {
+            return;
+        }
+        if terms.len() < max_terms {
+            terms.push(trimmed.to_string());
+        }
+    };
+
+    push_unique(name.clone());
+    if name.is_ascii() {
+        push_unique(format!("Hey {name}"));
+        push_unique(format!("Hi {name}"));
+    } else {
+        push_unique(format!("嘿{name}"));
+        push_unique(format!("嗨{name}"));
+    }
+    if beni_family {
+        for alias in ["Hey Beni", "Hi Beni", "Beni", "班尼", "本尼"] {
+            push_unique(alias.to_string());
+        }
+    }
+    for w in extra_wake_words {
+        let trimmed = w.trim();
+        // When user customized the robot name away from Beni, skip legacy default Beni wake entries
+        // so the custom call-name dominates the ASR hotword budget.
+        if !beni_family && is_default_beni_wake_term(trimmed) {
+            continue;
+        }
+        push_unique(trimmed.to_string());
+    }
+    terms
+}
+
+/// Combine `robot_name` + user `wake_words` into the active wake-word list used by text matching
+/// and Sherpa-ONNX streaming KWS.
+pub fn effective_wake_words(robot_name: &str, extra_wake_words: &[String]) -> Vec<String> {
+    expand_robot_name_terms(robot_name, extra_wake_words, 16)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoulSettingsView {
+    pub path: String,
+    pub exists: bool,
+    pub is_customized: bool,
+    pub robot_name: String,
+    pub content: String,
+    pub default_content: String,
+    pub updated_at_ms: Option<u64>,
+    pub silent_action_loop: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -56,8 +163,79 @@ pub struct DaemonConfig {
     /// Optional SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
     /// (auto Camera/Manual on connect, neutral 50 Hz keepalive, anti-Pet-mode fallback).
     pub suppress_onboard_ego: bool,
+    /// Optional expressive whole-body speaking groove (gentle in-place torso wiggle, body roll,
+    /// leg height bounce, and head nod/sway while speaking aloud in standing Camera/Manual mode).
+    pub speech_body_sway: bool,
+    /// Default-on silent action-observation loop: execute motion/navigation checks quietly and
+    /// reply with a brief natural acknowledgment unless the user asked about the scene or action failed.
+    pub silent_action_loop: bool,
+    /// Authoritative user call-name for the robot (default `"Beni"`), persisted in `secrets/control_config.json`.
+    pub robot_name: String,
+    /// Path to editable `SOUL.md` persona file (defaults to `./SOUL.md` or `BENI_SOUL_PATH`).
+    pub soul_path: PathBuf,
     /// Optional JSON file persisting runtime control preferences (`secrets/control_config.json`).
     pub control_config_path: PathBuf,
+    /// HTTP bind host (default `0.0.0.0` so iPhone/iPad on the same LAN can connect out of the box).
+    pub bind_host: String,
+    /// HTTP listen port (default `8765`).
+    pub bind_port: u16,
+}
+
+impl DaemonConfig {
+    /// Create a daemon configuration anchored inside an explicit writable sandbox directory
+    /// (used by embedded iOS/Android hosts so nothing reads or writes relative to CWD).
+    pub fn for_data_dir(data_dir: &std::path::Path) -> Self {
+        #[cfg(feature = "builtin-odom")]
+        let default_odom = beni_odom::DEFAULT_ODOM_MODULE.to_string();
+        #[cfg(not(feature = "builtin-odom"))]
+        let default_odom = "none".to_string();
+        let control_config_path = data_dir.join("secrets/control_config.json");
+        let saved_control = std::fs::read_to_string(&control_config_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let suppress_onboard_ego = saved_control
+            .as_ref()
+            .and_then(|v| v.get("suppress_onboard_ego").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let speech_body_sway = saved_control
+            .as_ref()
+            .and_then(|v| v.get("speech_body_sway").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let silent_action_loop = saved_control
+            .as_ref()
+            .and_then(|v| v.get("silent_action_loop").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let robot_name = saved_control
+            .as_ref()
+            .and_then(|v| v.get("robot_name").and_then(Value::as_str))
+            .map(normalize_robot_name)
+            .unwrap_or_else(|| DEFAULT_ROBOT_NAME.to_string());
+        Self {
+            companion_mode: true,
+            enable_stereo: false,
+            roll_neutral: DEFAULT_ROLL_NEUTRAL,
+            height_neutral: DEFAULT_HEIGHT_NEUTRAL,
+            zigzag_robot_status: true,
+            record_dir: data_dir.join("captures"),
+            tts: TtsConfig::default(),
+            asr_url: std::env::var("BENI_ASR_URL").ok(),
+            asr_api_key: std::env::var("BENI_ASR_API_KEY")
+                .or_else(|_| std::env::var("OPENAI_API_KEY"))
+                .ok(),
+            asr_model: std::env::var("BENI_ASR_MODEL").unwrap_or_else(|_| "whisper-1".into()),
+            debug_token: std::env::var("BENI_DEBUG_TOKEN").ok(),
+            guardian_token: std::env::var("BENI_GUARDIAN_TOKEN").ok(),
+            odom_module: default_odom,
+            suppress_onboard_ego,
+            speech_body_sway,
+            silent_action_loop,
+            robot_name,
+            soul_path: data_dir.join("SOUL.md"),
+            control_config_path,
+            bind_host: "127.0.0.1".into(),
+            bind_port: 0,
+        }
+    }
 }
 
 impl Default for DaemonConfig {
@@ -67,11 +245,31 @@ impl Default for DaemonConfig {
         #[cfg(not(feature = "builtin-odom"))]
         let default_odom = "none".to_string();
         let control_config_path = PathBuf::from("secrets/control_config.json");
-        let suppress_onboard_ego = std::fs::read_to_string(&control_config_path)
+        let saved_control = std::fs::read_to_string(&control_config_path)
             .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let suppress_onboard_ego = saved_control
+            .as_ref()
             .and_then(|v| v.get("suppress_onboard_ego").and_then(Value::as_bool))
             .unwrap_or(true);
+        let speech_body_sway = saved_control
+            .as_ref()
+            .and_then(|v| v.get("speech_body_sway").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let silent_action_loop = saved_control
+            .as_ref()
+            .and_then(|v| v.get("silent_action_loop").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let robot_name = saved_control
+            .as_ref()
+            .and_then(|v| v.get("robot_name").and_then(Value::as_str))
+            .map(normalize_robot_name)
+            .unwrap_or_else(|| DEFAULT_ROBOT_NAME.to_string());
+        let soul_path = std::env::var("BENI_SOUL_PATH")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("SOUL.md"));
         Self {
             companion_mode: true,
             enable_stereo: false,
@@ -89,7 +287,13 @@ impl Default for DaemonConfig {
             guardian_token: std::env::var("BENI_GUARDIAN_TOKEN").ok(),
             odom_module: default_odom,
             suppress_onboard_ego,
+            speech_body_sway,
+            silent_action_loop,
+            robot_name,
+            soul_path,
             control_config_path,
+            bind_host: "0.0.0.0".into(),
+            bind_port: 8765,
         }
     }
 }
@@ -133,6 +337,14 @@ pub struct VideoMetaState {
     pub last_sei: Option<StereoSeiMetadata>,
     pub last_main_size: usize,
     pub last_stereo_size: usize,
+    #[serde(default)]
+    pub main_decoded_frames: u64,
+    #[serde(default)]
+    pub stereo_decoded_frames: u64,
+    #[serde(default)]
+    pub last_main_decoded_ms: Option<u64>,
+    #[serde(default)]
+    pub last_stereo_decoded_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +369,39 @@ pub struct ActiveMotionCurve {
     pub pitch: f32,
 }
 
+/// High-priority transient light-language cues rendered briefly on top of the active LED state
+/// (both automatic presets and user-locked custom colors), then seamlessly restoring it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedCueKind {
+    /// Crisp cyan-white double-pulse welcome bloom when Beni is woken up.
+    Wake,
+    /// Crisp warm-amber double-blink inward sweep when Beni's speech is interrupted.
+    BargeIn,
+}
+
+impl LedCueKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wake => "wake",
+            Self::BargeIn => "barge_in",
+        }
+    }
+
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::Wake => Duration::from_millis(850),
+            Self::BargeIn => Duration::from_millis(750),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LedCueOverlay {
+    kind: LedCueKind,
+    started_at: Instant,
+    duration: Duration,
+}
+
 #[derive(Debug, Clone)]
 struct JoystickControlState {
     tx_armed: bool,
@@ -169,6 +414,9 @@ struct JoystickControlState {
     jump_until: Option<Instant>,
     manual_intent: Option<ManualIntent>,
     motion_curve: Option<ActiveMotionCurve>,
+    speech_sway_env: f32,
+    speech_sway_phase: f32,
+    speech_sway_rms_ema: f32,
     last_packed_u64: u64,
     tx_count: u64,
 }
@@ -186,6 +434,9 @@ impl Default for JoystickControlState {
             jump_until: None,
             manual_intent: None,
             motion_curve: None,
+            speech_sway_env: 0.0,
+            speech_sway_phase: 0.0,
+            speech_sway_rms_ema: 0.35,
             last_packed_u64: JoystickFrame::default().pack(),
             tx_count: 0,
         }
@@ -241,6 +492,8 @@ pub struct BeniCore {
     pub config: RwLock<DaemonConfig>,
     pub registry: TopicRegistry,
     pub audio: Arc<AudioEngine>,
+    pub kws: Arc<beni_kws::KwsEngine>,
+    pub gatekeeper: Arc<crate::gatekeeper::GatekeeperManager>,
     session: RwLock<Option<Arc<BeniClientSession>>>,
     timeline: RwLock<ConnectionTimeline>,
     tx_scheduler: tokio::sync::Mutex<TxScheduler>,
@@ -260,13 +513,16 @@ pub struct BeniCore {
     joystick: tokio::sync::Mutex<JoystickControlState>,
     led_preset: RwLock<String>,
     led_pixels: RwLock<[u32; 14]>,
+    led_user_locked: AtomicBool,
+    led_seq: AtomicU32,
+    led_cue: RwLock<Option<LedCueOverlay>>,
     latest_topics: RwLock<HashMap<String, TopicSnapshot>>,
     observed_topics: RwLock<HashSet<String>>,
     undocumented_keys: RwLock<HashMap<String, (u64, usize)>>,
     packet_log: RwLock<VecDeque<PacketLogEntry>>,
     capture_file: tokio::sync::Mutex<Option<(String, tokio::fs::File)>>,
     video_meta: RwLock<VideoMetaState>,
-    video_decoder: Arc<VideoDecoderHub>,
+    pub video_decoder: Arc<VideoDecoderHub>,
     transcript: RwLock<VecDeque<VoiceTranscriptEntry>>,
     unlocked_t2: AtomicBool,
     unlocked_t3: AtomicBool,
@@ -278,7 +534,15 @@ pub struct BeniCore {
 
 impl BeniCore {
     pub fn new(config: DaemonConfig) -> Arc<Self> {
+        Self::with_gatekeeper(config, crate::gatekeeper::GatekeeperManager::new())
+    }
+
+    pub fn with_gatekeeper(
+        config: DaemonConfig,
+        gatekeeper: Arc<crate::gatekeeper::GatekeeperManager>,
+    ) -> Arc<Self> {
         let audio = AudioEngine::new(config.tts.clone());
+        let kws = beni_kws::KwsEngine::load_auto(None);
         let (event_tx, _) = broadcast::channel::<BodyEvent>(512);
         let (ws_tx, _) = broadcast::channel::<Value>(512);
         let registry = TopicRegistry::default_global().clone();
@@ -302,6 +566,8 @@ impl BeniCore {
             config: RwLock::new(config),
             registry,
             audio,
+            kws,
+            gatekeeper,
             session: RwLock::new(None),
             timeline: RwLock::new(ConnectionTimeline {
                 stage: Some(ConnectionStage::Disconnected),
@@ -324,6 +590,9 @@ impl BeniCore {
             joystick: tokio::sync::Mutex::new(JoystickControlState::default()),
             led_preset: RwLock::new("idle_breath".into()),
             led_pixels: RwLock::new([0u32; 14]),
+            led_user_locked: AtomicBool::new(false),
+            led_seq: AtomicU32::new(0),
+            led_cue: RwLock::new(None),
             latest_topics: RwLock::new(HashMap::new()),
             observed_topics: RwLock::new(HashSet::new()),
             undocumented_keys: RwLock::new(HashMap::new()),
@@ -345,8 +614,12 @@ impl BeniCore {
     }
 
     pub async fn attach_omni(&self, omni: Arc<OmniRealtimeManager>) {
-        let vol = omni.snapshot_config().await.speaker_volume;
-        self.audio.set_volume_pct(vol);
+        let robot_name = self.robot_name().await;
+        omni.set_robot_name(&robot_name).await;
+        let cfg = omni.snapshot_config().await;
+        self.audio.set_volume_pct(cfg.speaker_volume);
+        self.audio.set_use_system_tts(cfg.tts_provider == "system");
+        self.audio.set_use_system_asr(cfg.asr_provider == "system");
         self.audio.attach_omni(omni.clone()).await;
         *self.omni.write().await = Some(omni);
     }
@@ -357,6 +630,11 @@ impl BeniCore {
 
     pub async fn record_agent_spoken(&self, text: &str) {
         self.push_transcript("beni", text, "spoken").await;
+        self.gatekeeper.note_main_turn("beni", None, text).await;
+    }
+
+    pub fn broadcast_ws(&self, payload: Value) {
+        let _ = self.ws_tx.send(payload);
     }
 
     fn spawn_background_loops(self: &Arc<Self>) {
@@ -382,17 +660,63 @@ impl BeniCore {
             }
         });
 
-        // 3. 1 Hz Housekeeping Loop (audio idle close, watches, ping RTT, WS snapshot heartbeat)
+        // 3. 1 Hz Housekeeping Loop (audio idle close, watches, decoder-stall PLI, ping RTT, WS snapshot heartbeat)
         let core_hk = self.clone();
         tokio::spawn(async move {
             let mut iv = tokio::time::interval(Duration::from_secs(1));
             let mut tick_count = 0u64;
+            let mut last_stall_pli_main = 0u64;
+            let mut last_stall_pli_stereo = 0u64;
             loop {
                 iv.tick().await;
                 tick_count += 1;
                 let sess = core_hk.session.read().await.clone();
                 core_hk.audio.check_idle_timeout(sess.as_deref()).await;
                 core_hk.evaluate_watches().await;
+
+                // Video decoder-stall PLI watchdog: if raw H.265 AUs are actively arriving
+                // but decoded JPEG output has stalled for >= 2.5s (e.g. VideoToolbox session
+                // reset after Wi-Fi loss or iOS foreground resume), automatically send RTCP PLI!
+                if let Some(ref s) = sess {
+                    let vm = core_hk.video_meta.read().await.clone();
+                    let now = now_ms();
+                    if vm
+                        .last_main_ms
+                        .is_some_and(|raw_ms| now.saturating_sub(raw_ms) <= 2_500)
+                    {
+                        let dec_stale = core_hk
+                            .video_decoder
+                            .last_decoded_ms(VideoTrackKind::Main)
+                            .is_none_or(|d| now.saturating_sub(d) >= 2_500);
+                        if dec_stale && now.saturating_sub(last_stall_pli_main) >= 2_000 {
+                            last_stall_pli_main = now;
+                            tracing::warn!(
+                                raw_frames = vm.main_frames,
+                                decoded_frames = core_hk.video_decoder.decoded_count(VideoTrackKind::Main),
+                                "Main video decoder stall detected; requesting RTCP PLI keyframe"
+                            );
+                            s.request_keyframe(VideoTrackKind::Main).await;
+                        }
+                    }
+                    if vm
+                        .last_stereo_ms
+                        .is_some_and(|raw_ms| now.saturating_sub(raw_ms) <= 2_500)
+                    {
+                        let dec_stale = core_hk
+                            .video_decoder
+                            .last_decoded_ms(VideoTrackKind::Stereo)
+                            .is_none_or(|d| now.saturating_sub(d) >= 2_500);
+                        if dec_stale && now.saturating_sub(last_stall_pli_stereo) >= 2_000 {
+                            last_stall_pli_stereo = now;
+                            tracing::warn!(
+                                raw_frames = vm.stereo_frames,
+                                decoded_frames = core_hk.video_decoder.decoded_count(VideoTrackKind::Stereo),
+                                "Stereo video decoder stall detected; requesting RTCP PLI keyframe"
+                            );
+                            s.request_keyframe(VideoTrackKind::Stereo).await;
+                        }
+                    }
+                }
 
                 // Periodic 5s ping RTT measurement for TxScheduler
                 if tick_count % 5 == 0 {
@@ -467,21 +791,40 @@ impl BeniCore {
     }
 
     /// Toggle SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
-    /// (auto Camera/Manual on connect, neutral 50 Hz keepalive, anti-Pet-mode fallback),
-    /// persisting the choice to `secrets/control_config.json` and applying immediately if connected.
-    pub async fn set_suppress_onboard_ego(&self, enabled: bool) {
-        let path = {
-            let mut cfg = self.config.write().await;
-            cfg.suppress_onboard_ego = enabled;
-            cfg.control_config_path.clone()
+    async fn persist_control_config(&self) {
+        let (path, sup, sway, silent_loop, robot_name) = {
+            let cfg = self.config.read().await;
+            (
+                cfg.control_config_path.clone(),
+                cfg.suppress_onboard_ego,
+                cfg.speech_body_sway,
+                cfg.silent_action_loop,
+                cfg.robot_name.clone(),
+            )
         };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let body = json!({ "suppress_onboard_ego": enabled });
+        let body = json!({
+            "suppress_onboard_ego": sup,
+            "speech_body_sway": sway,
+            "silent_action_loop": silent_loop,
+            "robot_name": robot_name,
+        });
         if let Ok(s) = serde_json::to_string_pretty(&body) {
             let _ = std::fs::write(&path, format!("{s}\n"));
         }
+    }
+
+    /// Enable or disable SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
+    /// (auto Camera/Manual on connect, neutral 50 Hz keepalive, anti-Pet-mode fallback),
+    /// persisting the choice to `secrets/control_config.json` and applying immediately if connected.
+    pub async fn set_suppress_onboard_ego(&self, enabled: bool) {
+        {
+            let mut cfg = self.config.write().await;
+            cfg.suppress_onboard_ego = enabled;
+        }
+        self.persist_control_config().await;
 
         if enabled {
             {
@@ -510,6 +853,174 @@ impl BeniCore {
             }
             info!("Disabled SDK ego suppression (neutral 50 Hz keepalive disarmed while idle)");
         }
+    }
+
+    /// Enable or disable expressive whole-body speaking groove while Beni speaks aloud,
+    /// persisting to `secrets/control_config.json` and applying immediately.
+    pub async fn set_speech_body_sway(&self, enabled: bool) {
+        {
+            let mut cfg = self.config.write().await;
+            cfg.speech_body_sway = enabled;
+        }
+        self.persist_control_config().await;
+        if !enabled {
+            let mut j = self.joystick.lock().await;
+            j.speech_sway_env = 0.0;
+        }
+        info!(enabled, "Updated speech_body_sway setting");
+    }
+
+    /// Enable or disable the default silent action-observation loop (quietly observe & execute
+    /// motion commands with minimal natural acknowledgment unless asked or blocked).
+    pub async fn set_silent_action_loop(&self, enabled: bool) {
+        {
+            let mut cfg = self.config.write().await;
+            cfg.silent_action_loop = enabled;
+        }
+        self.persist_control_config().await;
+        info!(enabled, "Updated silent_action_loop setting");
+    }
+
+    /// Read the active user-facing robot call-name (defaults to `"Beni"`).
+    pub async fn robot_name(&self) -> String {
+        self.config.read().await.robot_name.clone()
+    }
+
+    /// Update the authoritative user-facing robot call-name, persisting to `secrets/control_config.json`
+    /// and syncing into the attached `OmniRealtimeManager` (ASR hotword corpus + wake matching).
+    pub async fn set_robot_name(&self, name: &str) -> String {
+        let normalized = normalize_robot_name(name);
+        {
+            let mut cfg = self.config.write().await;
+            cfg.robot_name = normalized.clone();
+        }
+        self.persist_control_config().await;
+        if let Some(omni) = self.omni_manager().await {
+            omni.set_robot_name(&normalized).await;
+        }
+        info!(robot_name = %normalized, "Updated robot_name setting");
+        normalized
+    }
+
+    /// Authoritative ASR hotword / contextual bias strings (for Apple Speech `contextualStrings`,
+    /// Bailian ASR `corpus.text`, and OpenAI/Whisper `prompt`).
+    pub async fn asr_hotwords(&self) -> Vec<String> {
+        let name = self.robot_name().await;
+        let extra = if let Some(omni) = self.omni_manager().await {
+            omni.snapshot_config().await.wake_words
+        } else {
+            Vec::new()
+        };
+        expand_robot_name_terms(&name, &extra, 12)
+    }
+
+    /// Non-blocking snapshot of ASR hotwords safe to call from C FFI / Tokio callbacks without `block_on`.
+    pub fn try_asr_hotwords(&self) -> Vec<String> {
+        let name = self
+            .config
+            .try_read()
+            .map(|c| c.robot_name.clone())
+            .unwrap_or_else(|_| DEFAULT_ROBOT_NAME.to_string());
+        let extra = self
+            .omni
+            .try_read()
+            .ok()
+            .and_then(|o| o.as_ref().cloned())
+            .map(|o| o.try_wake_words())
+            .unwrap_or_default();
+        expand_robot_name_terms(&name, &extra, 12)
+    }
+
+    /// Read the active `SOUL.md` persona document, call-name, and silent action-loop preference.
+    pub async fn read_soul_settings(&self) -> SoulSettingsView {
+        let (soul_path, silent_action_loop, robot_name) = {
+            let cfg = self.config.read().await;
+            (
+                cfg.soul_path.clone(),
+                cfg.silent_action_loop,
+                cfg.robot_name.clone(),
+            )
+        };
+        let resolved = std::fs::canonicalize(&soul_path).unwrap_or_else(|_| {
+            if soul_path.is_absolute() {
+                soul_path.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|d| d.join(&soul_path))
+                    .unwrap_or_else(|_| soul_path.clone())
+            }
+        });
+        let meta = std::fs::metadata(&soul_path).ok();
+        let exists = meta.as_ref().map(|m| m.is_file()).unwrap_or(false);
+        let updated_at_ms = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        let disk_content = std::fs::read_to_string(&soul_path)
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let content = disk_content.unwrap_or_else(|| DEFAULT_SOUL_MD.to_string());
+        let is_customized = content.trim() != DEFAULT_SOUL_MD.trim();
+        SoulSettingsView {
+            path: resolved.display().to_string(),
+            exists,
+            is_customized,
+            robot_name,
+            content,
+            default_content: DEFAULT_SOUL_MD.to_string(),
+            updated_at_ms,
+            silent_action_loop,
+        }
+    }
+
+    /// Save updated `SOUL.md` persona content (or reset to built-in default), `robot_name`,
+    /// and/or `silent_action_loop`, writing atomically so DSH, ASR, and KWS hot-reload immediately.
+    pub async fn save_soul_settings(
+        &self,
+        content: Option<String>,
+        silent_action_loop: Option<bool>,
+        robot_name: Option<String>,
+        reset_default: bool,
+    ) -> Result<SoulSettingsView> {
+        if let Some(silent) = silent_action_loop {
+            self.set_silent_action_loop(silent).await;
+        }
+        if let Some(name) = robot_name {
+            self.set_robot_name(&name).await;
+        }
+        let soul_path = self.config.read().await.soul_path.clone();
+        let next_text = if reset_default {
+            Some(DEFAULT_SOUL_MD.to_string())
+        } else {
+            content
+        };
+        if let Some(raw) = next_text {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                bail!("SOUL.md content cannot be empty");
+            }
+            if raw.len() > 24_000 {
+                bail!("SOUL.md exceeds maximum supported size (24 KB)");
+            }
+            if let Some(parent) = soul_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            let normalized = if raw.ends_with('\n') {
+                raw
+            } else {
+                format!("{raw}\n")
+            };
+            let tmp_path = soul_path.with_extension("md.tmp");
+            std::fs::write(&tmp_path, &normalized)?;
+            std::fs::rename(&tmp_path, &soul_path)?;
+            info!(
+                path = %soul_path.display(),
+                reset_default,
+                bytes = normalized.len(),
+                "Saved SOUL.md persona"
+            );
+        }
+        Ok(self.read_soul_settings().await)
     }
 
     /// Connect to a real Beni robot or M2 Mock Beni robot.
@@ -856,14 +1367,29 @@ impl BeniCore {
         };
         let cfg = self.config.read().await.clone();
         let mode = *self.mode.read().await;
-        let obstacle_cm = self
-            .latest_topics
-            .read()
-            .await
-            .get("device/status/robot/status")
-            .and_then(|s| s.data.get("obstacle_dis"))
-            .and_then(Value::as_u64)
-            .unwrap_or(999);
+        let (obstacle_cm, scheduler_manual_mode) = {
+            let topics = self.latest_topics.read().await;
+            let obs = topics
+                .get("device/status/robot/status")
+                .and_then(|s| s.data.get("obstacle_dis"))
+                .and_then(Value::as_u64)
+                .unwrap_or(999);
+            let sched = topics.get("device/status/scheduler/status").map(|s| &s.data);
+            let cur_mode = sched.and_then(|d| d.get("current_mode")).and_then(Value::as_u64);
+            let sub_mode = sched.and_then(|d| d.get("sub_mode")).and_then(Value::as_u64);
+            // Allow gentle speaking head-sway only in Camera/Manual (1, 0) or before first scheduler frame
+            let manual_ok = match (cur_mode, sub_mode) {
+                (Some(1), Some(0)) | (None, _) => true,
+                _ => false,
+            };
+            (obs, manual_ok)
+        };
+        let audio_speaking = self.audio.is_speaking();
+        let voice_env = if audio_speaking {
+            self.audio.voice_envelope().await
+        } else {
+            0.0
+        };
 
         let (frame, is_neutral_or_estop, should_tx) = {
             let mut j = self.joystick.lock().await;
@@ -886,10 +1412,12 @@ impl BeniCore {
             f.jump_mode = 0;
 
             let mut active_motion = false;
+            let mut clear_speech_sway = false;
             if !paused_or_fault && j.islock == 0 {
                 // 1. Check manual intent with strict 200 ms deadman timeout!
                 if let Some(ref m) = j.manual_intent {
                     if m.updated_at.elapsed() <= Duration::from_millis(200) {
+                        clear_speech_sway = true;
                         let allow_high_speed = !cfg.companion_mode && m.boost;
                         let scale = if cfg.companion_mode {
                             0.45 // Safety lock ON: smooth <= 1 m/s
@@ -922,6 +1450,7 @@ impl BeniCore {
                 } else if let Some(ref curve) = j.motion_curve {
                     let elapsed = curve.started_at.elapsed();
                     if elapsed < curve.duration {
+                        clear_speech_sway = true;
                         let t = elapsed.as_secs_f32() / curve.duration.as_secs_f32().max(0.05);
                         let wave = (t * std::f32::consts::TAU).sin();
                         match curve.kind.as_str() {
@@ -943,14 +1472,14 @@ impl BeniCore {
                                 f.height = (cfg.height_neutral.saturating_sub(4)).max(3);
                             }
                             "move_twist" => {
-                                let mut fwd = curve.forward.clamp(-0.5, 0.5);
+                                let mut fwd = curve.forward.clamp(-0.78, 0.78);
                                 if cfg.companion_mode && obstacle_cm > 0 && obstacle_cm < 50 && fwd > 0.0 {
                                     fwd = 0.0;
                                 }
                                 f.channel0 = ((CH_NEUTRAL as f32) + fwd * 1000.0).clamp(0.0, 2000.0) as u16;
-                                f.channel1 = ((CH_NEUTRAL as f32) + curve.turn.clamp(-0.6, 0.6) * 1000.0)
+                                f.channel1 = ((CH_NEUTRAL as f32) + curve.turn.clamp(-0.78, 0.78) * 1000.0)
                                     .clamp(0.0, 2000.0) as u16;
-                                f.channel2 = ((CH_NEUTRAL as f32) + curve.gimbal_yaw.clamp(-0.6, 0.6) * 1000.0)
+                                f.channel2 = ((CH_NEUTRAL as f32) + curve.gimbal_yaw.clamp(-0.65, 0.65) * 1000.0)
                                     .clamp(0.0, 2000.0) as u16;
                                 if curve.pitch.abs() > 0.001 {
                                     f.channel3 = ((PITCH_NEUTRAL as f32) + curve.pitch.clamp(-1.0, 1.0) * 20.0)
@@ -963,6 +1492,38 @@ impl BeniCore {
                     } else {
                         j.motion_curve = None;
                     }
+                } else {
+                    // 3. Expressive whole-body speaking groove ("说话时全身跟随律动：扭腰 + 倾身 + 腿部微起伏 + 摇头点头").
+                    // Strictly zero forward/back wheel travel (`channel0 == CH_NEUTRAL`), gated by `speech_body_sway`
+                    // setting, and only active while standing in Camera/Manual mode with no conflicting drive/gesture.
+                    let want_sway = cfg.speech_body_sway && audio_speaking && scheduler_manual_mode;
+                    if want_sway {
+                        j.speech_sway_env = (j.speech_sway_env + 0.05).min(1.0);
+                        let target_rms = voice_env.max(0.35);
+                        j.speech_sway_rms_ema = j.speech_sway_rms_ema * 0.85 + target_rms * 0.15;
+                    } else {
+                        j.speech_sway_env = (j.speech_sway_env - 0.045).max(0.0);
+                    }
+                    if j.speech_sway_env > 0.01 {
+                        j.speech_sway_phase = (j.speech_sway_phase + 0.02) % 600.0;
+                        let sway = compute_speech_sway_offsets(
+                            j.speech_sway_phase,
+                            j.speech_sway_env,
+                            j.speech_sway_rms_ema,
+                        );
+                        f.channel1 = ((CH_NEUTRAL as f32) + sway.turn_delta).clamp(800.0, 1200.0) as u16;
+                        f.channel2 = ((CH_NEUTRAL as f32) + sway.yaw_delta).clamp(800.0, 1200.0) as u16;
+                        f.channel3 = ((PITCH_NEUTRAL as f32) + sway.pitch_delta).clamp(20.0, 42.0) as u8;
+                        f.roll = ((cfg.roll_neutral as f32) + sway.roll_delta).clamp(20.0, 42.0) as u8;
+                        let base_h = j.target_height.min(31) as f32;
+                        let min_h = (base_h - 3.0).max(4.0);
+                        let max_h = (base_h + 3.0).min(28.0);
+                        f.height = (base_h + sway.height_delta).round().clamp(min_h, max_h) as u8;
+                        active_motion = true;
+                    }
+                }
+                if clear_speech_sway {
+                    j.speech_sway_env = 0.0;
                 }
 
                 // Single-shot Space jump pulse (~220 ms) works both stationary and while moving (W + Space!)
@@ -979,6 +1540,8 @@ impl BeniCore {
                 } else {
                     j.jump_until = None;
                 }
+            } else {
+                j.speech_sway_env = 0.0;
             }
 
             let packed = f.pack();
@@ -1025,6 +1588,48 @@ impl BeniCore {
             .await;
     }
 
+    async fn publish_led_frame(&self, sess: &BeniClientSession, pixels: [u32; 14]) -> Result<()> {
+        let seq = self.led_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let timestamp_us = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        sess.publish_topic(
+            "/cmd/led/ctrl_oneway",
+            &json!({
+                "seq": seq,
+                "timestamp_us": timestamp_us,
+                "rgbw_data": pixels.to_vec(),
+            }),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Trigger a short, unmistakable transient light-language cue (`Wake` or `BargeIn`)
+    /// layered briefly on top of either automatic presets or user-locked custom eye colors,
+    /// then automatically returning to the underlying LED state once it completes.
+    pub async fn trigger_led_cue(&self, kind: LedCueKind) {
+        let cue = LedCueOverlay {
+            kind,
+            started_at: Instant::now(),
+            duration: kind.duration(),
+        };
+        *self.led_cue.write().await = Some(cue);
+        let first_frame = render_led_cue(kind, 0.05);
+        if let Some(sess) = self.current_session().await {
+            let _ = self.publish_led_frame(&sess, first_frame).await;
+        }
+    }
+
+    async fn active_led_cue_name(&self) -> Option<&'static str> {
+        let guard = self.led_cue.read().await;
+        guard
+            .filter(|c| c.started_at.elapsed() < c.duration)
+            .map(|c| c.kind.as_str())
+    }
+
     async fn tick_led_engine(&self, phase: f32) {
         let Some(sess) = self.current_session().await else {
             let mut px = self.led_pixels.write().await;
@@ -1033,13 +1638,62 @@ impl BeniCore {
             }
             return;
         };
-        let preset = self.led_preset.read().await.clone();
-        if preset == "custom" {
-            return;
-        }
-        let rms = self.audio.status().await.last_rms;
-        let pixels = render_led_preset(&preset, phase, rms);
-        *self.led_pixels.write().await = pixels;
+
+        // 1. High-priority transient wake / barge-in light language overlay (never destroys user-locked color!)
+        let cue_frame = {
+            let mut cue_guard = self.led_cue.write().await;
+            match *cue_guard {
+                Some(cue) => {
+                    let elapsed = cue.started_at.elapsed();
+                    if elapsed < cue.duration {
+                        let p = (elapsed.as_secs_f32() / cue.duration.as_secs_f32().max(0.05))
+                            .clamp(0.0, 1.0);
+                        Some(render_led_cue(cue.kind, p))
+                    } else {
+                        *cue_guard = None;
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+
+        let pixels = if let Some(cue_px) = cue_frame {
+            cue_px
+        } else {
+            let preset = self.led_preset.read().await.clone();
+            let speaking = self.audio.is_speaking();
+            let voice_env = if speaking {
+                self.audio.voice_envelope().await
+            } else {
+                0.0
+            };
+            if preset == "custom" {
+                // Keep refreshing custom pixel colors so onboard firmware never times out and overrides them;
+                // when speaking, apply a subtle brightness shimmer while preserving exact user hue.
+                let base = *self.led_pixels.read().await;
+                if speaking {
+                    apply_speaking_shimmer(base, phase, voice_env)
+                } else {
+                    base
+                }
+            } else {
+                let effective_preset = if !self.led_user_locked.load(Ordering::Relaxed) && speaking {
+                    "speaking_wave"
+                } else {
+                    preset.as_str()
+                };
+                let mut rendered = render_led_preset(effective_preset, phase, voice_env);
+                *self.led_pixels.write().await = rendered;
+                if self.led_user_locked.load(Ordering::Relaxed)
+                    && speaking
+                    && effective_preset != "off"
+                {
+                    rendered = apply_speaking_shimmer(rendered, phase, voice_env);
+                }
+                rendered
+            }
+        };
 
         let stats = sess.rtc_stats();
         let stale = sess.session_stale_ms();
@@ -1051,9 +1705,7 @@ impl BeniCore {
         {
             return;
         }
-        let _ = sess
-            .publish_topic("/cmd/led/ctrl_oneway", &json!({ "rgbw_data": pixels.to_vec() }), None)
-            .await;
+        let _ = self.publish_led_frame(&sess, pixels).await;
     }
 
     /// Emergency stop / pause callable by ANY role (child, guardian, agent, debug).
@@ -1155,7 +1807,16 @@ impl BeniCore {
             let mut j = self.joystick.lock().await;
             j.ispause = 0;
         }
-        *self.led_preset.write().await = "idle_breath".into();
+        if !self.led_user_locked.load(Ordering::Relaxed) {
+            *self.led_preset.write().await = "idle_breath".into();
+        } else if *self.led_preset.read().await == "alert_red" {
+            let has_custom = self.led_pixels.read().await.iter().any(|&p| p != 0);
+            *self.led_preset.write().await = if has_custom {
+                "custom".into()
+            } else {
+                "idle_breath".into()
+            };
+        }
         self.push_transcript("guardian", &format!("已由 {by} 解除暂停，恢复待命"), "received")
             .await;
 
@@ -1208,6 +1869,18 @@ impl BeniCore {
         role: ClientRole,
         emit_wake_event: bool,
     ) -> Result<Value> {
+        self.handle_voice_utterance_full(text, speaker, role, emit_wake_event, true)
+            .await
+    }
+
+    pub async fn handle_voice_utterance_full(
+        self: &Arc<Self>,
+        text: &str,
+        speaker: &str,
+        role: ClientRole,
+        emit_wake_event: bool,
+        cancel_speaking: bool,
+    ) -> Result<Value> {
         let clean = text.trim();
         if clean.is_empty() {
             bail!("Empty utterance");
@@ -1224,9 +1897,15 @@ impl BeniCore {
             }));
         }
 
-        // Barge-in if Beni is currently speaking!
+        // Barge-in if Beni is currently speaking AND caller requested immediate interruption
+        // (e.g. Gatekeeper `INTERRUPT_AND_DISPATCH` or explicit wake barge-in; non-interrupting
+        // `DISPATCH` keeps Beni's ongoing speech alive until the Agent decides!).
         let mut barge_in_spoken: Option<String> = None;
-        if self.audio.status().await.speaking {
+        if cancel_speaking
+            && (self.audio.status().await.speaking
+                || self.audio.speaking_or_recently_spoke(400)
+                || self.audio.has_active_stream().await)
+        {
             let spoken = self.audio.cancel(None).await;
             barge_in_spoken = Some(spoken.clone());
             self.emit_event(
@@ -1242,9 +1921,12 @@ impl BeniCore {
             .await;
         }
 
-        // Immediate <150ms physical acknowledgment: cyan listening ring + pre-warm audio call
+        // Immediate <150ms physical acknowledgment: barge-in cue if interrupted, plus cyan listening ring
         if *self.mode.read().await == BodyMode::Ready {
-            *self.led_preset.write().await = "listening_cyan".into();
+            if barge_in_spoken.is_some() {
+                self.trigger_led_cue(LedCueKind::BargeIn).await;
+            }
+            self.set_led_auto_preset("listening_cyan").await;
         }
         if let Some(sess) = self.current_session().await {
             let audio = self.audio.clone();
@@ -1274,7 +1956,39 @@ impl BeniCore {
         role: ClientRole,
         barge_in_spoken: Option<&str>,
     ) {
+        self.emit_voice_wake_event_with_speaker(clean, speaker, role, barge_in_spoken, None, None, None)
+            .await;
+    }
+
+    pub async fn emit_voice_wake_event_with_speaker(
+        &self,
+        clean: &str,
+        speaker: &str,
+        role: ClientRole,
+        barge_in_spoken: Option<&str>,
+        speaker_id: Option<&str>,
+        speaker_role: Option<&str>,
+        speaker_score: Option<f32>,
+    ) {
         // Emit Wake BodyEvent to DSH (`clawspine-beni` event-bridge routes to active agent turn!)
+        let mut payload = json!({
+            "text": clean,
+            "speaker": speaker,
+            "role": role,
+            "bargeInSpoken": barge_in_spoken,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(id) = speaker_id {
+                obj.insert("speakerId".into(), json!(id));
+                obj.insert("speakerName".into(), json!(speaker));
+            }
+            if let Some(sr) = speaker_role {
+                obj.insert("speakerRole".into(), json!(sr));
+            }
+            if let Some(sc) = speaker_score {
+                obj.insert("speakerScore".into(), json!(sc));
+            }
+        }
         self.emit_event(
             "utterance",
             None,
@@ -1287,12 +2001,7 @@ impl BeniCore {
                 ClientRole::Debug => "beni-debug".into(),
                 ClientRole::Agent => "beni-agent".into(),
             }),
-            json!({
-                "text": clean,
-                "speaker": speaker,
-                "role": role,
-                "bargeInSpoken": barge_in_spoken,
-            }),
+            payload,
             None,
         )
         .await;
@@ -1336,15 +2045,12 @@ impl BeniCore {
 
     /// Speak text immediately ("说人话") over Beni speaker, updating LEDs and transcript.
     pub async fn speak_now(&self, text: &str, provider_override: Option<&str>) -> Result<Value> {
-        let epoch=self.audio.epoch();
+        let epoch = self.audio.epoch();
         if *self.mode.read().await == BodyMode::Paused {
             bail!("Robot is PAUSED; resume required before speaking");
         }
-        if let Some(p) = provider_override {
-            self.audio.config.write().await.provider = p.to_string();
-        }
         let prev_preset = self.led_preset.read().await.clone();
-        *self.led_preset.write().await = "speaking_wave".into();
+        self.set_led_auto_preset("speaking_wave").await;
         self.push_transcript("beni", text, "speaking").await;
 
         let res = if let Some(sess) = self.current_session().await {
@@ -1353,33 +2059,107 @@ impl BeniCore {
                 let ok = self.audio.play_pcm(&sess, &pcm, "1 kHz Calibration Tone", None).await?;
                 Ok(("1 kHz Calibration Tone".to_string(), ok))
             } else {
-                let provider = self.audio.config.read().await.provider.clone();
+                let req_provider = provider_override
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_lowercase);
+                let is_explicit = req_provider.as_deref().is_some_and(|p| p != "auto");
                 let omni_opt = self.omni.read().await.clone();
-                let mut spoke_via_omni = None;
-                if provider == "auto" || provider == "qwen_realtime" {
-                    if let Some(omni) = omni_opt {
-                        if omni.is_configured().await {
-                            match omni.say_pcm24k(text).await {
-                                Ok((pcm24, label)) if pcm24.len() >= 2 => {
-                                    let ok = self
-                                        .audio
-                                        .play_pcm24k_at(&sess, &pcm24, text, &label, epoch)
-                                        .await?;
-                                    spoke_via_omni = Some(Ok((text.to_string(), ok)));
-                                }
-                                Ok(_) => {}
+                let mut system_voice_hint: Option<String> = None;
+
+                let effective_provider = match req_provider.as_deref() {
+                    Some("qwen_realtime") => "bailian".to_string(),
+                    Some(p) if p != "auto" => p.to_string(),
+                    _ => match omni_opt.as_ref() {
+                        Some(omni) => omni.snapshot_config().await.tts_provider,
+                        None => "auto".to_string(),
+                    },
+                };
+
+                let mut spoke: Option<Result<(String, bool)>> = None;
+                if let Some(ref omni) = omni_opt {
+                    let cfg = omni.snapshot_config().await;
+                    if !cfg.system_tts_voice.trim().is_empty() {
+                        system_voice_hint = Some(cfg.system_tts_voice.clone());
+                    }
+                    match effective_provider.as_str() {
+                        "deepseek" => {
+                            match omni
+                                .stream_deepseek_tts_to_audio(&self.audio, &sess, text, None, epoch)
+                                .await
+                            {
+                                Ok(ok) => spoke = Some(Ok((text.to_string(), ok))),
+                                Err(e) if is_explicit => spoke = Some(Err(e)),
                                 Err(e) => {
                                     tracing::warn!(
-                                        "Qwen Realtime say_pcm24k failed, falling back to local TTS: {e:#}"
+                                        "DeepSeek TTS failed, falling back to system offline TTS: {e:#}"
                                     );
                                 }
                             }
                         }
+                        "bailian" | "openrouter" | "custom" => {
+                            match omni
+                                .synthesize_provider_tts(text, Some(&effective_provider), None)
+                                .await
+                            {
+                                Ok(SynthesizedTts::Pcm24k { bytes, label }) if bytes.len() >= 2 => {
+                                    let ok = self
+                                        .audio
+                                        .play_pcm24k_at(&sess, &bytes, text, &label, epoch)
+                                        .await?;
+                                    spoke = Some(Ok((text.to_string(), ok)));
+                                }
+                                Ok(SynthesizedTts::Pcm48k { samples, label }) if !samples.is_empty() => {
+                                    let ok = self
+                                        .audio
+                                        .play_pcm48k_at(&sess, &samples, text, &label, None, epoch)
+                                        .await?;
+                                    spoke = Some(Ok((text.to_string(), ok)));
+                                }
+                                Ok(SynthesizedTts::UseSystem { voice_hint }) => {
+                                    if voice_hint.is_some() {
+                                        system_voice_hint = voice_hint;
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(e) if is_explicit => spoke = Some(Err(e)),
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "Cloud TTS ({effective_provider}) failed, falling back to system offline TTS: {e:#}"
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
                     }
+                } else if is_explicit
+                    && matches!(
+                        effective_provider.as_str(),
+                        "deepseek" | "bailian" | "openrouter" | "custom"
+                    )
+                {
+                    spoke = Some(Err(anyhow!("TTS 管理器尚未初始化")));
                 }
-                match spoke_via_omni {
+
+                match spoke {
                     Some(r) => r,
-                    None => self.audio.speak_at(&sess, text, None, epoch).await,
+                    None => {
+                        let local_provider = match effective_provider.as_str() {
+                            "macos_say" | "http" | "tone" | "espeak" => Some(effective_provider.as_str()),
+                            "auto" => None,
+                            _ => Some("system"),
+                        };
+                        self.audio
+                            .speak_at_with_options(
+                                &sess,
+                                text,
+                                system_voice_hint.as_deref(),
+                                local_provider,
+                                None,
+                                epoch,
+                            )
+                            .await
+                    }
                 }
             }
         } else {
@@ -1388,7 +2168,9 @@ impl BeniCore {
             Ok((text.to_string(), true))
         };
 
-        if *self.led_preset.read().await == "speaking_wave" {
+        if !self.led_user_locked.load(Ordering::Relaxed)
+            && *self.led_preset.read().await == "speaking_wave"
+        {
             *self.led_preset.write().await = if prev_preset == "alert_red" {
                 "idle_breath".into()
             } else {
@@ -1426,30 +2208,59 @@ impl BeniCore {
         Ok(Value::Object(rsp.data))
     }
 
+    /// Explicit user/Agent/Dashboard/ROS2 LED preset selection.
+    /// `"auto"` / `"default"` / `"reset"` / `"idle_breath"` returns LEDs to automatic voice-reactive mode;
+    /// any other preset locks LEDs so voice listening/speaking animations do NOT clobber the chosen effect.
     pub async fn set_led_preset(&self, preset: &str) {
+        let trimmed = preset.trim();
+        let (effective, locked) = match trimmed {
+            "" | "auto" | "default" | "reset" | "idle_breath" => ("idle_breath", false),
+            other => (other, true),
+        };
+        self.led_user_locked.store(locked, Ordering::Relaxed);
+        *self.led_preset.write().await = effective.to_string();
+        let voice_env = self.audio.voice_envelope().await;
+        let pixels = render_led_preset(effective, 0.0, voice_env);
+        *self.led_pixels.write().await = pixels;
+        if let Some(sess) = self.current_session().await {
+            let _ = self.publish_led_frame(&sess, pixels).await;
+        }
+    }
+
+    /// Automatic voice/attention lifecycle LED hint (no-op while the user/Agent holds an explicit LED color/preset).
+    pub async fn set_led_auto_preset(&self, preset: &str) {
+        if self.led_user_locked.load(Ordering::Relaxed) {
+            return;
+        }
         *self.led_preset.write().await = preset.to_string();
     }
 
+    /// Explicitly paint 14 RGBW LEDs and lock them against automatic voice-state overwrites
+    /// until the user/Agent switches back to `"idle_breath"` / `"auto"`.
     pub async fn set_led_pixels(&self, pixels: [u32; 14]) -> Result<()> {
+        self.led_user_locked.store(true, Ordering::Relaxed);
         *self.led_preset.write().await = "custom".into();
         *self.led_pixels.write().await = pixels;
         if let Some(sess) = self.current_session().await {
-            sess.publish_topic("/cmd/led/ctrl_oneway", &json!({ "rgbw_data": pixels.to_vec() }), None)
-                .await?;
+            self.publish_led_frame(&sess, pixels).await?;
         }
         Ok(())
     }
 
     /// G9 helper: step one LED pixel at a time to verify physical 0..13 ring geometry.
     pub async fn run_g9_led_walk(&self, step_ms: u64) -> Result<()> {
-        *self.led_preset.write().await = "custom".into();
+        let prev_locked = self.led_user_locked.load(Ordering::Relaxed);
+        let prev_preset = self.led_preset.read().await.clone();
+        let prev_pixels = *self.led_pixels.read().await;
         for idx in 0..14 {
             let mut arr = [0u32; 14];
             arr[idx] = 0x00FF8800; // bright emerald
             self.set_led_pixels(arr).await?;
             tokio::time::sleep(Duration::from_millis(step_ms.clamp(80, 1500))).await;
         }
-        *self.led_preset.write().await = "idle_breath".into();
+        self.led_user_locked.store(prev_locked, Ordering::Relaxed);
+        *self.led_preset.write().await = prev_preset;
+        *self.led_pixels.write().await = prev_pixels;
         Ok(())
     }
 
@@ -1571,6 +2382,25 @@ impl BeniCore {
         if stand && *self.mode.read().await != BodyMode::Ready {
             bail!("Cannot stand while robot is PAUSED or FAULT");
         }
+        // When standing up, ensure firmware is actually in Camera/Manual mode (1, 0) so
+        // joystick `islock=0` frames are accepted instead of silently ignored by Pet/Standby mode.
+        if stand && self.current_session().await.is_some() {
+            let need_manual = {
+                let topics = self.latest_topics.read().await;
+                topics.get("device/status/scheduler/status").map(|t| {
+                    let cm = t.data.get("current_mode").and_then(Value::as_u64).unwrap_or(1);
+                    let sm = t.data.get("sub_mode").and_then(Value::as_u64).unwrap_or(0);
+                    cm != 1 || sm != 0
+                })
+            };
+            if need_manual == Some(true) {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(1800),
+                    self.set_mission_mode(1, 0, Some(1), Some(2)),
+                )
+                .await;
+            }
+        }
         let neutral_h = self.config.read().await.height_neutral;
         let mut j = self.joystick.lock().await;
         j.tx_armed = true;
@@ -1583,6 +2413,63 @@ impl BeniCore {
             j.jump_until = None;
         }
         Ok(())
+    }
+
+    async fn read_scheduler_posture(&self) -> Option<(u8, u64, u64, u64)> {
+        let topics = self.latest_topics.read().await;
+        let t = topics.get("device/status/scheduler/status")?;
+        let is_locked = t.data.get("is_locked").and_then(Value::as_u64)? as u8;
+        let cm = t.data.get("current_mode").and_then(Value::as_u64).unwrap_or(0);
+        let sm = t.data.get("sub_mode").and_then(Value::as_u64).unwrap_or(0);
+        let ego = t.data.get("ego_active").and_then(Value::as_u64).unwrap_or(0);
+        Some((is_locked, cm, sm, ego))
+    }
+
+    async fn verify_hardware_posture(&self, target_islock: u8) -> Result<Value> {
+        if self.read_scheduler_posture().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            return Ok(json!({ "islock": target_islock, "verified": false }));
+        }
+        let started = Instant::now();
+        let mut retried_manual = false;
+        while started.elapsed() < Duration::from_millis(2600) {
+            if let Some((hw_locked, cm, sm, ego)) = self.read_scheduler_posture().await {
+                if (hw_locked == 0) == (target_islock == 0) {
+                    return Ok(json!({
+                        "islock": target_islock,
+                        "hardware_is_locked": hw_locked,
+                        "current_mode": cm,
+                        "sub_mode": sm,
+                        "ego_active": ego,
+                        "verified": true,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                    }));
+                }
+                if target_islock == 0 && !retried_manual && started.elapsed() >= Duration::from_millis(900) {
+                    retried_manual = true;
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(1200),
+                        self.set_mission_mode(1, 0, Some(1), Some(2)),
+                    )
+                    .await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        let (hw_locked, cm, sm, ego) = self
+            .read_scheduler_posture()
+            .await
+            .unwrap_or((if target_islock == 0 { 1 } else { 0 }, 0, 0, 0));
+        // Mirror actual hardware lock state back so Dashboard/3D view does not show a false posture
+        {
+            let mut j = self.joystick.lock().await;
+            j.islock = if hw_locked == 0 { 0 } else { 1 };
+        }
+        let action_cn = if target_islock == 0 { "站立" } else { "趴下收纳" };
+        let hw_cn = if hw_locked == 0 { "站立(is_locked=0)" } else { "折叠锁定(is_locked=1)" };
+        bail!(
+            "已下发{action_cn}指令，但真机硬件反馈仍处于{hw_cn} (current_mode={cm}, sub_mode={sm}, ego_active={ego})，机器人实际并未完成{action_cn}，请如实告知用户并检查是否处于充电/待机或被固件拦截"
+        )
     }
 
     pub async fn set_mission_mode(
@@ -1821,7 +2708,7 @@ impl BeniCore {
                 "main_frames": vm.main_frames,
                 "stereo_frames": vm.stereo_frames,
             },
-            "hint": "Use `beni_tracking` with `selected_id` from `targets[].id` (coordinates auto-filled), then `beni_set_mode` (mission_id=1, sub_mode=1 Spotlight or sub_mode=2 Follow)."
+            "hint": "Use `beni_tracking` with `selected_id` from `targets[].id` (coordinates auto-filled), then `beni_set_mode` (mission_id=1, sub_mode=1 Spotlight or sub_mode=2 Follow). When `tracking_status.status==1` and `0 < horizontal_dis < 65535`, `horizontal_dis` is the measured horizontal target distance in cm."
         })
     }
 
@@ -2168,10 +3055,18 @@ impl BeniCore {
                 },
                 SkillSpec {
                     name: "move_twist".into(),
-                    description: "Drive Beni briefly in body frame (no global localization required); obstacle-capped at 50cm.".into(),
-                    params: json!({ "forward": "-0.5..0.5", "turn": "-0.6..0.6", "gimbal_yaw": "-0.6..0.6", "duration_ms": "200..3000" }),
+                    description: "Drive or turn Beni safely in body frame with real-odometry closed-loop `distance_m` and calibrated `angle_deg` (obstacle-capped at 50cm). Prefer `distance_m` (+forward/-backward in meters, e.g. 0.5) and `angle_deg` (NEGATIVE=LEFT/左转 e.g. -90, POSITIVE=RIGHT/右转 e.g. +90). SIGN CONVENTION (joystick right-positive, OPPOSITE of ROS yaw): turn < 0 = TURN LEFT (左转), turn > 0 = TURN RIGHT (右转); forward > 0 = FORWARD (前进), forward < 0 = BACKWARD (后退); gimbal_yaw < 0 = LOOK LEFT (向左转头), gimbal_yaw > 0 = LOOK RIGHT (向右转头); pitch > 0 = UP (抬头), pitch < 0 = DOWN (低头).".into(),
+                    params: json!({
+                        "distance_m": "Optional closed-loop target distance in meters (-2.5..2.5; +forward/前进, -backward/后退, e.g. 0.5 for 50cm)",
+                        "angle_deg": "Optional calibrated yaw turn in degrees (-180..180; NEGATIVE=LEFT/左转 e.g. -90, POSITIVE=RIGHT/右转 e.g. +90)",
+                        "forward": "-0.78..0.78 (+forward/前进, -backward/后退; auto deadzone-compensated)",
+                        "turn": "-0.78..0.78 (NEGATIVE=LEFT/左转, POSITIVE=RIGHT/右转; auto deadzone-compensated)",
+                        "gimbal_yaw": "-0.65..0.65 (NEGATIVE=LEFT/向左看, POSITIVE=RIGHT/向右看)",
+                        "pitch": "-1.0..1.0 (POSITIVE=UP/抬头, NEGATIVE=DOWN/低头)",
+                        "duration_ms": "200..8000 (default 1400 for wheel moves, 800 for gimbal-only)"
+                    }),
                     resources: vec!["base".into()],
-                    default_wait_ms: 3000,
+                    default_wait_ms: 10_000,
                     on_attention: OnAttentionPolicy::Slow,
                     preemptible: PreemptiblePolicy::Anytime,
                     stage: "prod".into(),
@@ -2272,7 +3167,41 @@ impl BeniCore {
         let sched = topics.get("device/status/scheduler/status").map(|s| &s.data);
         let pmu = topics.get("device/status/pmu/osd_status").map(|s| &s.data);
         let mic = topics.get("device/status/mic/status").map(|s| &s.data);
+        let cam = topics.get("device/status/camera/status").map(|s| &s.data);
+        let track = topics.get("device/status/tracking/status").map(|s| &s.data);
         let audio = self.audio.status().await;
+
+        let is_locked_val = sched
+            .and_then(|d| d.get("is_locked"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let body_height_mm = rstat
+            .and_then(|d| d.get("height"))
+            .and_then(Value::as_u64)
+            .filter(|&h| h > 0);
+        // Open-Beni MJCF/URDF geometry: camera optical center sits 7.2 cm above hip axle
+        // (headYaw 3.69 + headTilt 0.90 + lens TY 2.61 cm).
+        let camera_lens_height_cm = body_height_mm
+            .map(|h| ((h as f64 / 10.0 + 7.2) * 10.0).round() / 10.0)
+            .unwrap_or(if is_locked_val == 0 { 18.0 } else { 12.0 });
+        let camera_zoom_x = cam
+            .and_then(|d| d.get("zoom_data"))
+            .and_then(Value::as_u64)
+            .filter(|&z| z > 0)
+            .map(|z| (z as f64) / 10.0);
+        let camera_eis_status = cam
+            .and_then(|d| d.get("eis_status"))
+            .cloned()
+            .unwrap_or(json!(null));
+        let tracking_distance_cm = track.and_then(|d| {
+            let active = d.get("status").and_then(Value::as_u64) == Some(1);
+            let dis = d.get("horizontal_dis").and_then(Value::as_u64)?;
+            if active && dis > 0 && dis < 65535 {
+                Some(dis)
+            } else {
+                None
+            }
+        });
 
         let odom = self.odometry.lock().await.estimate();
         let digest = json!({
@@ -2280,17 +3209,27 @@ impl BeniCore {
             "robot_state": rstat.and_then(|d| d.get("robot_state")).cloned().unwrap_or(json!(null)),
             "velocity_cms": rstat.and_then(|d| d.get("velocity")).cloned().unwrap_or(json!(0)),
             "obstacle_cm": rstat.and_then(|d| d.get("obstacle_dis")).cloned().unwrap_or(json!(null)),
+            "body_height_mm": body_height_mm,
+            "camera_lens_height_cm": camera_lens_height_cm,
+            "camera_zoom_x": camera_zoom_x,
+            "camera_eis_status": camera_eis_status,
+            "tracking_distance_cm": tracking_distance_cm,
             "pitch_01deg": rstat.and_then(|d| d.get("pitch_angle")).cloned().unwrap_or(json!(0)),
             "gimbal_01deg": rstat.and_then(|d| d.get("gimbal_angle")).cloned().unwrap_or(json!(0)),
             "mission_mode": sched.and_then(|d| d.get("current_mode")).cloned().unwrap_or(json!(null)),
             "ego_active": sched.and_then(|d| d.get("ego_active")).cloned().unwrap_or(json!(0)),
             "suppress_onboard_ego": self.config.read().await.suppress_onboard_ego,
-            "is_locked": sched.and_then(|d| d.get("is_locked")).cloned().unwrap_or(json!(1)),
+            "speech_body_sway": self.config.read().await.speech_body_sway,
+            "silent_action_loop": self.config.read().await.silent_action_loop,
+            "robot_name": self.config.read().await.robot_name,
+            "soul_path": self.config.read().await.soul_path.display().to_string(),
+            "is_locked": is_locked_val,
             "is_paused": sched.and_then(|d| d.get("is_paused")).cloned().unwrap_or(json!(0)),
             "mic_level": mic.and_then(|d| d.get("input_level")).cloned().unwrap_or(json!(0)),
             "speaking": audio.speaking,
             "audio_call_open": audio.call_open,
             "led_preset": self.led_preset.read().await.clone(),
+            "led_locked": self.led_user_locked.load(Ordering::Relaxed),
             "localization": odom.localization_kind,
             "odom": {
                 "module": odom.module_id,
@@ -2346,8 +3285,9 @@ impl BeniCore {
             .and_then(Value::as_u64);
         if skill == "move_twist" {
             let fwd = params.get("forward").and_then(Value::as_f64).unwrap_or(0.0);
+            let dist = params.get("distance_m").and_then(Value::as_f64).unwrap_or(0.0);
             let obs = obstacle_cm.unwrap_or(0);
-            if cfg.companion_mode && fwd > 0.0 && obs > 0 && obs < 50 {
+            if cfg.companion_mode && (fwd > 0.0 || dist > 0.0) && obs > 0 && obs < 50 {
                 violations.push(format!(
                     "Forward motion blocked: obstacle at {}cm (< 50cm)",
                     obs
@@ -2518,13 +3458,11 @@ impl BeniCore {
             }
             "stand_up" => {
                 self.stand_or_sit(true).await?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                Ok(json!({ "islock": 0 }))
+                self.verify_hardware_posture(0).await
             }
             "sit_down" => {
                 self.stand_or_sit(false).await?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                Ok(json!({ "islock": 1 }))
+                self.verify_hardware_posture(1).await
             }
             "gesture" => {
                 let kind = params.get("kind").and_then(Value::as_str).unwrap_or("nod");
@@ -2557,15 +3495,287 @@ impl BeniCore {
                 Ok(json!({ "gesture": kind, "duration_ms": dur_ms }))
             }
             "move_twist" => {
-                let forward = params.get("forward").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                let turn = params.get("turn").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let raw_forward = params.get("forward").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let raw_turn = params.get("turn").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                 let gimbal_yaw = params.get("gimbal_yaw").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                 let pitch = params.get("pitch").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                let dur_ms = params
-                    .get("duration_ms")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(800)
-                    .clamp(200, 3000);
+                let distance_m_opt = params
+                    .get("distance_m")
+                    .and_then(Value::as_f64)
+                    .filter(|d| d.is_finite() && d.abs() >= 0.03);
+                let angle_deg_opt = params
+                    .get("angle_deg")
+                    .and_then(Value::as_f64)
+                    .filter(|a| a.is_finite() && a.abs() >= 5.0);
+                let explicit_dur_ms = params.get("duration_ms").and_then(Value::as_u64);
+
+                let wants_wheel_motion = distance_m_opt.is_some()
+                    || angle_deg_opt.is_some()
+                    || raw_forward.abs() >= 0.02
+                    || raw_turn.abs() >= 0.02;
+                if wants_wheel_motion && self.current_session().await.is_some() {
+                    let is_locked = self.joystick.lock().await.islock != 0;
+                    if is_locked {
+                        bail!("Beni is currently folded/sitting (islock=1); call beni_stand_sit({{ stand: true }}) first before moving.");
+                    }
+                }
+
+                let read_robot_motion = || async {
+                    let topics = self.latest_topics.read().await;
+                    let rstat = topics.get("device/status/robot/status").map(|s| &s.data);
+                    let odom = rstat.and_then(|d| d.get("session_odom_dis")).and_then(Value::as_f64);
+                    let vel = rstat.and_then(|d| d.get("velocity")).and_then(Value::as_i64).unwrap_or(0);
+                    let obs = rstat.and_then(|d| d.get("obstacle_dis")).and_then(Value::as_u64).unwrap_or(0);
+                    let gimbal = rstat.and_then(|d| d.get("gimbal_angle")).and_then(Value::as_i64);
+                    (odom, vel, obs, gimbal)
+                };
+
+                let companion_mode = self.config.read().await.companion_mode;
+
+                // Helper closure for IMU-yaw closed-loop turning (`gimbal_angle` tracks chassis heading when gimbal_yaw == 0)
+                let turn_cancelled = cancelled.clone();
+                let run_closed_loop_turn = |raw_ang: f64| {
+                    let turn_cancelled = turn_cancelled.clone();
+                    async move {
+                    let ang = raw_ang.clamp(-180.0, 180.0);
+                    let target_abs = ang.abs();
+                    let sign = if ang >= 0.0 { 1.0f32 } else { -1.0f32 };
+                    let t_stick = if raw_turn.abs() >= 0.05 {
+                        map_move_stick(raw_turn.abs(), 0.42, 0.76)
+                    } else {
+                        0.55
+                    };
+                    let (_, _, _, gimbal_start) = read_robot_motion().await;
+                    let use_yaw_loop = gimbal_start.is_some() && gimbal_yaw.abs() < 0.01 && explicit_dur_ms.is_none();
+                    let est_ms = ((target_abs / 58.0) * 1000.0 + 300.0).clamp(420.0, 5500.0) as u64;
+                    let max_turn_ms = if use_yaw_loop {
+                        ((target_abs / 40.0) * 1000.0 + 900.0).clamp(900.0, 6500.0) as u64
+                    } else {
+                        explicit_dur_ms.unwrap_or(est_ms).clamp(200, 8000)
+                    };
+                    let yaw_brake_lead_deg = 11.0_f64.min(target_abs * 0.25);
+                    {
+                        let mut j = self.joystick.lock().await;
+                        j.tx_armed = true;
+                        j.motion_curve = Some(ActiveMotionCurve {
+                            kind: "move_twist".into(),
+                            started_at: Instant::now(),
+                            duration: Duration::from_millis(max_turn_ms),
+                            forward: 0.0,
+                            turn: sign * t_stick,
+                            gimbal_yaw,
+                            pitch,
+                        });
+                    }
+                    let t_start = Instant::now();
+                    let mut prev_gimbal = gimbal_start;
+                    let mut actual_right_deg = 0.0_f64;
+                    let mut stopped_by = if use_yaw_loop { "timeout" } else { "duration" };
+                    while t_start.elapsed() < Duration::from_millis(max_turn_ms) {
+                        if turn_cancelled.load(Ordering::Relaxed) {
+                            self.joystick.lock().await.motion_curve = None;
+                            bail!("move_twist cancelled");
+                        }
+                        let (_, _, _, cur_g) = read_robot_motion().await;
+                        if let (Some(pg), Some(cg)) = (prev_gimbal, cur_g) {
+                            // Empirically verified on Beni: LEFT turn (-angle_deg) increases gimbal_angle (+delta)
+                            actual_right_deg -= wrap_delta_01deg(pg, cg);
+                            prev_gimbal = Some(cg);
+                        }
+                        if use_yaw_loop && actual_right_deg * f64::from(sign) >= target_abs - yaw_brake_lead_deg {
+                            self.joystick.lock().await.motion_curve = None;
+                            stopped_by = "target_reached";
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    self.joystick.lock().await.motion_curve = None;
+                    let elapsed_ms = t_start.elapsed().as_millis() as u64;
+                    if gimbal_start.is_some() {
+                        for _ in 0..8 {
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            let (_, _, _, cur_g) = read_robot_motion().await;
+                            if let (Some(pg), Some(cg)) = (prev_gimbal, cur_g) {
+                                actual_right_deg -= wrap_delta_01deg(pg, cg);
+                                prev_gimbal = Some(cg);
+                            }
+                        }
+                    }
+                    let reported_deg = if gimbal_start.is_some() {
+                        Some((actual_right_deg * 10.0).round() / 10.0)
+                    } else {
+                        None
+                    };
+                    Ok::<_, anyhow::Error>((
+                        ang,
+                        reported_deg,
+                        sign * t_stick,
+                        elapsed_ms,
+                        stopped_by,
+                        use_yaw_loop,
+                    ))
+                    }
+                };
+
+                // Mode A: Real-odometry closed-loop linear distance move (`distance_m`).
+                // If `angle_deg` is also provided in the same call, execute the closed-loop turn first, then walk.
+                if let Some(raw_dist) = distance_m_opt {
+                    let mut turned_deg: Option<f64> = None;
+                    let mut actual_turned_deg: Option<f64> = None;
+                    if let Some(raw_ang) = angle_deg_opt {
+                        let (target_a, actual_a, _, _, _, _) = run_closed_loop_turn(raw_ang).await?;
+                        turned_deg = Some(target_a);
+                        actual_turned_deg = actual_a;
+                    }
+
+                    let (odom_start, _, initial_obs, _) = read_robot_motion().await;
+                    let dir = if raw_dist >= 0.0 { 1.0f32 } else { -1.0f32 };
+                    let target_m = raw_dist.abs().clamp(0.05, 2.5);
+                    if companion_mode && dir > 0.0 && initial_obs > 0 && initial_obs < 50 {
+                        bail!("Forward motion blocked: obstacle detected at {initial_obs} cm (< 50 cm)");
+                    }
+                    let cruise_mag = if raw_forward.abs() >= 0.05 {
+                        map_move_stick(raw_forward.abs(), 0.46, 0.72)
+                    } else if target_m >= 0.8 {
+                        0.60
+                    } else {
+                        0.52
+                    };
+                    let approach_mag = 0.36f32.min(cruise_mag);
+                    let max_dur_ms = if odom_start.is_some() {
+                        ((target_m / 0.12) * 1000.0 + 2400.0).clamp(2500.0, 9500.0) as u64
+                    } else {
+                        ((target_m / 0.30) * 1000.0 + 650.0).clamp(800.0, 8000.0) as u64
+                    };
+                    let turn_cmd = if turned_deg.is_some() {
+                        0.0
+                    } else {
+                        map_move_stick(raw_turn, 0.30, 0.78)
+                    };
+                    {
+                        let mut j = self.joystick.lock().await;
+                        j.tx_armed = true;
+                        j.motion_curve = Some(ActiveMotionCurve {
+                            kind: "move_twist".into(),
+                            started_at: Instant::now(),
+                            duration: Duration::from_millis(max_dur_ms),
+                            forward: dir * cruise_mag,
+                            turn: turn_cmd,
+                            gimbal_yaw,
+                            pitch,
+                        });
+                    }
+                    let start = Instant::now();
+                    let mut peak_vel_cms: i64 = 0;
+                    let mut stopped_by = if odom_start.is_some() { "timeout" } else { "duration" };
+                    let mut obs_at_stop: u64 = 0;
+                    while start.elapsed() < Duration::from_millis(max_dur_ms) {
+                        if cancelled.load(Ordering::Relaxed) {
+                            self.joystick.lock().await.motion_curve = None;
+                            bail!("move_twist cancelled");
+                        }
+                        let (cur_odom, vel, obs, _) = read_robot_motion().await;
+                        if vel.abs() > peak_vel_cms.abs() {
+                            peak_vel_cms = vel;
+                        }
+                        if companion_mode && dir > 0.0 && obs > 0 && obs < 50 {
+                            self.joystick.lock().await.motion_curve = None;
+                            stopped_by = "obstacle";
+                            obs_at_stop = obs;
+                            break;
+                        }
+                        if let (Some(o0), Some(o1)) = (odom_start, cur_odom) {
+                            let moved_m = (o1 - o0).abs();
+                            let brake_lead_m = predictive_brake_lead_m(vel, target_m);
+                            if moved_m >= target_m - brake_lead_m {
+                                self.joystick.lock().await.motion_curve = None;
+                                stopped_by = "target_reached";
+                                break;
+                            }
+                            let v_ms = (vel.abs() as f64) / 100.0;
+                            if target_m - moved_m <= (v_ms * 0.65).max(0.22) {
+                                let mut j = self.joystick.lock().await;
+                                if let Some(ref mut c) = j.motion_curve {
+                                    c.forward = dir * approach_mag;
+                                }
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    self.joystick.lock().await.motion_curve = None;
+                    let drive_elapsed_ms = start.elapsed().as_millis() as u64;
+                    if odom_start.is_some() {
+                        tokio::time::sleep(Duration::from_millis(460)).await;
+                    }
+                    let (odom_end, _, _, _) = read_robot_motion().await;
+                    let actual_m = match (odom_start, odom_end) {
+                        (Some(o0), Some(o1)) => (o1 - o0).abs(),
+                        _ => target_m,
+                    };
+                    let actual_cm = (actual_m * 1000.0).round() / 10.0;
+                    return Ok(json!({
+                        "mode": if turned_deg.is_some() { "closed_loop_angle_then_distance" } else { "closed_loop_distance" },
+                        "target_angle_deg": turned_deg,
+                        "actual_angle_deg": actual_turned_deg,
+                        "target_distance_m": ((target_m * f64::from(dir)) * 1000.0).round() / 1000.0,
+                        "actual_distance_m": (actual_m * 1000.0).round() / 1000.0,
+                        "actual_distance_cm": actual_cm,
+                        "commanded_forward": dir * cruise_mag,
+                        "peak_velocity_cms": peak_vel_cms,
+                        "elapsed_ms": drive_elapsed_ms,
+                        "stopped_by": stopped_by,
+                        "obstacle_cm": obs_at_stop,
+                    }));
+                }
+
+                // Mode B: Pure IMU-yaw closed-loop turn (`angle_deg` without forward arc)
+                if let Some(raw_ang) = angle_deg_opt {
+                    if raw_forward.abs() < 0.02 {
+                        let (target_a, actual_a, turn_cmd, elapsed_ms, stopped_by, used_yaw_loop) =
+                            run_closed_loop_turn(raw_ang).await?;
+                        return Ok(json!({
+                            "mode": if used_yaw_loop { "closed_loop_angle" } else { "calibrated_angle" },
+                            "target_angle_deg": target_a,
+                            "actual_angle_deg": actual_a,
+                            "turn": turn_cmd,
+                            "gimbal_yaw": gimbal_yaw,
+                            "pitch": pitch,
+                            "elapsed_ms": elapsed_ms,
+                            "stopped_by": stopped_by,
+                        }));
+                    }
+                }
+
+                let (odom_start, _, _, _) = read_robot_motion().await;
+
+                // Mode C: Deadzone-compensated open-loop twist (or combined arc turn)
+                let (forward_cmd, turn_cmd, dur_ms, mode_label) = if let Some(raw_ang) = angle_deg_opt {
+                    let ang = raw_ang.clamp(-180.0, 180.0);
+                    let sign = if ang >= 0.0 { 1.0f32 } else { -1.0f32 };
+                    let t_stick = if raw_turn.abs() >= 0.05 {
+                        map_move_stick(raw_turn.abs(), 0.42, 0.76)
+                    } else {
+                        0.55
+                    };
+                    let est_ms = ((ang.abs() / 58.0) * 1000.0 + 300.0).clamp(420.0, 5500.0) as u64;
+                    (
+                        map_move_stick(raw_forward, 0.36, 0.78),
+                        sign * t_stick,
+                        explicit_dur_ms.unwrap_or(est_ms).clamp(200, 8000),
+                        "calibrated_angle",
+                    )
+                } else {
+                    let fwd = map_move_stick(raw_forward, 0.36, 0.78);
+                    let trn = map_move_stick(raw_turn, 0.30, 0.78);
+                    let default_ms = if fwd.abs() > 0.01 || trn.abs() > 0.01 { 1400 } else { 800 };
+                    (
+                        fwd,
+                        trn,
+                        explicit_dur_ms.unwrap_or(default_ms).clamp(200, 8000),
+                        "open_loop_compensated",
+                    )
+                };
+
                 {
                     let mut j = self.joystick.lock().await;
                     j.tx_armed = true;
@@ -2573,21 +3783,58 @@ impl BeniCore {
                         kind: "move_twist".into(),
                         started_at: Instant::now(),
                         duration: Duration::from_millis(dur_ms),
-                        forward,
-                        turn,
+                        forward: forward_cmd,
+                        turn: turn_cmd,
                         gimbal_yaw,
                         pitch,
                     });
                 }
                 let start = Instant::now();
+                let mut peak_vel_cms: i64 = 0;
+                let mut stopped_by = "duration";
+                let mut obs_at_stop: u64 = 0;
                 while start.elapsed() < Duration::from_millis(dur_ms) {
                     if cancelled.load(Ordering::Relaxed) {
                         self.joystick.lock().await.motion_curve = None;
                         bail!("move_twist cancelled");
                     }
+                    let (_, vel, obs, _) = read_robot_motion().await;
+                    if vel.abs() > peak_vel_cms.abs() {
+                        peak_vel_cms = vel;
+                    }
+                    if companion_mode && forward_cmd > 0.0 && obs > 0 && obs < 50 {
+                        self.joystick.lock().await.motion_curve = None;
+                        stopped_by = "obstacle";
+                        obs_at_stop = obs;
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(40)).await;
                 }
-                Ok(json!({ "forward": forward, "turn": turn, "gimbal_yaw": gimbal_yaw, "pitch": pitch, "duration_ms": dur_ms }))
+                self.joystick.lock().await.motion_curve = None;
+                let drive_elapsed_ms = start.elapsed().as_millis() as u64;
+                if odom_start.is_some() && forward_cmd.abs() > 0.01 {
+                    tokio::time::sleep(Duration::from_millis(380)).await;
+                }
+                let (odom_end, _, _, _) = read_robot_motion().await;
+                let actual_m = match (odom_start, odom_end) {
+                    (Some(o0), Some(o1)) => Some(((o1 - o0).abs() * 1000.0).round() / 1000.0),
+                    _ => None,
+                };
+                Ok(json!({
+                    "mode": mode_label,
+                    "forward": forward_cmd,
+                    "turn": turn_cmd,
+                    "gimbal_yaw": gimbal_yaw,
+                    "pitch": pitch,
+                    "angle_deg": angle_deg_opt,
+                    "duration_ms": dur_ms,
+                    "elapsed_ms": drive_elapsed_ms,
+                    "actual_distance_m": actual_m,
+                    "actual_distance_cm": actual_m.map(|m| (m * 1000.0).round() / 10.0),
+                    "peak_velocity_cms": peak_vel_cms,
+                    "stopped_by": stopped_by,
+                    "obstacle_cm": obs_at_stop,
+                }))
             }
             "track_target" => {
                 let id = params.get("selected_id").and_then(Value::as_u64).unwrap_or(1) as u8;
@@ -2788,6 +4035,30 @@ impl BeniCore {
         }
     }
 
+    /// Request an immediate H.265 IDR keyframe via RTCP PLI on the specified camera
+    /// (`"main"` / `"stereo"`), or on all tracks that have received frames when `camera` is `None`.
+    pub async fn request_video_keyframe(&self, camera: Option<&str>) -> bool {
+        let Some(sess) = self.current_session().await else {
+            return false;
+        };
+        if let Some(cam) = camera {
+            let track = VideoDecoderHub::parse_camera(cam);
+            sess.request_keyframe(track).await;
+            return true;
+        }
+        let vm = self.video_meta.read().await.clone();
+        let mut sent = false;
+        if vm.main_frames > 0 {
+            sess.request_keyframe(VideoTrackKind::Main).await;
+            sent = true;
+        }
+        if vm.stereo_frames > 0 {
+            sess.request_keyframe(VideoTrackKind::Stereo).await;
+            sent = true;
+        }
+        sent
+    }
+
     /// Subscribe to real-time decoded JPEG frames for `/api/video/stream`.
     pub async fn subscribe_decoded_video(
         &self,
@@ -2980,9 +4251,21 @@ impl BeniCore {
                 "fields": unpacked,
             })
         };
+        let active_cue = self.active_led_cue_name().await;
+        let display_pixels = match *self.led_cue.read().await {
+            Some(cue) if cue.started_at.elapsed() < cue.duration => {
+                let p = (cue.started_at.elapsed().as_secs_f32()
+                    / cue.duration.as_secs_f32().max(0.05))
+                .clamp(0.0, 1.0);
+                render_led_cue(cue.kind, p).to_vec()
+            }
+            _ => self.led_pixels.read().await.to_vec(),
+        };
         let led = json!({
             "preset": self.led_preset.read().await.clone(),
-            "pixels": self.led_pixels.read().await.to_vec(),
+            "locked": self.led_user_locked.load(Ordering::Relaxed),
+            "cue": active_cue,
+            "pixels": display_pixels,
         });
         let hms = self.hms.read().await;
         let mut hms_faults: Vec<ActiveFault> = hms.faults.values().cloned().collect();
@@ -2992,6 +4275,12 @@ impl BeniCore {
             let o = self.odometry.lock().await;
             (o.estimate(), o.config(), o.active_info(), o.available_modules())
         };
+
+        let mut video = self.video_meta.read().await.clone();
+        video.main_decoded_frames = self.video_decoder.decoded_count(VideoTrackKind::Main);
+        video.stereo_decoded_frames = self.video_decoder.decoded_count(VideoTrackKind::Stereo);
+        video.last_main_decoded_ms = self.video_decoder.last_decoded_ms(VideoTrackKind::Main);
+        video.last_stereo_decoded_ms = self.video_decoder.last_decoded_ms(VideoTrackKind::Stereo);
 
         DashboardSnapshot {
             instance_id: self.instance_id.clone(),
@@ -3004,7 +4293,7 @@ impl BeniCore {
             tx_scheduler: tx_stats,
             joystick: joy,
             led,
-            video: self.video_meta.read().await.clone(),
+            video,
             odometry,
             odom_config,
             active_odom_module,
@@ -3100,7 +4389,162 @@ fn pack_rgbw(r: u8, g: u8, b: u8, w: u8) -> u32 {
     ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (w as u32)
 }
 
-fn render_led_preset(preset: &str, phase: f32, rms: f32) -> [u32; 14] {
+fn scale_rgbw(px: u32, factor: f32) -> u32 {
+    let f = factor.clamp(0.0, 1.0);
+    let r = (((px >> 24) & 0xFF) as f32 * f).round().clamp(0.0, 255.0) as u8;
+    let g = (((px >> 16) & 0xFF) as f32 * f).round().clamp(0.0, 255.0) as u8;
+    let b = (((px >> 8) & 0xFF) as f32 * f).round().clamp(0.0, 255.0) as u8;
+    let w = ((px & 0xFF) as f32 * f).round().clamp(0.0, 255.0) as u8;
+    pack_rgbw(r, g, b, w)
+}
+
+/// Render unmistakable transient light-language cues symmetrically across both 7-LED eyes (0..6, 7..13).
+pub(crate) fn render_led_cue(kind: LedCueKind, progress: f32) -> [u32; 14] {
+    let p = progress.clamp(0.0, 1.0);
+    let mut out = [0u32; 14];
+    match kind {
+        LedCueKind::Wake => {
+            // Double-pulse bright cyan-white welcome bloom with symmetrical ring sweep
+            let pulse = if p < 0.36 {
+                ((p / 0.36) * std::f32::consts::PI).sin()
+            } else if p < 0.48 {
+                0.16
+            } else {
+                let q = (p - 0.48) / 0.52;
+                (q * std::f32::consts::PI).sin().max(0.28 * (1.0 - q))
+            };
+            for (i, dst) in out.iter_mut().enumerate() {
+                let eye_i = (i % 7) as f32;
+                let sweep = ((p * 2.5 - eye_i / 7.0) * std::f32::consts::TAU).cos() * 0.16 + 0.84;
+                let amp = (pulse * sweep).clamp(0.0, 1.0);
+                *dst = pack_rgbw(
+                    (35.0 * amp) as u8,
+                    (235.0 * amp) as u8,
+                    (255.0 * amp) as u8,
+                    (185.0 * amp) as u8,
+                );
+            }
+        }
+        LedCueKind::BargeIn => {
+            // Crisp double-blink warm amber-orange acknowledgment (distinct from cyan Wake & deep alert_red)
+            let pulse = if p < 0.24 {
+                ((p / 0.24) * std::f32::consts::PI).sin()
+            } else if p < 0.38 {
+                0.04
+            } else if p < 0.70 {
+                (((p - 0.38) / 0.32) * std::f32::consts::PI).sin()
+            } else {
+                0.20 * (1.0 - (p - 0.70) / 0.30)
+            };
+            for (i, dst) in out.iter_mut().enumerate() {
+                let eye_i = (i % 7) as f32;
+                let wave = ((p * 3.0 + eye_i / 7.0) * std::f32::consts::TAU).cos() * 0.12 + 0.88;
+                let amp = (pulse * wave).clamp(0.0, 1.0);
+                *dst = pack_rgbw(
+                    (255.0 * amp) as u8,
+                    (115.0 * amp) as u8,
+                    0,
+                    (50.0 * amp) as u8,
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Apply a subtle, alive brightness shimmer to a base 14-LED pattern while Beni is speaking,
+/// preserving exact user-selected hues and leaving completely off (`0`) LEDs dark.
+pub(crate) fn apply_speaking_shimmer(base: [u32; 14], phase: f32, voice_env: f32) -> [u32; 14] {
+    let env = voice_env.clamp(0.0, 1.0);
+    let mut out = [0u32; 14];
+    for (i, (&px, dst)) in base.iter().zip(out.iter_mut()).enumerate() {
+        if px == 0 {
+            *dst = 0;
+            continue;
+        }
+        let eye_i = (i % 7) as f32;
+        let ripple = (phase * 1.8 + eye_i * 0.48).sin() * 0.5 + 0.5;
+        let scale = 0.76 + 0.24 * (0.40 + 0.60 * env) * (0.55 + 0.45 * ripple);
+        *dst = scale_rgbw(px, scale);
+    }
+    out
+}
+
+/// Map a normalized logical move input (`-1.0..=1.0`) past Beni's self-balancing joystick deadzone
+/// (`~15–20%` stick deflection + slow `alpha=0.025` ramp) onto the active safe companion drive band.
+pub(crate) fn map_move_stick(raw: f32, deadzone_floor: f32, max_stick: f32) -> f32 {
+    if !raw.is_finite() || raw.abs() < 0.02 {
+        return 0.0;
+    }
+    let sign = raw.signum();
+    let mag = raw.abs().min(1.0);
+    let mapped = deadzone_floor + mag * (max_stick - deadzone_floor);
+    sign * mapped.min(max_stick)
+}
+
+/// Velocity-proportional predictive braking lead (meters) to compensate for Beni's
+/// self-balancing deceleration coast (`param_id=17` LPF `alpha=0.025`, `tau=0.80s`).
+/// Empirically calibrated on real Beni hardware: ~5.5cm coast at 18cm/s, ~22cm coast at 55cm/s.
+pub(crate) fn predictive_brake_lead_m(vel_cms: i64, target_m: f64) -> f64 {
+    let v_ms = (vel_cms.abs() as f64) / 100.0;
+    let dyn_lead = (v_ms * 0.42).clamp(0.055, 0.26);
+    dyn_lead.min(target_m * 0.52)
+}
+
+/// Shortest signed angular increment in degrees between consecutive `gimbal_angle`
+/// readings (0.1 deg units, wrapping modulo 360.0 deg / 3600 units).
+pub(crate) fn wrap_delta_01deg(prev_01deg: i64, cur_01deg: i64) -> f64 {
+    let diff = cur_01deg - prev_01deg;
+    let wrapped = (diff + 1800).rem_euclid(3600) - 1800;
+    wrapped as f64 / 10.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SpeechSwayFrame {
+    pub turn_delta: f32,
+    pub yaw_delta: f32,
+    pub pitch_delta: f32,
+    pub roll_delta: f32,
+    pub height_delta: f32,
+}
+
+/// Compute coordinated, zero-mean, in-place whole-body speaking groove offsets
+/// ("全身一起跟着晃": gentle torso wiggle + counter-phased head pan + body roll + leg bounce + nod).
+/// Forward/reverse wheel channel (`channel0`) stays strictly neutral.
+pub(crate) fn compute_speech_sway_offsets(phase_s: f32, env: f32, voice_rms: f32) -> SpeechSwayFrame {
+    let e = env.clamp(0.0, 1.0);
+    if e <= 0.001 {
+        return SpeechSwayFrame {
+            turn_delta: 0.0,
+            yaw_delta: 0.0,
+            pitch_delta: 0.0,
+            roll_delta: 0.0,
+            height_delta: 0.0,
+        };
+    }
+    let energy = voice_rms.clamp(0.0, 1.0);
+    let amp_slow = e * (0.55 + 0.45 * energy);
+    let primary = (phase_s * 1.45).sin();
+    // Gentle zero-mean in-place torso wiggle + counter-phased head sway so Beni stays facing forward
+    let turn_delta = primary * 135.0 * amp_slow;
+    let yaw_delta = (-primary * 90.0 + (phase_s * 2.55 + 0.6).sin() * 55.0) * amp_slow;
+    let pitch_delta = (0.70 * (phase_s * 2.6 + 0.4).sin() + 0.30 * (phase_s * 4.1).sin())
+        * 6.0
+        * e
+        * (0.50 + 0.50 * energy);
+    let roll_delta = (phase_s * 1.45 + 0.35).sin() * 6.5 * e * (0.60 + 0.40 * energy);
+    // Double-frequency leg bounce (dips at center, rises gently on each side)
+    let height_delta = (phase_s * 2.9).sin() * 2.8 * e * (0.50 + 0.50 * energy);
+    SpeechSwayFrame {
+        turn_delta,
+        yaw_delta,
+        pitch_delta,
+        roll_delta,
+        height_delta,
+    }
+}
+
+fn render_led_preset(preset: &str, phase: f32, voice_env: f32) -> [u32; 14] {
     let mut out = [0u32; 14];
     match preset {
         "off" => {}
@@ -3125,10 +4569,19 @@ fn render_led_preset(preset: &str, phase: f32, rms: f32) -> [u32; 14] {
             }
         }
         "speaking_wave" => {
-            let amp = (rms * 4.5).clamp(0.25, 1.0);
+            // Gentle, soothing symmetrical pearl-cyan shimmer synced smoothly to speech envelope
+            let env = voice_env.clamp(0.0, 1.0);
+            let base_amp = 0.28 + 0.48 * env;
             for (i, p) in out.iter_mut().enumerate() {
-                let v = (((phase * 3.0 + i as f32 * 0.5).sin() * 0.5 + 0.5) * 220.0 * amp) as u8;
-                *p = pack_rgbw(v / 3, v, (v as f32 * 0.8) as u8, (amp * 40.0) as u8);
+                let eye_i = (i % 7) as f32;
+                let ripple = (phase * 1.65 + eye_i * 0.55).sin() * 0.20 + 0.80;
+                let amp = (base_amp * ripple).clamp(0.18, 0.82);
+                *p = pack_rgbw(
+                    (52.0 * amp) as u8,
+                    (175.0 * amp) as u8,
+                    (195.0 * amp) as u8,
+                    (78.0 * amp) as u8,
+                );
             }
         }
         "happy_rainbow" => {
@@ -3147,7 +4600,201 @@ fn render_led_preset(preset: &str, phase: f32, rms: f32) -> [u32; 14] {
                 *p = pack_rgbw(r, 0, 0, 0);
             }
         }
+        "red" | "solid_red" => out.fill(pack_rgbw(255, 0, 0, 0)),
+        "green" | "solid_green" => out.fill(pack_rgbw(0, 255, 0, 0)),
+        "blue" | "solid_blue" => out.fill(pack_rgbw(0, 80, 255, 0)),
+        "yellow" | "solid_yellow" => out.fill(pack_rgbw(255, 200, 0, 0)),
+        "orange" | "solid_orange" => out.fill(pack_rgbw(255, 90, 0, 0)),
+        "purple" | "violet" | "solid_purple" => out.fill(pack_rgbw(180, 0, 255, 0)),
+        "pink" | "magenta" | "solid_pink" => out.fill(pack_rgbw(255, 40, 140, 0)),
+        "cyan" | "solid_cyan" => out.fill(pack_rgbw(0, 220, 255, 0)),
+        "white" | "solid_white" => out.fill(pack_rgbw(180, 180, 180, 255)),
+        "warm_white" | "solid_warm_white" => out.fill(pack_rgbw(255, 170, 68, 180)),
         _ => {}
     }
     out
+}
+
+#[cfg(test)]
+mod led_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn explicit_led_color_locks_against_auto_voice_overwrites_until_auto_reset() {
+        let core = BeniCore::new(DaemonConfig::default());
+        assert!(!core.led_user_locked.load(Ordering::Relaxed));
+
+        // Automatic transitions work before explicit lock
+        core.set_led_auto_preset("speaking_wave").await;
+        assert_eq!(*core.led_preset.read().await, "speaking_wave");
+
+        // Explicit pixel color locks LEDs and persists through auto speaking/idle transitions
+        let red = [pack_rgbw(255, 0, 0, 0); 14];
+        core.set_led_pixels(red).await.unwrap();
+        assert!(core.led_user_locked.load(Ordering::Relaxed));
+        assert_eq!(*core.led_preset.read().await, "custom");
+        assert_eq!(*core.led_pixels.read().await, red);
+
+        core.set_led_auto_preset("speaking_wave").await;
+        core.set_led_auto_preset("idle_breath").await;
+        assert_eq!(*core.led_preset.read().await, "custom");
+        assert_eq!(*core.led_pixels.read().await, red);
+
+        // Explicit solid preset also locks
+        core.set_led_preset("purple").await;
+        assert!(core.led_user_locked.load(Ordering::Relaxed));
+        assert_eq!(*core.led_preset.read().await, "purple");
+        assert_eq!(core.led_pixels.read().await[0], pack_rgbw(180, 0, 255, 0));
+
+        // Returning to "auto" / "idle_breath" releases lock
+        core.set_led_preset("auto").await;
+        assert!(!core.led_user_locked.load(Ordering::Relaxed));
+        assert_eq!(*core.led_preset.read().await, "idle_breath");
+        core.set_led_auto_preset("listening_cyan").await;
+        assert_eq!(*core.led_preset.read().await, "listening_cyan");
+    }
+
+    #[tokio::test]
+    async fn wake_and_barge_in_led_cues_overlay_cleanly_without_destroying_user_color() {
+        let core = BeniCore::new(DaemonConfig::default());
+        let purple = [pack_rgbw(180, 0, 255, 0); 14];
+        core.set_led_pixels(purple).await.unwrap();
+
+        // Trigger wake cue -> bright cyan-white active cue, user purple stays preserved underneath
+        core.trigger_led_cue(LedCueKind::Wake).await;
+        assert_eq!(core.active_led_cue_name().await, Some("wake"));
+        let wake_px = render_led_cue(LedCueKind::Wake, 0.18);
+        assert!(
+            ((wake_px[0] >> 8) & 0xFF) > 150 && ((wake_px[0] >> 16) & 0xFF) > 150,
+            "Wake cue should bloom bright cyan-white"
+        );
+        assert_eq!(*core.led_pixels.read().await, purple);
+        assert!(core.led_user_locked.load(Ordering::Relaxed));
+
+        // Trigger barge-in cue -> unmistakable warm amber-orange (high R, medium G, zero B)
+        core.trigger_led_cue(LedCueKind::BargeIn).await;
+        assert_eq!(core.active_led_cue_name().await, Some("barge_in"));
+        let barge_px = render_led_cue(LedCueKind::BargeIn, 0.12);
+        let r = (barge_px[0] >> 24) & 0xFF;
+        let g = (barge_px[0] >> 16) & 0xFF;
+        let b = (barge_px[0] >> 8) & 0xFF;
+        assert!(r > 200 && g > 70 && b == 0, "Barge-in cue should be vivid warm amber: r={r}, g={g}, b={b}");
+
+        // Speaking shimmer preserves hue and keeps off LEDs dark
+        let shimmer = apply_speaking_shimmer(purple, 1.0, 0.8);
+        assert!(((shimmer[0] >> 8) & 0xFF) > 180);
+        assert_eq!((shimmer[0] >> 16) & 0xFF, 0);
+        let off_shimmer = apply_speaking_shimmer([0; 14], 1.0, 0.9);
+        assert_eq!(off_shimmer, [0; 14]);
+    }
+
+    #[test]
+    fn speech_sway_offsets_are_gentle_smooth_and_zero_when_idle() {
+        let idle = compute_speech_sway_offsets(1.0, 0.0, 0.8);
+        assert_eq!(
+            idle,
+            SpeechSwayFrame {
+                turn_delta: 0.0,
+                yaw_delta: 0.0,
+                pitch_delta: 0.0,
+                roll_delta: 0.0,
+                height_delta: 0.0,
+            }
+        );
+        let mut max_turn = 0.0f32;
+        let mut max_yaw = 0.0f32;
+        let mut max_pitch = 0.0f32;
+        let mut max_roll = 0.0f32;
+        let mut max_height = 0.0f32;
+        for step in 0..300 {
+            let t = step as f32 * 0.05;
+            let f = compute_speech_sway_offsets(t, 1.0, 0.75);
+            max_turn = max_turn.max(f.turn_delta.abs());
+            max_yaw = max_yaw.max(f.yaw_delta.abs());
+            max_pitch = max_pitch.max(f.pitch_delta.abs());
+            max_roll = max_roll.max(f.roll_delta.abs());
+            max_height = max_height.max(f.height_delta.abs());
+        }
+        assert!(max_turn > 70.0 && max_turn <= 140.0, "max_turn={max_turn}");
+        assert!(max_yaw > 60.0 && max_yaw <= 150.0, "max_yaw={max_yaw}");
+        assert!(max_pitch > 2.5 && max_pitch <= 6.5, "max_pitch={max_pitch}");
+        assert!(max_roll > 3.5 && max_roll <= 7.0, "max_roll={max_roll}");
+        assert!(max_height > 1.5 && max_height <= 3.0, "max_height={max_height}");
+    }
+
+    #[test]
+    fn move_stick_deadzone_compensation_clears_stiction_without_zero_drift() {
+        assert_eq!(map_move_stick(0.0, 0.36, 0.78), 0.0);
+        assert_eq!(map_move_stick(0.01, 0.36, 0.78), 0.0);
+        // Cautious LLM `forward: 0.25` maps above deadzone (~0.465 -> ~20 cm/s) instead of stalling at 1 cm/s
+        let fwd25 = map_move_stick(0.25, 0.36, 0.78);
+        assert!(fwd25 > 0.44 && fwd25 < 0.49, "fwd25={fwd25}");
+        let rev25 = map_move_stick(-0.25, 0.36, 0.78);
+        assert!((rev25 + fwd25).abs() < 1e-6);
+        // Clamped cleanly at max_stick
+        assert!((map_move_stick(1.0, 0.36, 0.78) - 0.78).abs() < 1e-6);
+        assert!((map_move_stick(-2.0, 0.36, 0.78) + 0.78).abs() < 1e-6);
+
+        // Velocity-proportional predictive braking lead scales with speed & respects short targets
+        assert!((predictive_brake_lead_m(10, 0.5) - 0.055).abs() < 1e-6);
+        assert!((predictive_brake_lead_m(40, 0.5) - 0.168).abs() < 1e-6);
+        assert!((predictive_brake_lead_m(-55, 0.45) - 0.231).abs() < 1e-6);
+        assert!((predictive_brake_lead_m(50, 0.15) - 0.078).abs() < 1e-6);
+
+        // Gimbal IMU yaw wrap-around across ±180° boundary
+        assert!((wrap_delta_01deg(1790, -1790) - 2.0).abs() < 1e-6);
+        assert!((wrap_delta_01deg(-1790, 1790) + 2.0).abs() < 1e-6);
+        assert!((wrap_delta_01deg(-1430, -455) - 97.5).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn soul_settings_reads_persists_and_resets_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "beni-soul-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DaemonConfig {
+            soul_path: dir.join("SOUL.md"),
+            control_config_path: dir.join("control_config.json"),
+            silent_action_loop: true,
+            ..DaemonConfig::default()
+        };
+        let core = BeniCore::new(cfg);
+
+        // Falls back cleanly to built-in default when file does not exist yet
+        let init = core.read_soul_settings().await;
+        assert!(!init.exists);
+        assert!(!init.is_customized);
+        assert_eq!(init.robot_name, DEFAULT_ROBOT_NAME);
+        assert!(init.silent_action_loop);
+        assert!(!init.content.contains("班尼"));
+
+        // Save custom SOUL.md, custom robot_name, and toggle silent_action_loop=false
+        let custom = "# SOUL.md\n我是安静听话的小狗机器人。";
+        let saved = core
+            .save_soul_settings(Some(custom.into()), Some(false), Some("团子".into()), false)
+            .await
+            .unwrap();
+        assert!(saved.exists);
+        assert!(saved.is_customized);
+        assert_eq!(saved.robot_name, "团子");
+        assert!(!saved.silent_action_loop);
+        assert_eq!(saved.content.trim(), custom);
+        let hotwords = core.asr_hotwords().await;
+        assert!(hotwords.iter().any(|w| w == "团子"));
+
+        // Reset restores built-in SOUL default cleanly while preserving custom robot_name unless changed
+        let reset = core
+            .save_soul_settings(None, Some(true), None, true)
+            .await
+            .unwrap();
+        assert!(reset.exists);
+        assert!(!reset.is_customized);
+        assert_eq!(reset.robot_name, "团子");
+        assert!(reset.silent_action_loop);
+        assert_eq!(reset.content.trim(), DEFAULT_SOUL_MD.trim());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

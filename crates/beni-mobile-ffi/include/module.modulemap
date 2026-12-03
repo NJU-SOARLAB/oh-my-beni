@@ -1,0 +1,5 @@
+framework module BeniMobile {
+    umbrella header "beni_mobile.h"
+    export *
+    module * { export * }
+}

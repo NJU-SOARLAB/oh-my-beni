@@ -7,9 +7,11 @@ use beni_daemon::{
     dsh::{DshInitialConfig, DshManager},
     http_api::{build_router, AppState},
     mock_robot::RunningMockRobot,
+    network::{build_server_network_info, format_startup_banner},
     omni_realtime::OmniRealtimeManager,
     ros2::Ros2Manager,
     uds_server::RunningUdsServer,
+    voiceprint::VoiceprintManager,
 };
 use beni_transport::{BeniClientSession, BeniCredentials, ConnectOptions};
 use clap::{Parser, Subcommand};
@@ -39,8 +41,8 @@ enum Commands {
         /// Path to real Beni SDK pairing JSON (optional; can also connect via Dashboard later).
         #[arg(long)]
         credentials: Option<PathBuf>,
-        /// HTTP bind address (default 127.0.0.1 for security).
-        #[arg(long, default_value = "127.0.0.1")]
+        /// HTTP bind address (default 0.0.0.0 so iPhone/iPad on the same LAN can access the mobile Web App directly; pass 127.0.0.1 for loopback-only).
+        #[arg(long, default_value = "0.0.0.0")]
         host: String,
         /// HTTP/WS port for Dashboard & REST API.
         #[arg(long, default_value_t = 8765)]
@@ -145,6 +147,8 @@ async fn main() -> Result<()> {
             let mut cfg = DaemonConfig::default();
             cfg.companion_mode = !no_companion;
             cfg.odom_module = odom;
+            cfg.bind_host = host.clone();
+            cfg.bind_port = port;
             let debug_token = cfg.debug_token.clone();
             let core = BeniCore::new(cfg);
 
@@ -152,9 +156,15 @@ async fn main() -> Result<()> {
             let _uds_srv = RunningUdsServer::start(core.clone(), &uds_path).await?;
 
             let repo_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let daemon_http_url = format!("http://{host}:{port}");
+            let internal_host = if host == "0.0.0.0" || host == "::" || host == "[::]" {
+                "127.0.0.1"
+            } else {
+                host.as_str()
+            };
+            let daemon_http_url = format!("http://{internal_host}:{port}");
             let omni_manager = OmniRealtimeManager::load(repo_root.join("secrets/bailian_realtime.json"));
             core.attach_omni(omni_manager.clone()).await;
+            let voiceprint_manager = VoiceprintManager::load(repo_root.join("secrets/voiceprints.json"));
 
             let ros2_manager = Ros2Manager::load(
                 repo_root.join("secrets/ros2_config.json"),
@@ -225,13 +235,21 @@ async fn main() -> Result<()> {
                 dsh: dsh_manager,
                 omni: omni_manager,
                 ros2: ros2_manager,
+                voiceprint: voiceprint_manager,
             });
-            let app = build_router(app_state, Some(static_dir));
             let addr: SocketAddr = format!("{host}:{port}").parse()?;
-            info!("OhMyBeni Dashboard & API listening at http://{addr}");
-            info!("ClawSpine BodyProtocol 2.1 UDS at {}", uds_path.display());
-
             let listener = tokio::net::TcpListener::bind(addr).await?;
+            let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+            app_state.core.config.write().await.bind_port = actual_port;
+            let app = build_router(app_state, Some(static_dir));
+            let net_info = build_server_network_info(&host, actual_port);
+            println!("\n{}\n", format_startup_banner(&net_info, &uds_path));
+            info!(
+                "OhMyBeni Dashboard & Mobile Web App listening on http://{addr} (Local: {}, LAN: {})",
+                net_info.local_url,
+                net_info.primary_lan_url.as_deref().unwrap_or("disabled")
+            );
+            info!("ClawSpine BodyProtocol 2.1 UDS at {}", uds_path.display());
             if ros2 || ros2_for_boot.should_auto_start().await {
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(150)).await;

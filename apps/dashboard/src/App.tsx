@@ -245,6 +245,7 @@ export const App: React.FC = () => {
     omni,
     role,
     demoMode,
+    connected: robotConnected,
     beniSpeaking: Boolean(snap?.audio.speaking),
     notify,
   });

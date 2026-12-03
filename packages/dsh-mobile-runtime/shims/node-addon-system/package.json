@@ -1,0 +1,11 @@
+{
+  "name": "@deepseek-ai/node-addon-system",
+  "version": "0.1.2-mobile-shim",
+  "type": "module",
+  "description": "Pure-JS single-process flock & landlock shim for iOS embedded NodeMobile DSH runtime",
+  "exports": {
+    "./landlock-run": "./lib/index.js",
+    "./flock": "./lib/flock.js",
+    "./package.json": "./package.json"
+  }
+}

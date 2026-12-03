@@ -4,11 +4,19 @@ import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CordisLikeContext } from "./host.js";
+import {
+  UtteranceMailbox,
+  resolveMailboxConfig,
+  type MailboxStatusSnapshot,
+  type UtteranceMailboxConfig,
+  type UtterancePriority,
+} from "./utterance-mailbox.js";
 
 export interface ConsoleBridgeConfig {
   readonly port?: number;
   readonly token?: string;
   readonly preset?: string;
+  readonly mailbox?: UtteranceMailboxConfig;
 }
 
 interface DisplayToolCall {
@@ -43,6 +51,7 @@ export interface ConsoleDisplayItem {
   readonly outcome?: string | null;
   readonly label?: string;
   readonly status?: string | null;
+  readonly coalescedCount?: number;
 }
 
 interface SessionControllerLike {
@@ -180,20 +189,40 @@ export function toConsoleDisplayItem(event: Record<string, unknown> | undefined)
       const srcKind = (data.source as { kind?: string } | undefined)?.kind;
       if (srcKind !== "user" && srcKind !== "beni-child-utterance") return null;
       const images = imagesOf(data.content);
+      let rawText = textOf(data.content).replace(/^\[\[beni-speaking:[^\]]*\]\]\s*/i, "");
+      let coalescedCount: number | undefined;
+      const coalescedMatch = /^\[\[beni-coalesced:(\d+)\]\]\s*/i.exec(rawText);
+      if (coalescedMatch) {
+        const parsed = Number.parseInt(coalescedMatch[1], 10);
+        if (Number.isFinite(parsed) && parsed >= 2) {
+          coalescedCount = parsed;
+        }
+        rawText = rawText
+          .slice(coalescedMatch[0].length)
+          .replace(/^以下是收到的\s*\d+\s*条连续语音消息[^\n]*\n?/u, "");
+      }
       return {
         ...base,
         kind: "user",
-        text: truncate(textOf(data.content), TEXT_LIMIT),
+        text: truncate(rawText, TEXT_LIMIT),
         ...(images.length > 0 ? { images } : {}),
+        ...(coalescedCount ? { coalescedCount } : {}),
       };
     }
     case "assistant/message": {
       const msg = (data.message ?? {}) as { content?: Array<Record<string, unknown>> };
       const blocks = Array.isArray(msg.content) ? msg.content : [];
-      const text = blocks
+      const rawAssistantText = blocks
         .filter((b) => b.type === "text")
         .map((b) => String(b.text ?? ""))
         .join("\n");
+      const trimmedUpper = rawAssistantText.trim().toUpperCase();
+      const text =
+        trimmedUpper === "[CONTINUE]" || trimmedUpper === "[[CONTINUE]]"
+          ? "（继续当前播报）"
+          : trimmedUpper === "[SILENT]" || trimmedUpper === "[[SILENT]]"
+            ? "（静默完成动作）"
+            : rawAssistantText;
       const reasoning = blocks
         .filter((b) => b.type === "reasoning")
         .map((b) => String(b.text ?? ""))
@@ -270,9 +299,16 @@ export function toConsoleDisplayItem(event: Record<string, unknown> | undefined)
   }
 }
 
+interface RecentTurnSummary {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly time?: number;
+}
+
 interface TrackedSession {
   sessionId: string;
   items: ConsoleDisplayItem[];
+  recentTurns: RecentTurnSummary[];
   seqs: Set<number>;
   last: number;
   hasMore: boolean;
@@ -281,6 +317,7 @@ interface TrackedSession {
   abort: AbortController;
   waiters: Set<() => void>;
   error: string | null;
+  mailbox: UtteranceMailbox;
 }
 
 export const name = "ohmybeni-console";
@@ -309,6 +346,27 @@ export function apply(
   let current: TrackedSession | null = null;
   let opening: Promise<TrackedSession | null> | null = null;
   const sessionWaiters = new Set<() => void>();
+  let mailboxDefaults = resolveMailboxConfig(config.mailbox);
+
+  const defaultMailboxSnapshot = (): MailboxStatusSnapshot => ({
+    config: {
+      ttlMs: mailboxDefaults.ttlMs,
+      ttlSecs: Math.round(mailboxDefaults.ttlMs / 1000),
+      idleCoalesceMs: mailboxDefaults.idleCoalesceMs,
+      maxPending: mailboxDefaults.maxPending,
+    },
+    running: false,
+    flushing: false,
+    preemptPending: false,
+    pendingCount: 0,
+    totalEnqueued: 0,
+    totalFlushes: 0,
+    totalCoalescedTurns: 0,
+    totalCoalescedUtterances: 0,
+    totalDroppedExpired: 0,
+    totalPreemptions: 0,
+    lastFlush: null,
+  });
 
   const service = <T,>(svcName: string): T | null => {
     try {
@@ -350,17 +408,35 @@ export function apply(
 
   const closeState = (state: TrackedSession | null) => {
     if (!state) return;
+    state.mailbox.dispose();
     state.abort.abort();
     notify(state);
   };
 
-  const addEvent = (state: TrackedSession, event: Record<string, unknown> | undefined) => {
+  const addEvent = (state: TrackedSession, event: Record<string, unknown> | undefined, live: boolean) => {
     if (!event || typeof event.seq !== "number" || state.seqs.has(event.seq)) return;
     state.seqs.add(event.seq);
     state.last = Math.max(state.last, event.seq);
     const item = toConsoleDisplayItem(event);
     if (!item) return;
-    if (item.kind === "turn") state.running = item.phase === "start";
+    if (item.kind === "turn") {
+      state.running = item.phase === "start";
+      if (live) {
+        if (item.phase === "start") {
+          state.mailbox.onTurnStart();
+        } else if (item.phase === "end") {
+          state.mailbox.onTurnEnd();
+        }
+      }
+    } else if ((item.kind === "user" || item.kind === "assistant") && item.text?.trim()) {
+      const compact = item.text.replace(/\s+/g, " ").trim().slice(0, 140);
+      if (compact) {
+        state.recentTurns.push({ role: item.kind, text: compact, time: item.time });
+        if (state.recentTurns.length > 6) {
+          state.recentTurns.splice(0, state.recentTurns.length - 6);
+        }
+      }
+    }
     state.items.push(item);
     if (state.items.length > KEEP_ITEMS) {
       state.items.splice(0, state.items.length - KEEP_ITEMS);
@@ -369,18 +445,50 @@ export function apply(
   };
 
   const openSessionStream = (sessionId: string): Promise<TrackedSession> => {
+    const abort = new AbortController();
+    let stateRef: TrackedSession | null = null;
+    const mailbox = new UtteranceMailbox(
+      {
+        onFlush: async (packaged) => {
+          await sessionController.prompt(
+            {
+              requestId: packaged.requestId,
+              sessionId,
+              mode: "queue",
+              content: [{ type: "text", text: packaged.promptText }],
+              clientTimeZone: packaged.timeZone,
+            },
+            abort.signal,
+          );
+          if (stateRef) notify(stateRef);
+        },
+        onCancelTurn: () => {
+          sessionController.cancel({ sessionId });
+        },
+        onError: (err) => {
+          if (stateRef && !abort.signal.aborted) {
+            stateRef.error = String(err instanceof Error ? err.message : err);
+            notify(stateRef);
+          }
+        },
+      },
+      mailboxDefaults,
+    );
     const state: TrackedSession = {
       sessionId,
       items: [],
+      recentTurns: [],
       seqs: new Set(),
       last: 0,
       hasMore: false,
       running: false,
       preset: null,
-      abort: new AbortController(),
+      abort,
       waiters: new Set(),
       error: null,
+      mailbox,
     };
+    stateRef = state;
     return new Promise((resolve, reject) => {
       void (async () => {
         let settled = false;
@@ -395,14 +503,15 @@ export function apply(
           );
           for await (const frame of frames) {
             if (frame.type === "snapshot") {
-              for (const rec of frame.records ?? []) addEvent(state, rec.event ?? rec);
+              for (const rec of frame.records ?? []) addEvent(state, rec.event ?? rec, false);
+              state.mailbox.syncRunning(state.running);
               state.hasMore = Boolean(frame.hasMore);
               if (!settled) {
                 settled = true;
                 resolve(state);
               }
             } else if (frame.type === "event") {
-              addEvent(state, frame.event);
+              addEvent(state, frame.event, true);
             } else {
               continue;
             }
@@ -494,9 +603,11 @@ export function apply(
 
   const stateOf = (state: TrackedSession | null) => ({
     sessionId: state?.sessionId ?? null,
-    running: Boolean(state?.running),
+    running: Boolean(state?.running || state?.mailbox.isRunning()),
     error: state?.error ?? null,
     preset: state?.preset ?? null,
+    mailbox: state ? state.mailbox.status() : defaultMailboxSnapshot(),
+    recentTurns: state ? state.recentTurns.slice(-4) : [],
   });
 
   const getOptions = async (signal?: AbortSignal) => {
@@ -696,6 +807,51 @@ export function apply(
       if (req.method === "GET" && url.pathname === "/state") {
         return reply(res, 200, stateOf(await ensureSession(false)));
       }
+      if (req.method === "GET" && url.pathname === "/mailbox") {
+        const state = await ensureSession(false);
+        return reply(res, 200, {
+          sessionId: state?.sessionId ?? null,
+          mailbox: state ? state.mailbox.status() : defaultMailboxSnapshot(),
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/mailbox/config") {
+        const body = await readBody(req);
+        const ttlMs =
+          typeof body.ttlMs === "number"
+            ? body.ttlMs
+            : typeof body.ttlSecs === "number"
+              ? body.ttlSecs * 1000
+              : typeof body.ttl_secs === "number"
+                ? body.ttl_secs * 1000
+                : undefined;
+        const idleCoalesceMs =
+          typeof body.idleCoalesceMs === "number"
+            ? body.idleCoalesceMs
+            : typeof body.idle_coalesce_ms === "number"
+              ? body.idle_coalesce_ms
+              : undefined;
+        const maxPending =
+          typeof body.maxPending === "number"
+            ? body.maxPending
+            : typeof body.max_pending === "number"
+              ? body.max_pending
+              : undefined;
+        const patch: UtteranceMailboxConfig = {
+          ...(ttlMs !== undefined ? { ttlMs } : {}),
+          ...(idleCoalesceMs !== undefined ? { idleCoalesceMs } : {}),
+          ...(maxPending !== undefined ? { maxPending } : {}),
+        };
+        mailboxDefaults = resolveMailboxConfig({ ...mailboxDefaults, ...patch });
+        if (current) {
+          current.mailbox.updateConfig(patch);
+          notify(current);
+        }
+        return reply(res, 200, {
+          ok: true,
+          sessionId: current?.sessionId ?? null,
+          mailbox: current ? current.mailbox.status() : defaultMailboxSnapshot(),
+        });
+      }
       if (req.method === "GET" && url.pathname === "/events") {
         let state = await ensureSession(false);
         const wait = Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), WAIT_MAX_S);
@@ -718,19 +874,60 @@ export function apply(
         const body = await readBody(req);
         const text = typeof body.text === "string" ? body.text.trim() : "";
         if (!text) return reply(res, 400, { error: "消息为空" });
+        const speakingText =
+          typeof body.speakingText === "string"
+            ? body.speakingText.replace(/[\[\]\r\n]+/g, " ").trim().slice(0, 100)
+            : "";
+        const rawSpeaker =
+          typeof body.speaker === "string" && body.speaker.trim()
+            ? body.speaker
+            : typeof body.speakerName === "string"
+              ? body.speakerName
+              : "";
+        const speaker = rawSpeaker.trim() || undefined;
+        const tone = typeof body.tone === "string" ? body.tone.trim() : undefined;
+        const priority: UtterancePriority =
+          body.priority === "preempt" || body.mode === "steer"
+            ? "preempt"
+            : body.priority === "urgent"
+              ? "urgent"
+              : "normal";
+        const bypassCoalesce =
+          typeof body.bypassCoalesce === "boolean"
+            ? body.bypassCoalesce
+            : body.source !== "voice";
+        const receivedAtMs =
+          typeof body.receivedAtMs === "number"
+            ? body.receivedAtMs
+            : typeof body.received_at_ms === "number"
+              ? body.received_at_ms
+              : undefined;
         const state = await ensureSession(true);
         if (!state) return reply(res, 503, { error: "无法创建会话" });
-        await sessionController.prompt(
-          {
-            requestId: typeof body.requestId === "string" ? body.requestId : randomUUID(),
-            sessionId: state.sessionId,
-            mode: body.mode === "steer" ? "steer" : "queue",
-            content: [{ type: "text", text }],
-            clientTimeZone: typeof body.timeZone === "string" ? body.timeZone : undefined,
-          },
-          abort.signal,
-        );
-        return reply(res, 200, { accepted: true, sessionId: state.sessionId });
+        const enqueued = state.mailbox.enqueue({
+          text,
+          speaker,
+          tone,
+          speakingText: speakingText || undefined,
+          receivedAtMs,
+          priority,
+          timeZone: typeof body.timeZone === "string" ? body.timeZone : undefined,
+          requestId: typeof body.requestId === "string" ? body.requestId : randomUUID(),
+          bypassCoalesce,
+        });
+        notify(state);
+        if (enqueued.flushPromise) {
+          await enqueued.flushPromise;
+        }
+        return reply(res, 200, {
+          accepted: enqueued.accepted,
+          sessionId: state.sessionId,
+          queued: enqueued.queued,
+          pendingCount: enqueued.pendingCount,
+          coalesced: enqueued.coalesced,
+          preempted: enqueued.preempted,
+          droppedExpired: enqueued.droppedExpired,
+        });
       }
       if (req.method === "GET" && url.pathname === "/options") {
         return reply(res, 200, await getOptions(abort.signal));
@@ -755,8 +952,10 @@ export function apply(
       if (req.method === "POST" && url.pathname === "/cancel") {
         const state = await ensureSession(false);
         if (!state) return reply(res, 200, { accepted: false, sessionId: null });
+        const clearedPending = state.mailbox.clearPending();
         sessionController.cancel({ sessionId: state.sessionId });
-        return reply(res, 200, { accepted: true, sessionId: state.sessionId });
+        notify(state);
+        return reply(res, 200, { accepted: true, sessionId: state.sessionId, clearedPending });
       }
       if (req.method === "POST" && url.pathname === "/new") {
         const body = await readBody(req);

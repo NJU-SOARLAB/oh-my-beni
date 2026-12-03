@@ -1,0 +1,342 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A5F0F5945A199683D51B3D19 /* OhMyBeniApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 954E9133E877A74059B9B4DE /* OhMyBeniApp.swift */; };
+		C44E87F9032B41D1855BF84A /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7ECDB66768018D4EA3E4C00 /* AppDelegate.swift */; };
+		6B2AB96D45B85A4C101E72E1 /* BeniDaemonBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A872FE994CFFB79A06CC187 /* BeniDaemonBridge.swift */; };
+		965C61D9CE6F881BC3510AA3 /* EmbeddedDshRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8319F1D00C5CB2534A82B56 /* EmbeddedDshRuntime.swift */; };
+		DDD58299D7A16344A6EE94A1 /* VideoToolboxDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DE391FCE5E22A71950669D7 /* VideoToolboxDecoder.swift */; };
+		72812551741CC4C35A5DE78F /* NativeAudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A4F2FE564F0914E7B434393 /* NativeAudioManager.swift */; };
+		81591D8EDA0F2112497CBD44 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61CBE611A0FC567AF82A5F4 /* KeychainStore.swift */; };
+		7B105F67352AC91FC07DBD68 /* LocalNetworkPermission.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71719A2A2CEB27D171435394 /* LocalNetworkPermission.swift */; };
+		3A939565BD23B9B6E0DFFE80 /* CockpitWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFFFC68E394B55FF8F1ABCAF /* CockpitWebView.swift */; };
+		9998104CB37FD5F325C21DAA /* BeniMobile.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B3A3B224C13B521D08473574 /* BeniMobile.xcframework */; };
+		7B2B6D527E784F66C99CEC7D /* BeniMobile.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = B3A3B224C13B521D08473574 /* BeniMobile.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		3F8A77F58FA87E56DDFA14E5 /* NodeMobile.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 42C53BFEE91FE375E657480C /* NodeMobile.xcframework */; };
+		9E20BEDA2A49B677332E2593 /* NodeMobile.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 42C53BFEE91FE375E657480C /* NodeMobile.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		49B8DE2F361F37A6803AE23C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5F5D78D90B505513E3117E18 /* Assets.xcassets */; };
+		BEDA76F04F3E6644C7B265FD /* staged in Resources */ = {isa = PBXBuildFile; fileRef = 7F70EFE2F4242DAA4B4CC441 /* staged */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		05E777EDF8A31351C58E1249 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				7B2B6D527E784F66C99CEC7D /* BeniMobile.xcframework in Embed Frameworks */,
+				9E20BEDA2A49B677332E2593 /* NodeMobile.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		954E9133E877A74059B9B4DE /* OhMyBeniApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OhMyBeniApp.swift; sourceTree = "<group>"; };
+		B7ECDB66768018D4EA3E4C00 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		0A872FE994CFFB79A06CC187 /* BeniDaemonBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeniDaemonBridge.swift; sourceTree = "<group>"; };
+		B8319F1D00C5CB2534A82B56 /* EmbeddedDshRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedDshRuntime.swift; sourceTree = "<group>"; };
+		9DE391FCE5E22A71950669D7 /* VideoToolboxDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoToolboxDecoder.swift; sourceTree = "<group>"; };
+		6A4F2FE564F0914E7B434393 /* NativeAudioManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAudioManager.swift; sourceTree = "<group>"; };
+		E61CBE611A0FC567AF82A5F4 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		71719A2A2CEB27D171435394 /* LocalNetworkPermission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNetworkPermission.swift; sourceTree = "<group>"; };
+		FFFFC68E394B55FF8F1ABCAF /* CockpitWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CockpitWebView.swift; sourceTree = "<group>"; };
+		B3A3B224C13B521D08473574 /* BeniMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BeniMobile.xcframework; path = Frameworks/BeniMobile.xcframework; sourceTree = "<group>"; };
+		42C53BFEE91FE375E657480C /* NodeMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = NodeMobile.xcframework; path = Frameworks/NodeMobile.xcframework; sourceTree = "<group>"; };
+		019E94D83DB11644BA2ABCE5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5F5D78D90B505513E3117E18 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7F70EFE2F4242DAA4B4CC441 /* staged */ = {isa = PBXFileReference; lastKnownFileType = folder; name = staged; path = Resources/staged; sourceTree = "<group>"; };
+		F713A42AD737BB0CD3B4C12B /* OhMyBeni.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OhMyBeni.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		89AE1B713C3EBC4D9C8F36BB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9998104CB37FD5F325C21DAA /* BeniMobile.xcframework in Frameworks */,
+				3F8A77F58FA87E56DDFA14E5 /* NodeMobile.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		448CAF42EE67CC9EB88FD028 = {
+			isa = PBXGroup;
+			children = (
+				886FCB329C27B12A6DED3A60 /* Sources */,
+				F0AED716B240E6DC7F985716 /* Resources */,
+				18F22DC727689912F7A90A22 /* Frameworks */,
+				019E94D83DB11644BA2ABCE5 /* Info.plist */,
+				5F5D78D90B505513E3117E18 /* Assets.xcassets */,
+				16F94116064D43DB6ECA3199 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		886FCB329C27B12A6DED3A60 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				954E9133E877A74059B9B4DE /* OhMyBeniApp.swift */,
+				B7ECDB66768018D4EA3E4C00 /* AppDelegate.swift */,
+				0A872FE994CFFB79A06CC187 /* BeniDaemonBridge.swift */,
+				B8319F1D00C5CB2534A82B56 /* EmbeddedDshRuntime.swift */,
+				9DE391FCE5E22A71950669D7 /* VideoToolboxDecoder.swift */,
+				6A4F2FE564F0914E7B434393 /* NativeAudioManager.swift */,
+				E61CBE611A0FC567AF82A5F4 /* KeychainStore.swift */,
+				71719A2A2CEB27D171435394 /* LocalNetworkPermission.swift */,
+				FFFFC68E394B55FF8F1ABCAF /* CockpitWebView.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		F0AED716B240E6DC7F985716 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				7F70EFE2F4242DAA4B4CC441 /* staged */,
+			);
+			name = Resources;
+			sourceTree = "<group>";
+		};
+		18F22DC727689912F7A90A22 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B3A3B224C13B521D08473574 /* BeniMobile.xcframework */,
+				42C53BFEE91FE375E657480C /* NodeMobile.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		16F94116064D43DB6ECA3199 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F713A42AD737BB0CD3B4C12B /* OhMyBeni.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D2101CE1D161D81160DC3A5E /* OhMyBeni */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8AD6EDC8D82E4255E3EE2CB2 /* Build configuration list for PBXNativeTarget "OhMyBeni" */;
+			buildPhases = (
+				926F7AC78F26691147F721DB /* Sources */,
+				89AE1B713C3EBC4D9C8F36BB /* Frameworks */,
+				072781797974F6CAE82C4433 /* Resources */,
+				05E777EDF8A31351C58E1249 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OhMyBeni;
+			productName = OhMyBeni;
+			productReference = F713A42AD737BB0CD3B4C12B /* OhMyBeni.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4A2BE00AC67400B07DD5454A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					D2101CE1D161D81160DC3A5E = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = BE0F4E73501EC75B3213CE73 /* Build configuration list for PBXProject "OhMyBeni" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				zh_CN,
+				Base,
+			);
+			mainGroup = 448CAF42EE67CC9EB88FD028;
+			productRefGroup = 16F94116064D43DB6ECA3199 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D2101CE1D161D81160DC3A5E /* OhMyBeni */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		072781797974F6CAE82C4433 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				49B8DE2F361F37A6803AE23C /* Assets.xcassets in Resources */,
+				BEDA76F04F3E6644C7B265FD /* staged in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		926F7AC78F26691147F721DB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A5F0F5945A199683D51B3D19 /* OhMyBeniApp.swift in Sources */,
+				C44E87F9032B41D1855BF84A /* AppDelegate.swift in Sources */,
+				6B2AB96D45B85A4C101E72E1 /* BeniDaemonBridge.swift in Sources */,
+				965C61D9CE6F881BC3510AA3 /* EmbeddedDshRuntime.swift in Sources */,
+				DDD58299D7A16344A6EE94A1 /* VideoToolboxDecoder.swift in Sources */,
+				72812551741CC4C35A5DE78F /* NativeAudioManager.swift in Sources */,
+				81591D8EDA0F2112497CBD44 /* KeychainStore.swift in Sources */,
+				7B105F67352AC91FC07DBD68 /* LocalNetworkPermission.swift in Sources */,
+				3A939565BD23B9B6E0DFFE80 /* CockpitWebView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		6C63D8F6402328E303C70575 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		CF956D32A69883E33C491B9C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		4777B6198C5DF79D29EE9961 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TA394JVYV5;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					"Speech",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.soarlab.ohmybeni;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		8C395365DB6395F35A72D00C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TA394JVYV5;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					"Speech",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.soarlab.ohmybeni;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		BE0F4E73501EC75B3213CE73 /* Build configuration list for PBXProject "OhMyBeni" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6C63D8F6402328E303C70575 /* Debug */,
+				CF956D32A69883E33C491B9C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		8AD6EDC8D82E4255E3EE2CB2 /* Build configuration list for PBXNativeTarget "OhMyBeni" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4777B6198C5DF79D29EE9961 /* Debug */,
+				8C395365DB6395F35A72D00C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 4A2BE00AC67400B07DD5454A /* Project object */;
+}
