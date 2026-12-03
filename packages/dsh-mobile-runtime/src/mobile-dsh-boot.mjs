@@ -170,6 +170,15 @@ class MobileFileUploadsService extends Service {
  * with `brain_upstream` (crates/beni-daemon/src/omni_realtime.rs) and
  * `BASE_PROVIDERS` (apps/dashboard/src/baseProviders.ts).
  */
+// Cap retained inline base64 `beni_look` frames per OpenAI-compatible route so
+// `dsh-compaction-image-offload` automatically turns stale navigation frames into placeholders
+// before hitting upstream gateway body limits (~10 MB) while keeping KV cache warm in batches of 4.
+const PI_AI_IMAGE_BUDGET = {
+  maxRequestImageBytes: 6 * 1024 * 1024,
+  maxRequestImages: 12,
+  imageOffloadCountQuantum: 4,
+};
+
 function brainProxyRoutes(daemonUrl) {
   const route = (id, displayName, thinkingFormat, modelId) => ({
     [id]: {
@@ -178,6 +187,7 @@ function brainProxyRoutes(daemonUrl) {
       baseURL: `${daemonUrl}/api/brain/${id}/v1`,
       apiKeyEnv: "OHMYBENI_OMNI_BRIDGE_TOKEN",
       reasoning: "low",
+      ...PI_AI_IMAGE_BUDGET,
       compat: { thinkingFormat },
       models: [
         {
@@ -275,6 +285,7 @@ export async function bootMobileDsh(overrides = {}) {
             api: "openai-completions",
             baseURL: `${daemonUrl}/api/omni/v1`,
             apiKeyEnv: "OHMYBENI_OMNI_BRIDGE_TOKEN",
+            ...PI_AI_IMAGE_BUDGET,
             models: [
               {
                 id: "qwen3.8-omni-flash-realtime",

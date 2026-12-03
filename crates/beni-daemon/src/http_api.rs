@@ -26,7 +26,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        OriginalUri, Path as AxumPath, Query, State,
+        DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
@@ -53,6 +53,12 @@ pub struct AppState {
     pub ros2: Arc<Ros2Manager>,
     pub voiceprint: Arc<VoiceprintManager>,
 }
+
+/// Loopback LLM proxy routes carry multimodal chat histories (inline base64 `beni_look` JPEGs),
+/// which quickly exceed Axum's default 2 MiB `DefaultBodyLimit`.
+const BRAIN_PROXY_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const CONSOLE_PROXY_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+const VOICE_UPLOAD_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router {
     let api = Router::new()
@@ -82,14 +88,28 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/ws/voice",get(crate::voice_ws::upgrade))
         .route("/api/voice/aec/status",get(crate::voice_ws::status))
         .route("/api/voice/aec/dump",post(crate::voice_ws::dump))
-        .route("/api/voice/audio", post(post_voice_audio))
+        .route(
+            "/api/voice/audio",
+            post(post_voice_audio).layer(DefaultBodyLimit::max(VOICE_UPLOAD_MAX_BODY_BYTES)),
+        )
         .route("/api/voice/system", get(get_voice_system).post(post_voice_system))
         .route("/api/voice/wake", post(post_voice_wake))
-        .route("/api/voice/enroll", post(post_voice_enroll))
+        .route(
+            "/api/voice/enroll",
+            post(post_voice_enroll).layer(DefaultBodyLimit::max(VOICE_UPLOAD_MAX_BODY_BYTES)),
+        )
         .route("/api/voice/speakers", get(get_voice_speakers))
         .route("/api/voice/speakers/config", post(post_voice_speakers_config))
-        .route("/api/voice/speakers/enroll", post(post_voice_speakers_enroll))
-        .route("/api/voice/speakers/verify", post(post_voice_speakers_verify))
+        .route(
+            "/api/voice/speakers/enroll",
+            post(post_voice_speakers_enroll)
+                .layer(DefaultBodyLimit::max(VOICE_UPLOAD_MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/voice/speakers/verify",
+            post(post_voice_speakers_verify)
+                .layer(DefaultBodyLimit::max(VOICE_UPLOAD_MAX_BODY_BYTES)),
+        )
         .route(
             "/api/voice/speakers/{id}",
             post(post_voice_speaker_update).delete(delete_voice_speaker),
@@ -135,14 +155,21 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/dsh/embedded/register", post(post_dsh_embedded_register))
         .route(
             "/api/dsh/console/{*subpath}",
-            get(proxy_dsh_console).post(proxy_dsh_console),
+            get(proxy_dsh_console)
+                .post(proxy_dsh_console)
+                .layer(DefaultBodyLimit::max(CONSOLE_PROXY_MAX_BODY_BYTES)),
         )
         .route("/api/omni/config", get(get_omni_config).post(post_omni_config))
         .route("/api/omni/audition", post(post_omni_audition))
-        .route("/api/omni/v1/chat/completions", post(post_omni_chat_completions))
+        .route(
+            "/api/omni/v1/chat/completions",
+            post(post_omni_chat_completions)
+                .layer(DefaultBodyLimit::max(BRAIN_PROXY_MAX_BODY_BYTES)),
+        )
         .route(
             "/api/brain/{route}/v1/chat/completions",
-            post(post_brain_chat_completions),
+            post(post_brain_chat_completions)
+                .layer(DefaultBodyLimit::max(BRAIN_PROXY_MAX_BODY_BYTES)),
         )
         .route("/api/ros2/status", get(get_ros2_status))
         .route("/api/ros2/config", post(post_ros2_config))

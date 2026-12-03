@@ -894,3 +894,71 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
     console_task.abort();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn brain_and_omni_proxy_accept_multimodal_payloads_above_axum_default_2mib() {
+    let root = std::env::temp_dir().join(format!("beni-413-{}", uuid::Uuid::new_v4()));
+    let core = BeniCore::new(DaemonConfig::default());
+    let omni = OmniRealtimeManager::load(root.join("omni.json"));
+    let state = Arc::new(AppState {
+        core,
+        credentials_path: root.join("unused"),
+        mock_robot: Mutex::new(None),
+        omni,
+        ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
+        voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
+        dsh: DshManager::new(DshInitialConfig {
+            profile: "test".into(),
+            port: 0,
+            external_url: None,
+            dsh_bin: None,
+            uds_path: root.join("uds"),
+            repo_root: root.clone(),
+            daemon_http_url: String::new(),
+            omni_bridge_token: String::new(),
+        }),
+    });
+    let (addr, server) = serve(build_router(state, None)).await;
+
+    // 3.5 MiB JSON body (strictly above Axum's default 2 MiB DefaultBodyLimit) simulating
+    // several inline base64 `beni_look` camera frames in conversation history.
+    let big_b64 = "A".repeat(3_500_000);
+    let body = json!({
+        "model": "deepseek-v4.1-flash",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{big_b64}") } }
+                ]
+            }
+        ]
+    });
+    let payload = serde_json::to_vec(&body).unwrap();
+    assert!(payload.len() > 3_500_000);
+
+    let client = reqwest::Client::new();
+    for path in [
+        "/api/brain/bailian/v1/chat/completions",
+        "/api/omni/v1/chat/completions",
+    ] {
+        let resp = client
+            .post(format!("http://{addr}{path}"))
+            .header("content-type", "application/json")
+            .body(payload.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(
+            resp.status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+            "{path} must not reject >2 MiB multimodal payloads with HTTP 413"
+        );
+        // Without the per-boot bridge bearer token, the handler itself rejects with 401
+        // AFTER buffering the full 3.5 MiB body.
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
