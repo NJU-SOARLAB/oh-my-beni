@@ -66,7 +66,7 @@ if [[ ! -d "$PROJECT" ]]; then
   python3 "$ROOT/scripts/ios/generate_xcodeproj.py"
 fi
 
-TMP_JSON="$(mktemp /tmp/ohmybeni-devicectl.XXXXXX.json)"
+TMP_JSON="$(mktemp /tmp/ohmybeni-devicectl.XXXXXX)"
 trap 'rm -f "$TMP_JSON"' EXIT
 
 echo "[ios-deploy] Discovering paired physical iOS / iPadOS devices..."
