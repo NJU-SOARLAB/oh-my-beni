@@ -114,6 +114,7 @@ export function buildBaseProviderPatch(
     voice_architecture: "asr_worker_tts",
     worker_provider: p.workerProvider,
     worker_model: p.workerModel,
+    worker_reasoning_effort: "low",
   };
   // The DeepSeek-backed gatekeeper needs a DeepSeek key; without one fall back to what the chosen
   // provider can serve so every utterance does not start with a failed judge call.
@@ -128,7 +129,6 @@ export function buildBaseProviderPatch(
     // Token Plan is a Bailian account on its own host with its own model names; the daemon tells
     // the two apart by `ws_base_url` and derives the chat / ASR / TTS endpoints from it.
     const tokenPlan = id === "bailian-token-plan";
-    if (tokenPlan) patch.worker_reasoning_effort = "low";
     if (key) patch.api_key = key;
     patch.ws_base_url = tokenPlan ? TOKEN_PLAN_WS_URL : BAILIAN_WS_URL;
     patch.model = tokenPlan ? "qwen-audio-3.0-realtime-plus" : "qwen-audio-3.1-realtime-flash";

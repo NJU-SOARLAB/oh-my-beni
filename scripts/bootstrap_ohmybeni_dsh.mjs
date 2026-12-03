@@ -213,8 +213,9 @@ function ensureOhmybeniProfilePatch(profileDir, profileName) {
       [
         "- id: agent-default-model",
         "  config:",
-        "    provider: ohmybeni-omni",
-        "    model: qwen3.8-omni-flash-realtime",
+        "    provider: deepseek-official",
+        "    model: deepseek-flash",
+        "    reasoningEffort: low",
       ].join("\n"),
     );
   }

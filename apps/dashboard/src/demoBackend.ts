@@ -120,7 +120,7 @@ class BrowserDemoEngine {
   private consoleSeq = 0;
   private consoleSession = 1;
   private consoleRunning = false;
-  private consoleEffort = "off";
+  private consoleEffort = "low";
   private consoleTimers: number[] = [];
   private consoleWaiters = new Set<() => void>();
   private demoVoiceprintState: {
@@ -261,7 +261,7 @@ class BrowserDemoEngine {
     tts_voice: "longanwen_v3.1",
     worker_provider: "deepseek-official",
     worker_model: "deepseek-flash",
-    worker_reasoning_effort: "off",
+    worker_reasoning_effort: "low",
     ws_base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
     voice: "Serena",
     speak_to_beni: true,
@@ -961,10 +961,10 @@ class BrowserDemoEngine {
               { id: "low", name: "Low" },
               { id: "high", name: "High" },
             ],
-            defaultEffort: "off",
+            defaultEffort: "low",
           },
         ],
-        defaultModel: { provider: DEMO_MODEL.provider, model: DEMO_MODEL.id, reasoningEffort: "off" },
+        defaultModel: { provider: DEMO_MODEL.provider, model: DEMO_MODEL.id, reasoningEffort: "low" },
         model: { provider: DEMO_MODEL.provider, model: DEMO_MODEL.id, reasoningEffort: this.consoleEffort },
         modelError: null,
       } as T);

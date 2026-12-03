@@ -177,6 +177,7 @@ function brainProxyRoutes(daemonUrl) {
       api: "openai-completions",
       baseURL: `${daemonUrl}/api/brain/${id}/v1`,
       apiKeyEnv: "OHMYBENI_OMNI_BRIDGE_TOKEN",
+      reasoning: "low",
       compat: { thinkingFormat },
       models: [
         {
@@ -242,9 +243,9 @@ export async function bootMobileDsh(overrides = {}) {
   loader.builtins.group = Group;
 
   const hasDeepSeekKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
-  const defaultProvider = omniBridgeToken && !hasDeepSeekKey ? "ohmybeni-omni" : "deepseek-official";
+  const defaultProvider = omniBridgeToken && !hasDeepSeekKey ? "bailian" : "deepseek-official";
   const defaultModel =
-    defaultProvider === "ohmybeni-omni" ? "qwen3.8-omni-flash-realtime" : "deepseek-chat";
+    defaultProvider === "bailian" ? "deepseek-v4.1-flash" : "deepseek-flash";
 
   const entries = [
     { id: "timer", name: "@deepseek-ai/cordis-plugin-timer" },
@@ -262,6 +263,7 @@ export async function bootMobileDsh(overrides = {}) {
       name: "@deepseek-ai/dsh-llm-deepseek-api-key",
       config: {
         apiKeyEnv: "DEEPSEEK_API_KEY",
+        reasoningEffort: "low",
       },
     },
     {
@@ -296,6 +298,7 @@ export async function bootMobileDsh(overrides = {}) {
       config: {
         provider: defaultProvider,
         model: defaultModel,
+        reasoningEffort: "low",
       },
     },
 

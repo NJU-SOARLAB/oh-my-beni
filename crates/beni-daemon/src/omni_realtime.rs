@@ -1633,7 +1633,7 @@ impl OmniRealtimeManager {
             .as_ref()
             .and_then(|f| f.worker_reasoning_effort.clone())
             .filter(|e| matches!(e.as_str(), "off" | "low" | "high" | "max"))
-            .unwrap_or_else(|| "off".into());
+            .unwrap_or_else(|| "low".into());
 
         let voice = std::env::var("OHMYBENI_BAILIAN_VOICE")
             .ok()
@@ -6241,7 +6241,7 @@ mod tests {
             tts_voice: "longanwen_v3.1".into(),
             worker_provider: "deepseek-official".into(),
             worker_model: "deepseek-flash".into(),
-            worker_reasoning_effort: "off".into(),
+            worker_reasoning_effort: "low".into(),
             ws_base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime".into(),
             api_key: None,
             voice: "Serena".into(),

@@ -2915,6 +2915,7 @@ async fn post_dsh_embedded_register(
     let dsh_mb = st.dsh.clone();
     tokio::spawn(async move {
         sync_dsh_mailbox_for_cfg(&dsh_mb, &cfg_mb).await;
+        sync_dsh_model_for_cfg(&dsh_mb, &cfg_mb).await;
     });
     let clients = st.core.list_uds_clients().await;
     let status = st.dsh.status(clients).await;

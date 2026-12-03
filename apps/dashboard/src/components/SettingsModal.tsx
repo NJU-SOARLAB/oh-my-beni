@@ -1461,8 +1461,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const activeArchMeta = VOICE_ARCH_CARDS.find((c) => c.id === voiceArch) ?? VOICE_ARCH_CARDS[0];
   const activeEffortMeta =
-    REASONING_EFFORT_OPTIONS.find((e) => e.id === (omni?.worker_reasoning_effort ?? "off")) ??
-    REASONING_EFFORT_OPTIONS[0];
+    REASONING_EFFORT_OPTIONS.find((e) => e.id === (omni?.worker_reasoning_effort ?? "low")) ??
+    REASONING_EFFORT_OPTIONS[1];
 
   const navGroups: Array<{
     group: string;
@@ -3851,7 +3851,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span className="field-label">思考强度（Reasoning Effort）</span>
                             <select
                               disabled={omniBusy || readOnly || demoMode}
-                              value={omni?.worker_reasoning_effort ?? "off"}
+                              value={omni?.worker_reasoning_effort ?? "low"}
                               onChange={(e) =>
                                 void handleOmniPatch({
                                   worker_reasoning_effort: e.target.value as WorkerReasoningEffort,
