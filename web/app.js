@@ -7,6 +7,40 @@
   updateHeader();
   window.addEventListener("scroll", updateHeader, { passive: true });
 
+  // Live demo video play overlay
+  const demoPlayers = Array.from(document.querySelectorAll("[data-demo-player]"));
+  demoPlayers.forEach((stage) => {
+    const video = stage.querySelector("video");
+    const playBtn = stage.querySelector("[data-demo-play]");
+    if (!video || !playBtn) return;
+
+    // Progressive enhancement: hide duplicate native bar until user starts playback
+    video.controls = false;
+
+    const markStarted = () => {
+      video.controls = true;
+      stage.classList.add("is-started");
+    };
+    const markIdle = () => {
+      video.controls = false;
+      stage.classList.remove("is-started");
+    };
+
+    playBtn.addEventListener("click", () => {
+      markStarted();
+      const promise = video.play();
+      if (promise && typeof promise.catch === "function") {
+        promise.catch(() => {
+          video.controls = true;
+        });
+      }
+      video.focus({ preventScroll: true });
+    });
+
+    video.addEventListener("play", markStarted);
+    video.addEventListener("ended", markIdle);
+  });
+
   // Segmented gallery tabs
   const galleryTabs = Array.from(document.querySelectorAll("[data-shot-tab]"));
   const galleryImg = document.getElementById("gallery-image");
@@ -131,6 +165,10 @@
     };
 
     const openLightbox = (trigger) => {
+      demoPlayers.forEach((stage) => {
+        const video = stage.querySelector("video");
+        if (video && !video.paused) video.pause();
+      });
       lastTrigger = trigger;
       galleryMode = trigger.getAttribute("data-zoom-gallery") === "true";
       if (prevBtn) prevBtn.hidden = !galleryMode || galleryTabs.length < 2;

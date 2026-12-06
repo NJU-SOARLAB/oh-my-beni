@@ -19,6 +19,7 @@
         <span>OhMyBeni</span>
       </a>
       <nav class="nav-links" aria-label="主导航">
+        <a class="nav-hide-sm" href="#demo">实机演示</a>
         <a class="nav-hide-sm" href="#architecture">系统架构</a>
         <a class="nav-hide-sm" href="#cockpit">实时界面</a>
         <a class="nav-hide-sm" href="#get-started">下载与构建</a>
@@ -65,7 +66,45 @@
       </div>
     </section>
 
-    <section id="architecture" class="section section-light">
+    <section id="demo" class="section section-light">
+      <div class="container">
+        <div class="section-head">
+          <h2>实机功能演示</h2>
+          <p>真机实景与 iPad 驾驶舱音画同步录制：完整展示全双工语音交互与实时插话打断、DeepSeek 具身智能体视觉看图与闭环移动控制，以及一键切换 iPad 全屏 FPV 驾驶体验。</p>
+        </div>
+
+        <div class="demo-stage" data-demo-player>
+          <video
+            class="demo-video"
+            controls
+            playsinline
+            preload="metadata"
+            poster="../assets/oh-my-beni-demo-01-poster.jpg"
+            aria-label="Oh my beni功能展示一：iPad 驾驶舱与实景音画同步演示视频">
+            <source src="../assets/oh-my-beni-demo-01.mp4" type="video/mp4" />
+            当前浏览器暂不支持内嵌 MP4 播放，可直接<a href="../assets/oh-my-beni-demo-01.mp4">打开或下载视频文件</a>。
+          </video>
+          <button
+            type="button"
+            class="demo-play-overlay"
+            data-demo-play
+            aria-label="播放 Oh my beni功能展示一视频">
+            <span class="demo-play-btn" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8.25 5.625a1.125 1.125 0 0 1 1.693-.972l9.75 5.625a1.125 1.125 0 0 1 0 1.944l-9.75 5.625A1.125 1.125 0 0 1 8.25 16.875V5.625Z" />
+              </svg>
+            </span>
+            <span class="demo-play-label">播放功能展示一 · 1:48</span>
+          </button>
+        </div>
+        <div class="demo-caption">
+          <span>功能展示一 · iPad 端实时驾驶舱与实景音画同步 · 网页轻量版（1080p，含原声）。</span>
+          <a href="../assets/oh-my-beni-demo-01.mp4" target="_blank" rel="noopener">新标签页打开 MP4 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-stone">
       <div class="container">
         <div class="section-head">
           <h2>一套 Rust 底座，原生多端同时在线</h2>
@@ -88,7 +127,7 @@
       </div>
     </section>
 
-    <section id="cockpit" class="section section-stone">
+    <section id="cockpit" class="section section-light">
       <div class="container">
         <div class="section-head">
           <h2>横跨 macOS、iPhone 与 iPad 的实时驾驶舱</h2>
@@ -139,7 +178,7 @@
       </div>
     </section>
 
-    <section id="capabilities" class="section section-light">
+    <section id="capabilities" class="section section-stone">
       <div class="container">
         <div class="section-head">
           <h2>面向真实机器人的工程设计</h2>

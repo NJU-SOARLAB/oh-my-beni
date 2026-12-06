@@ -19,6 +19,7 @@
         <span>OhMyBeni</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
+        <a class="nav-hide-sm" href="#demo">Demo</a>
         <a class="nav-hide-sm" href="#architecture">Architecture</a>
         <a class="nav-hide-sm" href="#cockpit">Cockpit</a>
         <a class="nav-hide-sm" href="#get-started">Download</a>
@@ -65,7 +66,45 @@
       </div>
     </section>
 
-    <section id="architecture" class="section section-light">
+    <section id="demo" class="section section-light">
+      <div class="container">
+        <div class="section-head">
+          <h2>See OhMyBeni in action</h2>
+          <p>Synchronized real-robot capture pairing the iPadOS cockpit with the physical Mondo Beni view—demonstrating full-duplex voice interaction with barge-in, DeepSeek Agent vision and motion tools, and one-tap fullscreen FPV driving.</p>
+        </div>
+
+        <div class="demo-stage" data-demo-player>
+          <video
+            class="demo-video"
+            controls
+            playsinline
+            preload="metadata"
+            poster="./assets/oh-my-beni-demo-01-poster.jpg"
+            aria-label="OhMyBeni Feature Demo 01: Synchronized iPadOS cockpit and real-world robot footage">
+            <source src="./assets/oh-my-beni-demo-01.mp4" type="video/mp4" />
+            Your browser does not support embedded MP4 playback. You can <a href="./assets/oh-my-beni-demo-01.mp4">open or download the video directly</a>.
+          </video>
+          <button
+            type="button"
+            class="demo-play-overlay"
+            data-demo-play
+            aria-label="Play OhMyBeni Feature Demo 01">
+            <span class="demo-play-btn" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8.25 5.625a1.125 1.125 0 0 1 1.693-.972l9.75 5.625a1.125 1.125 0 0 1 0 1.944l-9.75 5.625A1.125 1.125 0 0 1 8.25 16.875V5.625Z" />
+              </svg>
+            </span>
+            <span class="demo-play-label">Watch Demo 01 · 1:48</span>
+          </button>
+        </div>
+        <div class="demo-caption">
+          <span>Demo 01 · Synchronized iPadOS cockpit &amp; real-world camera · Lightweight 1080p web edition with audio.</span>
+          <a href="./assets/oh-my-beni-demo-01.mp4" target="_blank" rel="noopener">Open MP4 directly ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-stone">
       <div class="container">
         <div class="section-head">
           <h2>One Rust core, native apps &amp; every interface unlocked</h2>
@@ -88,7 +127,7 @@
       </div>
     </section>
 
-    <section id="cockpit" class="section section-stone">
+    <section id="cockpit" class="section section-light">
       <div class="container">
         <div class="section-head">
           <h2>Inspect, talk, and drive across macOS, iPhone, and iPad</h2>
@@ -139,7 +178,7 @@
       </div>
     </section>
 
-    <section id="capabilities" class="section section-light">
+    <section id="capabilities" class="section section-stone">
       <div class="container">
         <div class="section-head">
           <h2>Built for real-time reliability</h2>
