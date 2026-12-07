@@ -52,6 +52,61 @@ export interface OdomConfig {
   enable_zupt: boolean;
 }
 
+export interface VibrationPeak {
+  freq_hz: number;
+  amplitude: number;
+  axis: string;
+}
+
+export interface BandEnergy {
+  label: string;
+  min_hz: number;
+  max_hz: number;
+  rms: number;
+}
+
+export interface SignalSpectrum {
+  unit: string;
+  rms: [number, number, number];
+  rms_total: number;
+  peak_to_peak: number;
+  crest_factor: number;
+  amp_x: number[];
+  amp_y: number[];
+  amp_z: number[];
+  amp_total: number[];
+  peaks: VibrationPeak[];
+  bands: BandEnergy[];
+}
+
+export interface ImuChannelReport {
+  id: string;
+  label: string;
+  ready: boolean;
+  fft_len: number;
+  buffered_samples: number;
+  total_samples: number;
+  nominal_hz: number;
+  sample_rate_hz: number;
+  nyquist_hz: number;
+  freq_step_hz: number;
+  dt_median_ms: number;
+  dt_max_ms: number;
+  health: "smooth" | "moderate" | "high" | "warming_up" | string;
+  diagnosis: string;
+  freqs_hz: number[];
+  accel: SignalSpectrum | null;
+  gyro: SignalSpectrum | null;
+}
+
+export interface ImuDiagnosticsReport {
+  batch_count: number;
+  batch_drop_count: number;
+  last_batch_seq: number | null;
+  body: ImuChannelReport;
+  gimbal: ImuChannelReport;
+}
+
 export interface DashboardSnapshot {
   instance_id: string;
   companion_mode: boolean;

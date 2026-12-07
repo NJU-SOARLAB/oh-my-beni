@@ -11,7 +11,7 @@ use beni_protocol::{
 };
 use std::collections::VecDeque;
 
-const MAX_TRAIL_POINTS: usize = 500;
+const MAX_TRAIL_POINTS: usize = 2000;
 
 /// Loadable nonlinear complementary + 3D URDF wheel-legged odometry backend (`id = "wheel_kinematic"`).
 pub struct WheelKinematicModule {

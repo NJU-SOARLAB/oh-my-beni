@@ -145,6 +145,8 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/odom/modules", get(get_odom_modules))
         .route("/api/odom/module", post(post_odom_module))
         .route("/api/odom/external", post(post_odom_external))
+        .route("/api/imu/diagnostics", get(get_imu_diagnostics))
+        .route("/api/imu/diagnostics/reset", post(post_imu_diagnostics_reset))
         .route("/api/video/snapshot", get(get_video_snapshot))
         .route("/api/video/stream", get(get_video_stream))
         .route("/api/video/keyframe", post(post_video_keyframe))
@@ -2709,6 +2711,16 @@ async fn post_video_keyframe(
 async fn get_odom(State(st): State<Arc<AppState>>) -> Json<Value> {
     let odom = st.core.odometry_estimate().await;
     Json(json!({ "ok": true, "data": odom }))
+}
+
+async fn get_imu_diagnostics(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let rep = st.core.imu_diagnostics_report().await;
+    Json(json!({ "ok": true, "data": rep }))
+}
+
+async fn post_imu_diagnostics_reset(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let rep = st.core.reset_imu_diagnostics().await;
+    Json(json!({ "ok": true, "data": rep }))
 }
 
 async fn post_odom_reset(State(st): State<Arc<AppState>>) -> Json<Value> {

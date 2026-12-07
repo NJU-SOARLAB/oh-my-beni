@@ -506,6 +506,7 @@ pub struct BeniCore {
     timeline: RwLock<ConnectionTimeline>,
     tx_scheduler: tokio::sync::Mutex<TxScheduler>,
     odometry: tokio::sync::Mutex<LocalizationHost>,
+    imu_diag: tokio::sync::Mutex<crate::imu_diag::ImuDiagnostics>,
     localization_kind: std::sync::RwLock<LocalizationKind>,
     hms: RwLock<HmsSyncState>,
     mode: RwLock<BodyMode>,
@@ -583,6 +584,7 @@ impl BeniCore {
             }),
             tx_scheduler: tokio::sync::Mutex::new(TxScheduler::default()),
             odometry: tokio::sync::Mutex::new(odom_host),
+            imu_diag: tokio::sync::Mutex::new(crate::imu_diag::ImuDiagnostics::new()),
             localization_kind: std::sync::RwLock::new(initial_kind),
             hms: RwLock::new(HmsSyncState::default()),
             mode: RwLock::new(BodyMode::Ready),
@@ -1234,10 +1236,33 @@ impl BeniCore {
             }
 
             // Feed 100 Hz Body IMU + 50 Hz 7-joint encoders into URDF wheel-legged odometry estimator,
-            // strictly interleaved by device monotonic timestamp `sample_ts_ns` (IMU predict before joint update on tie).
+            // strictly interleaved by device monotonic timestamp `sample_ts_ns` (IMU predict before joint update on tie),
+            // and feed full lossless 100 Hz body + 50 Hz gimbal IMU streams into real-time FFT vibration diagnostics.
             if key == "device/data/robot/sdk_sensor_batch" {
-                let mut odom = self.odometry.lock().await;
-                feed_sensor_batch_interleaved(&mut odom, &dec.data);
+                {
+                    let mut odom = self.odometry.lock().await;
+                    feed_sensor_batch_interleaved(&mut odom, &dec.data);
+                }
+                {
+                    let mut diag = self.imu_diag.lock().await;
+                    if let Some(seq) = dec.data.get("batch_seq").and_then(Value::as_u64) {
+                        diag.record_batch_seq(seq as u32);
+                    }
+                    if let Some(imus) = dec.data.get("body_imu").and_then(Value::as_array) {
+                        for s in imus {
+                            if let Some(sample) = parse_imu_sample(s) {
+                                diag.push_body(sample);
+                            }
+                        }
+                    }
+                    if let Some(gimus) = dec.data.get("gimbal_imu").and_then(Value::as_array) {
+                        for s in gimus {
+                            if let Some(sample) = parse_imu_sample(s) {
+                                diag.push_gimbal(sample);
+                            }
+                        }
+                    }
+                }
             }
 
             // Sync joystick initial islock from first scheduler/status so we never flip stand/fold,
@@ -2916,6 +2941,16 @@ impl BeniCore {
 
     pub async fn odometry_estimate(&self) -> OdomEstimate {
         self.odometry.lock().await.estimate()
+    }
+
+    pub async fn imu_diagnostics_report(&self) -> crate::imu_diag::ImuDiagnosticsReport {
+        self.imu_diag.lock().await.report()
+    }
+
+    pub async fn reset_imu_diagnostics(&self) -> crate::imu_diag::ImuDiagnosticsReport {
+        let mut diag = self.imu_diag.lock().await;
+        diag.reset();
+        diag.report()
     }
 
     pub async fn odom_modules(&self) -> (LocalizationModuleInfo, Vec<LocalizationModuleInfo>) {

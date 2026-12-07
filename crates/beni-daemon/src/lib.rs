@@ -5,6 +5,7 @@ pub mod core;
 pub mod dsh;
 pub mod gatekeeper;
 pub mod http_api;
+pub mod imu_diag;
 pub mod mock_robot;
 pub mod network;
 pub mod omni_realtime;

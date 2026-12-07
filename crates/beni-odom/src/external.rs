@@ -7,7 +7,7 @@ use beni_protocol::{
 };
 use std::collections::VecDeque;
 
-const MAX_TRAIL_POINTS: usize = 500;
+const MAX_TRAIL_POINTS: usize = 2000;
 
 /// Loadable external localization adapter (`id = "external"`).
 /// Accepts poses pushed via `POST /api/odom/external` (or sidecar UDS/ROS2 bridge) without

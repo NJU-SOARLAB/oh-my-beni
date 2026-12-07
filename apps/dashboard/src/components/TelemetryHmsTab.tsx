@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { apiRequest, type DashboardSnapshot, type Ros2StatusSnapshot, type UiRole } from "../api";
 import { Icon, Segmented, Sheet, StatusDot, toneForLevel } from "./ui";
+import { ImuFftCard } from "./ImuFftCard";
 
 interface TelemetryHmsTabProps {
   snap: DashboardSnapshot;
@@ -488,6 +489,9 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
           </div>
         </div>
       </Sheet>
+
+      {/* IMU Real-Time FFT & Vibration Diagnostics */}
+      <ImuFftCard connected={connected} />
 
       {/* ROS 2 DDS Bridge Live Monitor */}
       <Sheet

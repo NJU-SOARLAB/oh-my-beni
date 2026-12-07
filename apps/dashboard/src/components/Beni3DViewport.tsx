@@ -6,6 +6,8 @@ import { useMobilePrefs, useViewportProfile } from "../platformBridge";
 import { BENI_DIM, BENI_THEMES, createBeniRig, type BeniRig } from "../three/beniModel";
 import { Icon, Segmented, type ColorMode } from "./ui";
 
+type CameraMode = "follow" | "overview" | "topdown";
+
 interface Beni3DViewportProps {
   snap: DashboardSnapshot;
   colorMode: ColorMode;
@@ -26,11 +28,23 @@ interface StudioSceneHandles {
   key: THREE.DirectionalLight;
   rim: THREE.DirectionalLight;
   shadowMat: THREE.ShadowMaterial;
-  trailMat: THREE.LineBasicMaterial;
+  trailLineMat: THREE.LineBasicMaterial;
+  trailRibbonMat: THREE.MeshBasicMaterial;
+  originMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  trailTailColor: THREE.Color;
+  trailHeadColor: THREE.Color;
   grid: THREE.GridHelper | null;
 }
 
+const MAX_TRAIL_VERTS = 2048;
+const WORLD_CLAMP_CM = 10_000; // ±100 m sanity guard against invalid spikes
+const GRID_SIZE_CM = 2400; // 24 m × 24 m studio grid
+const GRID_DIVISIONS = 48; // 0.5 m per square
+const GRID_CELL_CM = GRID_SIZE_CM / GRID_DIVISIONS; // 50 cm
+
 function applyStudioTheme(h: StudioSceneHandles, mode: ColorMode) {
+  const prevGridPos = h.grid ? h.grid.position.clone() : new THREE.Vector3(0, 0.02, 0);
   if (h.grid) {
     h.scene.remove(h.grid);
     h.grid.geometry.dispose();
@@ -41,7 +55,7 @@ function applyStudioTheme(h: StudioSceneHandles, mode: ColorMode) {
 
   if (mode === "light") {
     // Daytime: warm ceramic studio — sunlit stone floor, soft terracotta rim
-    h.scene.fog = new THREE.Fog(0xf1ede6, 85, 175);
+    h.scene.fog = new THREE.Fog(0xf1ede6, 220, 720);
     h.hemi.color.setHex(0xfffaf3);
     h.hemi.groundColor.setHex(0xd8d1c4);
     h.hemi.intensity = 1.4;
@@ -51,14 +65,19 @@ function applyStudioTheme(h: StudioSceneHandles, mode: ColorMode) {
     h.rim.intensity = 0.5;
     h.shadowMat.color.setHex(0x1c1917);
     h.shadowMat.opacity = 0.15;
-    h.trailMat.color.setHex(0xcf5c36);
-    const grid = new THREE.GridHelper(240, 24, 0xcbc3b5, 0xe2dcd1);
-    grid.position.y = 0.02;
+    h.trailLineMat.color.setHex(0xcf5c36);
+    h.trailRibbonMat.opacity = 0.72;
+    h.trailTailColor.setHex(0xd6a68d);
+    h.trailHeadColor.setHex(0xd94e28);
+    h.originMat.color.setHex(0x2d7a64);
+    h.haloMat.color.setHex(0xd94e28);
+    const grid = new THREE.GridHelper(GRID_SIZE_CM, GRID_DIVISIONS, 0xc3b9a8, 0xdfd8cc);
+    grid.position.copy(prevGridPos);
     h.scene.add(grid);
     h.grid = grid;
   } else {
     // Nighttime: warm obsidian studio — brighter fill so the ceramic shell stays legible, luminous coral rim
-    h.scene.fog = new THREE.Fog(0x121317, 80, 170);
+    h.scene.fog = new THREE.Fog(0x121317, 220, 720);
     h.hemi.color.setHex(0xf3ede4);
     h.hemi.groundColor.setHex(0x22232a);
     h.hemi.intensity = 1.15;
@@ -68,9 +87,14 @@ function applyStudioTheme(h: StudioSceneHandles, mode: ColorMode) {
     h.rim.intensity = 0.62;
     h.shadowMat.color.setHex(0x000000);
     h.shadowMat.opacity = 0.44;
-    h.trailMat.color.setHex(0xe86b45);
-    const grid = new THREE.GridHelper(240, 24, 0x3d3e48, 0x26272e);
-    grid.position.y = 0.02;
+    h.trailLineMat.color.setHex(0xf47a52);
+    h.trailRibbonMat.opacity = 0.8;
+    h.trailTailColor.setHex(0x4b5568);
+    h.trailHeadColor.setHex(0xf47a52);
+    h.originMat.color.setHex(0x34d399);
+    h.haloMat.color.setHex(0xf47a52);
+    const grid = new THREE.GridHelper(GRID_SIZE_CM, GRID_DIVISIONS, 0x454756, 0x262832);
+    grid.position.copy(prevGridPos);
     h.scene.add(grid);
     h.grid = grid;
   }
@@ -100,12 +124,16 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   const [coat, setCoat] = useState<"white" | "black">("white");
   const [gloss, setGloss] = useState(false);
   const [worldPose, setWorldPose] = useState(true);
+  const [cameraMode, setCameraMode] = useState<CameraMode>("follow");
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const worldPoseRef = useRef(true);
+  const cameraModeRef = useRef<CameraMode>("follow");
+  const cameraGoalRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const earImpulseRef = useRef(0);
 
   snapRef.current = snap;
   worldPoseRef.current = worldPose;
+  cameraModeRef.current = cameraMode;
 
   useEffect(() => {
     rigRef.current?.setColors(BENI_THEMES[coat]);
@@ -118,6 +146,100 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   useEffect(() => {
     if (studioRef.current) applyStudioTheme(studioRef.current, colorMode);
   }, [colorMode]);
+
+  const computeTrailBounds = () => {
+    const odom = snapRef.current.odometry;
+    const at = rigRef.current?.root.position;
+    let minX = 0;
+    let maxX = 0;
+    let minZ = 0;
+    let maxZ = 0;
+    const include = (x: number, z: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    };
+    if (at) include(at.x, at.z);
+    if (odom) {
+      include(
+        THREE.MathUtils.clamp(odom.y * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM),
+        THREE.MathUtils.clamp(odom.x * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM),
+      );
+      for (const p of odom.trail ?? []) {
+        include(
+          THREE.MathUtils.clamp(p.y * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM),
+          THREE.MathUtils.clamp(p.x * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM),
+        );
+      }
+    }
+    return {
+      cx: 0.5 * (minX + maxX),
+      cz: 0.5 * (minZ + maxZ),
+      spanX: maxX - minX,
+      spanZ: maxZ - minZ,
+    };
+  };
+
+  const frameCamera = (mode: CameraMode, instant = false) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    const c = hostRef.current;
+    const aspect = c && c.clientHeight ? c.clientWidth / c.clientHeight : 1.5;
+
+    let pos: THREE.Vector3;
+    let target: THREE.Vector3;
+
+    if (mode === "follow" || compact) {
+      const distScale =
+        (aspect < 1.35 ? Math.min(1.45, 1.35 / Math.max(0.75, aspect)) : 1.0) *
+        (compact ? 1.16 : fill ? 1.12 : 1);
+      const at = rigRef.current?.root.position ?? new THREE.Vector3();
+      pos = new THREE.Vector3(at.x + 20 * distScale, 16.5 * distScale, at.z + 35 * distScale);
+      target = new THREE.Vector3(at.x, 8.6, at.z);
+    } else {
+      const { cx, cz, spanX, spanZ } = computeTrailBounds();
+      const vFov = THREE.MathUtils.degToRad(camera.fov);
+      const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * Math.max(0.6, aspect));
+      const pad = 1.42;
+      const effSpanX = Math.max(spanX + 45, 130);
+      const effSpanZ = Math.max(spanZ + 45, 130);
+      const fitV = (effSpanZ * 0.5 * pad) / Math.tan(vFov * 0.5);
+      const fitH = (effSpanX * 0.5 * pad) / Math.tan(hFov * 0.5);
+      const dist = THREE.MathUtils.clamp(Math.max(fitV, fitH), 140, 1700);
+
+      if (mode === "topdown") {
+        // Slight -Z offset avoids OrbitControls polar singularity while keeping +X forward pointing up on screen
+        pos = new THREE.Vector3(cx, dist, cz - dist * 0.035);
+        target = new THREE.Vector3(cx, 0, cz);
+      } else {
+        // Angled 3/4 bird's-eye overview showing the full trajectory + 3D robot posture
+        pos = new THREE.Vector3(cx + dist * 0.42, dist * 0.72, cz - dist * 0.58);
+        target = new THREE.Vector3(cx, 6, cz);
+      }
+    }
+
+    if (instant) {
+      cameraGoalRef.current = null;
+      camera.position.copy(pos);
+      controls.target.copy(target);
+      controls.update();
+    } else {
+      cameraGoalRef.current = { pos, target };
+    }
+  };
+
+  const handleSelectCameraMode = (next: CameraMode) => {
+    setCameraMode(next);
+    cameraModeRef.current = next;
+    if (next !== "follow" && !worldPoseRef.current) {
+      setWorldPose(true);
+      worldPoseRef.current = true;
+    }
+    frameCamera(next, false);
+  };
 
   useEffect(() => {
     const container = hostRef.current;
@@ -132,7 +254,7 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     // The docked mini tile is roughly square and the hero stage is short: pull back so ears and wheels never clip
     const distScale =
       (aspect < 1.35 ? Math.min(1.45, 1.35 / Math.max(0.75, aspect)) : 1.0) * (compact ? 1.16 : fill ? 1.12 : 1);
-    const camera = new THREE.PerspectiveCamera(34, aspect, 0.5, 250);
+    const camera = new THREE.PerspectiveCamera(34, aspect, 0.5, 6000);
     camera.position.set(20 * distScale, 16.5 * distScale, 35 * distScale);
     cameraRef.current = camera;
 
@@ -165,13 +287,19 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     controls.dampingFactor = 0.08;
     controls.target.set(0, 8.6, 0);
     controls.minDistance = 18;
-    controls.maxDistance = compact ? 96 : 80;
+    controls.maxDistance = compact ? 96 : 2000;
     controls.maxPolarAngle = Math.PI * 0.49;
     // The docked mini tile only orbits — wheel zoom / pan would hijack page scroll on a 220px square
     controls.enableZoom = !compact;
     controls.enablePan = !compact;
     controls.update();
     controlsRef.current = controls;
+
+    // Cancel any programmatic camera tween the instant the user takes manual control
+    const onControlStart = () => {
+      cameraGoalRef.current = null;
+    };
+    controls.addEventListener("start", onControlStart);
 
     const hemi = new THREE.HemisphereLight(0xffffff, 0xd4d4ce, 1.35);
     scene.add(hemi);
@@ -201,17 +329,109 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const maxTrailVerts = 500;
-    const trailBuf = new Float32Array(maxTrailVerts * 3);
+    // ---- Ground trajectory ribbon (visible at any zoom level, unlike 1px WebGL lines) ----
+    const ribbonPosBuf = new Float32Array(MAX_TRAIL_VERTS * 2 * 3);
+    const ribbonColBuf = new Float32Array(MAX_TRAIL_VERTS * 2 * 3);
+    const ribbonIdxBuf = new Uint32Array((MAX_TRAIL_VERTS - 1) * 6);
+    for (let i = 0; i < MAX_TRAIL_VERTS - 1; i++) {
+      const v = i * 2;
+      const o = i * 6;
+      ribbonIdxBuf[o] = v;
+      ribbonIdxBuf[o + 1] = v + 1;
+      ribbonIdxBuf[o + 2] = v + 2;
+      ribbonIdxBuf[o + 3] = v + 1;
+      ribbonIdxBuf[o + 4] = v + 3;
+      ribbonIdxBuf[o + 5] = v + 2;
+    }
+    const ribbonGeo = new THREE.BufferGeometry();
+    ribbonGeo.setAttribute("position", new THREE.BufferAttribute(ribbonPosBuf, 3));
+    ribbonGeo.setAttribute("color", new THREE.BufferAttribute(ribbonColBuf, 3));
+    ribbonGeo.setIndex(new THREE.BufferAttribute(ribbonIdxBuf, 1));
+    ribbonGeo.setDrawRange(0, 0);
+    const trailRibbonMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const trailRibbon = new THREE.Mesh(ribbonGeo, trailRibbonMat);
+    trailRibbon.frustumCulled = false;
+    trailRibbon.visible = false;
+    scene.add(trailRibbon);
+
+    // Crisp center polyline atop the ribbon
+    const trailBuf = new Float32Array(MAX_TRAIL_VERTS * 3);
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute("position", new THREE.BufferAttribute(trailBuf, 3));
     trailGeo.setDrawRange(0, 0);
-    const trailMat = new THREE.LineBasicMaterial({ color: 0xdf482b, transparent: true, opacity: 0.9 });
-    const trailLine = new THREE.Line(trailGeo, trailMat);
+    const trailLineMat = new THREE.LineBasicMaterial({ color: 0xdf482b, transparent: true, opacity: 0.95 });
+    const trailLine = new THREE.Line(trailGeo, trailLineMat);
     trailLine.frustumCulled = false;
+    trailLine.visible = false;
     scene.add(trailLine);
 
-    const handles: StudioSceneHandles = { scene, hemi, key, rim, shadowMat, trailMat, grid: null };
+    // Origin anchor marker at (0, 0) with +X (Three.js +Z) forward tick
+    const originGroup = new THREE.Group();
+    originGroup.position.set(0, 0.32, 0);
+    const originMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const originRingGeo = new THREE.RingGeometry(4.2, 6.2, 32);
+    originRingGeo.rotateX(-Math.PI / 2);
+    originGroup.add(new THREE.Mesh(originRingGeo, originMat));
+    const originDotGeo = new THREE.CircleGeometry(1.8, 20);
+    originDotGeo.rotateX(-Math.PI / 2);
+    originGroup.add(new THREE.Mesh(originDotGeo, originMat));
+    const originArrowGeo = new THREE.BufferGeometry();
+    originArrowGeo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array([0, 0.05, 11.5, -2.6, 0.05, 7.0, 2.6, 0.05, 7.0]), 3),
+    );
+    originGroup.add(new THREE.Mesh(originArrowGeo, originMat));
+    originGroup.visible = false;
+    scene.add(originGroup);
+
+    // Live robot ground halo + heading chevron (stays legible even when zoomed out to 15 m overview)
+    const haloGroup = new THREE.Group();
+    haloGroup.position.set(0, 0.36, 0);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xf47a52,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const haloRingGeo = new THREE.RingGeometry(11.0, 12.8, 36);
+    haloRingGeo.rotateX(-Math.PI / 2);
+    haloGroup.add(new THREE.Mesh(haloRingGeo, haloMat));
+    const haloArrowGeo = new THREE.BufferGeometry();
+    haloArrowGeo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array([0, 0.06, 18.5, -3.8, 0.06, 12.6, 3.8, 0.06, 12.6]), 3),
+    );
+    haloGroup.add(new THREE.Mesh(haloArrowGeo, haloMat));
+    haloGroup.visible = false;
+    scene.add(haloGroup);
+
+    const handles: StudioSceneHandles = {
+      scene,
+      hemi,
+      key,
+      rim,
+      shadowMat,
+      trailLineMat,
+      trailRibbonMat,
+      originMat,
+      haloMat,
+      trailTailColor: new THREE.Color(0x4b5568),
+      trailHeadColor: new THREE.Color(0xf47a52),
+      grid: null,
+    };
     applyStudioTheme(handles, colorMode);
     studioRef.current = handles;
 
@@ -272,9 +492,12 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     let lastRenderMs = 0;
     let rafId = 0;
     let disposed = false;
-    // Chase rig: camera, orbit pivot, key light and shadow catcher travel with Beni so it never drives out of frame
+    // Chase rig: camera, orbit pivot, key light and shadow catcher travel with Beni in Follow mode
     const lastRoot = new THREE.Vector3();
     const travel = new THREE.Vector3();
+    const tmpColor = new THREE.Color();
+    const pathX = new Float32Array(MAX_TRAIL_VERTS);
+    const pathZ = new Float32Array(MAX_TRAIL_VERTS);
     const minFrameMs = powerSave && compact ? 32 : 0;
 
     const OFF_LEDS = new Array<number>(14).fill(0);
@@ -410,28 +633,113 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       rig.headTilt.rotation.x = -curPitch * 0.45;
       rig.spin(curWheelL, curWheelR);
 
+      // Camera distance drives adaptive ribbon width, marker legibility, and far fog
+      const camDist = camera.position.distanceTo(controls.target);
+
       const odom = s.odometry;
-      // The docked mini tile is a centred product shot: stance, tilt and wheels stay live, world travel does not
-      if (isConnected && odom && worldPoseRef.current && !compact) {
-        const tx = THREE.MathUtils.clamp(odom.y * 100, -110, 110);
-        const tz = THREE.MathUtils.clamp(odom.x * 100, -110, 110);
+      const showWorld = isConnected && Boolean(odom) && worldPoseRef.current && !compact;
+      if (showWorld && odom) {
+        const tx = THREE.MathUtils.clamp(odom.y * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM);
+        const tz = THREE.MathUtils.clamp(odom.x * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM);
         rig.root.position.lerp(new THREE.Vector3(tx, 0, tz), alpha);
         rig.root.rotation.y = odom.yaw;
 
+        // Collect trail vertices + append live robot position so ribbon connects seamlessly to Beni
         const pts = odom.trail ?? [];
-        const n = Math.min(pts.length, maxTrailVerts);
-        for (let i = 0; i < n; i++) {
-          trailBuf[i * 3] = THREE.MathUtils.clamp(pts[i].y * 100, -110, 110);
-          trailBuf[i * 3 + 1] = 0.35;
-          trailBuf[i * 3 + 2] = THREE.MathUtils.clamp(pts[i].x * 100, -110, 110);
+        const maxStored = MAX_TRAIL_VERTS - 1;
+        const startIdx = pts.length > maxStored ? pts.length - maxStored : 0;
+        let count = 0;
+        for (let i = startIdx; i < pts.length; i++) {
+          const px = THREE.MathUtils.clamp(pts[i].y * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM);
+          const pz = THREE.MathUtils.clamp(pts[i].x * 100, -WORLD_CLAMP_CM, WORLD_CLAMP_CM);
+          if (count > 0) {
+            const dx = px - pathX[count - 1];
+            const dz = pz - pathZ[count - 1];
+            if (dx * dx + dz * dz < 0.25) continue; // skip sub-5mm duplicates
+          }
+          pathX[count] = px;
+          pathZ[count] = pz;
+          count++;
         }
-        trailGeo.attributes.position.needsUpdate = true;
-        trailGeo.setDrawRange(0, n);
-        trailLine.visible = n >= 2;
+        // Append live interpolated root position as newest tip
+        const rx = rig.root.position.x;
+        const rz = rig.root.position.z;
+        if (count === 0 || (rx - pathX[count - 1]) ** 2 + (rz - pathZ[count - 1]) ** 2 > 0.16) {
+          pathX[count] = rx;
+          pathZ[count] = rz;
+          count++;
+        }
+
+        if (count >= 2) {
+          const halfW = THREE.MathUtils.clamp(camDist * 0.011, 1.3, 5.5);
+          const tailCol = handles.trailTailColor;
+          const headCol = handles.trailHeadColor;
+
+          for (let i = 0; i < count; i++) {
+            const px = pathX[i];
+            const pz = pathZ[i];
+            trailBuf[i * 3] = px;
+            trailBuf[i * 3 + 1] = 0.48;
+            trailBuf[i * 3 + 2] = pz;
+
+            // Smoothed path tangent -> perpendicular normal on XZ plane
+            const i0 = Math.max(0, i - 1);
+            const i1 = Math.min(count - 1, i + 1);
+            let txDir = pathX[i1] - pathX[i0];
+            let tzDir = pathZ[i1] - pathZ[i0];
+            const len = Math.hypot(txDir, tzDir) || 1;
+            txDir /= len;
+            tzDir /= len;
+            const nx = -tzDir * halfW;
+            const nz = txDir * halfW;
+
+            const vOff = i * 6;
+            ribbonPosBuf[vOff] = px - nx;
+            ribbonPosBuf[vOff + 1] = 0.42;
+            ribbonPosBuf[vOff + 2] = pz - nz;
+            ribbonPosBuf[vOff + 3] = px + nx;
+            ribbonPosBuf[vOff + 4] = 0.42;
+            ribbonPosBuf[vOff + 5] = pz + nz;
+
+            const frac = count > 1 ? i / (count - 1) : 1;
+            tmpColor.copy(tailCol).lerp(headCol, Math.pow(frac, 0.75));
+            ribbonColBuf[vOff] = tmpColor.r;
+            ribbonColBuf[vOff + 1] = tmpColor.g;
+            ribbonColBuf[vOff + 2] = tmpColor.b;
+            ribbonColBuf[vOff + 3] = tmpColor.r;
+            ribbonColBuf[vOff + 4] = tmpColor.g;
+            ribbonColBuf[vOff + 5] = tmpColor.b;
+          }
+
+          trailGeo.attributes.position.needsUpdate = true;
+          trailGeo.setDrawRange(0, count);
+          trailLine.visible = true;
+
+          ribbonGeo.attributes.position.needsUpdate = true;
+          ribbonGeo.attributes.color.needsUpdate = true;
+          ribbonGeo.setDrawRange(0, (count - 1) * 6);
+          trailRibbon.visible = true;
+        } else {
+          trailLine.visible = false;
+          trailRibbon.visible = false;
+        }
+
+        // Origin & robot footprint markers scale gracefully when zoomed far out
+        const markerScale = THREE.MathUtils.clamp(camDist / 150, 1.0, 4.2);
+        originGroup.visible = true;
+        originGroup.scale.setScalar(markerScale);
+
+        haloGroup.visible = camDist > 75 || cameraModeRef.current !== "follow";
+        haloGroup.position.set(rx, 0.36, rz);
+        haloGroup.rotation.y = odom.yaw;
+        haloGroup.scale.setScalar(markerScale);
       } else {
         rig.root.position.lerp(new THREE.Vector3(0, 0, 0), alpha);
         rig.root.rotation.y = 0;
         trailLine.visible = false;
+        trailRibbon.visible = false;
+        originGroup.visible = false;
+        haloGroup.visible = false;
       }
 
       if (isConnected) {
@@ -450,15 +758,47 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
         rig.ears[1].rotation.x = rig.EAR_REST;
       }
 
+      // Smooth programmatic camera transition (when user switches Follow / Overview / Top-Down)
+      const goal = cameraGoalRef.current;
+      if (goal) {
+        const camAlpha = 1 - Math.exp(-dt * 7.5);
+        camera.position.lerp(goal.pos, camAlpha);
+        controls.target.lerp(goal.target, camAlpha);
+        if (
+          camera.position.distanceToSquared(goal.pos) < 0.25 &&
+          controls.target.distanceToSquared(goal.target) < 0.25
+        ) {
+          camera.position.copy(goal.pos);
+          controls.target.copy(goal.target);
+          cameraGoalRef.current = null;
+        }
+      }
+
       travel.copy(rig.root.position).sub(lastRoot);
       if (travel.lengthSq() > 0) {
-        camera.position.add(travel);
-        controls.target.add(travel);
+        // Only chase camera in Follow mode (and when not mid-transition)
+        if (cameraModeRef.current === "follow" && !cameraGoalRef.current) {
+          camera.position.add(travel);
+          controls.target.add(travel);
+        }
         lastRoot.copy(rig.root.position);
         floor.position.set(lastRoot.x, 0, lastRoot.z);
         key.position.copy(lastRoot).add(keyOffset);
         key.target.position.copy(lastRoot);
         key.target.updateMatrixWorld();
+      }
+
+      // Snap floor grid in 0.5 m increments around camera target so it never runs out in large rooms
+      if (handles.grid) {
+        const gx = Math.round(controls.target.x / GRID_CELL_CM) * GRID_CELL_CM;
+        const gz = Math.round(controls.target.z / GRID_CELL_CM) * GRID_CELL_CM;
+        handles.grid.position.set(gx, 0.02, gz);
+      }
+
+      // Adapt fog distance to zoom level so full room-scale trajectories remain crisp
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.near = Math.max(180, camDist * 2.4);
+        scene.fog.far = Math.max(600, camDist * 5.8);
       }
 
       rig.update(camera);
@@ -480,11 +820,21 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       cancelAnimationFrame(rafId);
       document.removeEventListener("visibilitychange", onVisibility);
       ro.disconnect();
+      controls.removeEventListener("start", onControlStart);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       controls.dispose();
       trailGeo.dispose();
-      trailMat.dispose();
+      trailLineMat.dispose();
+      ribbonGeo.dispose();
+      trailRibbonMat.dispose();
+      originRingGeo.dispose();
+      originDotGeo.dispose();
+      originArrowGeo.dispose();
+      originMat.dispose();
+      haloRingGeo.dispose();
+      haloArrowGeo.dispose();
+      haloMat.dispose();
       shadowMat.dispose();
       if (handles.grid) {
         handles.grid.geometry.dispose();
@@ -500,16 +850,7 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   }, [height, compact, powerSave]);
 
   const resetCamera = () => {
-    if (!cameraRef.current || !controlsRef.current) return;
-    const c = hostRef.current;
-    const aspect = c && c.clientHeight ? c.clientWidth / c.clientHeight : 1.5;
-    const distScale =
-      (aspect < 1.35 ? Math.min(1.45, 1.35 / Math.max(0.75, aspect)) : 1.0) * (compact ? 1.16 : fill ? 1.12 : 1);
-    // Re-frame around wherever the chase rig currently is
-    const at = rigRef.current?.root.position ?? new THREE.Vector3();
-    cameraRef.current.position.set(at.x + 20 * distScale, 16.5 * distScale, at.z + 35 * distScale);
-    controlsRef.current.target.set(at.x, 8.6, at.z);
-    controlsRef.current.update();
+    frameCamera(cameraModeRef.current, false);
   };
 
   const connected = Boolean(snap.body_state.link?.connected);
@@ -519,7 +860,7 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   const odomNote = odom?.slip_detected ? "打滑" : odom?.stationary ? "静止校准" : odom ? "追踪中" : null;
 
   const stageTitle = connected
-    ? "拖拽旋转 · 滚轮缩放 · 点击头部或耳朵互动"
+    ? "拖拽旋转 · 右键平移 · 滚轮缩放（最远 20m 全景）· 点击头部或耳朵互动"
     : "拖拽旋转 · 滚轮缩放（未连接机器人，静止离线模型）";
 
   if (compact) {
@@ -591,6 +932,9 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
                   <span>
                     航向 <strong>{((odom.yaw * 180) / Math.PI).toFixed(1)}°</strong>
                   </span>
+                  <span>
+                    里程 <strong>{odom.distance_traveled_m.toFixed(2)}m</strong>
+                  </span>
                   {odomNote && (
                     <span style={{ color: odom.slip_detected ? "var(--danger)" : "var(--accent)" }}>{odomNote}</span>
                   )}
@@ -623,6 +967,17 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       {/* Dedicated clean studio toolbar below the canvas — never covers Beni */}
       <div className="stage-toolbar">
         <div className="row">
+          <Segmented<CameraMode>
+            compact
+            ariaLabel="3D 观察视角"
+            value={cameraMode}
+            onChange={handleSelectCameraMode}
+            options={[
+              { value: "follow", label: "聚焦跟随" },
+              { value: "overview", label: "全景轨迹", disabled: !connected },
+              { value: "topdown", label: "顶视地图", disabled: !connected },
+            ]}
+          />
           <Segmented<"white" | "black">
             compact
             ariaLabel="机身涂装"
@@ -650,16 +1005,30 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
             type="button"
             className={`btn btn-sm ${connected && worldPose ? "btn-subtle" : "btn-ghost"}`}
             disabled={!connected}
-            onClick={() => setWorldPose((v) => !v)}
+            onClick={() => {
+              const next = !worldPose;
+              setWorldPose(next);
+              if (!next && cameraMode !== "follow") {
+                setCameraMode("follow");
+                cameraModeRef.current = "follow";
+                frameCamera("follow", false);
+              }
+            }}
           >
-            {!connected ? "轨迹跟踪" : worldPose ? "轨迹跟踪已开" : "轨迹跟踪已关"}
+            {!connected ? "轨迹跟踪" : worldPose ? "轨迹已开" : "轨迹已关"}
           </button>
           <button
             type="button"
             className="btn btn-sm btn-ghost"
             disabled={!connected}
             onClick={() => {
-              void apiRequest("/api/odom/reset", { method: "POST", body: {} }).catch(() => {});
+              void apiRequest("/api/odom/reset", { method: "POST", body: {} })
+                .then(() => {
+                  if (cameraModeRef.current !== "follow") {
+                    setTimeout(() => frameCamera(cameraModeRef.current, false), 120);
+                  }
+                })
+                .catch(() => {});
             }}
           >
             <Icon name="crosshair" size={14} />
@@ -667,7 +1036,7 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
           </button>
           <button type="button" className="btn btn-sm btn-ghost" onClick={resetCamera}>
             <Icon name="refresh" size={14} />
-            重置视角
+            {cameraMode === "follow" ? "重置视角" : "适配轨迹"}
           </button>
         </div>
       </div>

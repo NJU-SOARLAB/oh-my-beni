@@ -30,7 +30,7 @@ use beni_protocol::{
 };
 use std::collections::VecDeque;
 
-const MAX_TRAIL_POINTS: usize = 500;
+const MAX_TRAIL_POINTS: usize = 2000;
 const GRAVITY_Z: f64 = -9.81;
 // 3-DOF chi-squared 99% critical value (slip detection threshold)
 const CHI2_3DOF_99: f64 = 11.345;

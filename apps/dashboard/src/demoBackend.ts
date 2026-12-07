@@ -1163,6 +1163,68 @@ class BrowserDemoEngine {
       this.emit();
       return { ok: true, data: { text } } as T;
     }
+    if (path === "/api/imu/diagnostics" || path === "/api/imu/diagnostics/reset") {
+      const makeChannel = (id: string, label: string, fftLen: number, hz: number) => {
+        const bins = fftLen / 2 + 1;
+        const df = hz / fftLen;
+        const freqs_hz = Array.from({ length: bins }, (_, k) => Number((k * df).toFixed(2)));
+        const mkSpec = (unit: string, peakHz: number, peakAmp: number) => {
+          const amp_x = freqs_hz.map((f, i) => (i === 0 ? 0 : 0.012 + peakAmp * 0.45 * Math.exp(-((f - peakHz) ** 2) / 1.8)));
+          const amp_y = freqs_hz.map((f, i) => (i === 0 ? 0 : 0.01 + peakAmp * 0.35 * Math.exp(-((f - 2.4) ** 2) / 1.2)));
+          const amp_z = freqs_hz.map((f, i) => (i === 0 ? 0 : 0.015 + peakAmp * 0.85 * Math.exp(-((f - peakHz) ** 2) / 1.4)));
+          const amp_total = freqs_hz.map((_, i) => Math.hypot(amp_x[i], amp_y[i], amp_z[i]));
+          return {
+            unit,
+            rms: [peakAmp * 0.35, peakAmp * 0.28, peakAmp * 0.62],
+            rms_total: peakAmp * 0.76,
+            peak_to_peak: peakAmp * 2.4,
+            crest_factor: 2.35,
+            amp_x,
+            amp_y,
+            amp_z,
+            amp_total,
+            peaks: [
+              { freq_hz: peakHz, amplitude: peakAmp, axis: "Z" },
+              { freq_hz: 2.4, amplitude: peakAmp * 0.38, axis: "Y" },
+            ],
+            bands: [
+              { label: "低频摆动", min_hz: 0.5, max_hz: 5.0, rms: peakAmp * 0.25 },
+              { label: "中频共振", min_hz: 5.0, max_hz: hz >= 60 ? 20.0 : 15.0, rms: peakAmp * 0.68 },
+              { label: hz >= 60 ? "高频电机" : "高频抖动", min_hz: hz >= 60 ? 20.0 : 15.0, max_hz: hz * 0.5, rms: peakAmp * 0.14 },
+            ],
+          };
+        };
+        return {
+          id,
+          label,
+          ready: true,
+          fft_len: fftLen,
+          buffered_samples: fftLen,
+          total_samples: fftLen * 12,
+          nominal_hz: hz,
+          sample_rate_hz: hz,
+          nyquist_hz: hz * 0.5,
+          freq_step_hz: df,
+          dt_median_ms: 1000 / hz,
+          dt_max_ms: 1000 / hz + 1.2,
+          health: "smooth",
+          diagnosis: `平稳（加速度 RMS 0.21 m/s²，角速度 RMS 0.08 rad/s） · 主峰 ${id === "body" ? "11.8" : "8.2"} Hz（Z轴 0.28 m/s²，中频腿部/底盘共振）`,
+          freqs_hz,
+          accel: mkSpec("m/s²", id === "body" ? 11.8 : 8.2, 0.28),
+          gyro: mkSpec("rad/s", id === "body" ? 11.8 : 8.2, 0.09),
+        };
+      };
+      return {
+        ok: true,
+        data: {
+          batch_count: 1024,
+          batch_drop_count: 0,
+          last_batch_seq: 1024,
+          body: makeChannel("body", "机身 IMU (100 Hz)", 256, 100),
+          gimbal: makeChannel("gimbal", "云台 IMU (50 Hz)", 128, 50),
+        },
+      } as T;
+    }
     if (path === "/api/odom/reset") {
       const o = this.snap.odometry!;
       o.x = 0;
