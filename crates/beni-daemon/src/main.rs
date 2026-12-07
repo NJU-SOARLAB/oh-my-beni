@@ -341,7 +341,7 @@ async fn run_probe(
     println!("Target: {}:{}", creds.local_ip, creds.port);
 
     let opts = ConnectOptions {
-        enable_stereo: false,
+        enable_stereo: true,
         ..Default::default()
     };
     let sess = BeniClientSession::connect(&creds, opts).await?;

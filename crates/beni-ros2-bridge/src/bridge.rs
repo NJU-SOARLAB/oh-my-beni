@@ -1676,18 +1676,18 @@ async fn publish_snapshot(
         .and_then(|t| t.get("device/data/tracking/target_data"))
         .and_then(|s| s.get("data"));
 
-    // 1. JointState (7 joints)
-    let j0 = batch
+    // 1. JointState (7 joints) — batches are sorted ascending by sample_ts_ns, so `.last()` is freshest
+    let j_latest = batch
         .and_then(|b| b.get("joints"))
         .and_then(Value::as_array)
-        .and_then(|a| a.first());
-    let pos: Vec<f64> = j0
+        .and_then(|a| a.last());
+    let pos: Vec<f64> = j_latest
         .and_then(|j| j.get("position"))
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect())
         .filter(|v: &Vec<f64>| v.len() == 7)
         .unwrap_or_else(|| vec![0.0; 7]);
-    let vel: Vec<f64> = j0
+    let vel: Vec<f64> = j_latest
         .and_then(|j| j.get("velocity"))
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect())
@@ -1711,12 +1711,12 @@ async fn publish_snapshot(
         mon.record_pub(&names.joints, format!("7 joints · yaw {:.2} rad", pos[6]));
     }
 
-    // 2. Body IMU & Gimbal IMU
+    // 2. Body IMU & Gimbal IMU (use newest sample `.last()` in each 25 Hz batch)
     let build_imu = |arr_key: &str, frame_id: &str| -> (Imu, Vector3) {
         let item = batch
             .and_then(|b| b.get(arr_key))
             .and_then(Value::as_array)
-            .and_then(|a| a.first());
+            .and_then(|a| a.last());
         let vec3 = |field: &str| -> Vector3 {
             let a = item.and_then(|i| i.get(field)).and_then(Value::as_array);
             Vector3 {

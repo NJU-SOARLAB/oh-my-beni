@@ -442,14 +442,14 @@ async fn post_settings_credentials(
 
     {
         let mut cfg = st.core.config.write().await;
-        if let Some(stereo) = body.enable_stereo {
-            cfg.enable_stereo = stereo;
-        }
         if let Some(zz) = body.zigzag_robot_status {
             cfg.zigzag_robot_status = zz;
         }
     }
 
+    if let Some(stereo) = body.enable_stereo {
+        st.core.set_enable_stereo(stereo).await;
+    }
     if let Some(sup) = body.suppress_onboard_ego {
         st.core.set_suppress_onboard_ego(sup).await;
     }

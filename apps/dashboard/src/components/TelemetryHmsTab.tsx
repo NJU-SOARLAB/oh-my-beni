@@ -76,8 +76,10 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
   const pmu = snap.topics["device/status/pmu/osd_status"]?.data ?? {};
   const mic = snap.topics["device/status/mic/status"]?.data ?? {};
   const batch = snap.topics["device/data/robot/sdk_sensor_batch"]?.data ?? {};
-  const bodyImu = (batch.body_imu as Array<Record<string, unknown>> | undefined)?.[0];
-  const joints = (batch.joints as Array<Record<string, unknown>> | undefined)?.[0];
+  const bodyImuArr = batch.body_imu as Array<Record<string, unknown>> | undefined;
+  const jointsArr = batch.joints as Array<Record<string, unknown>> | undefined;
+  const bodyImu = bodyImuArr && bodyImuArr.length > 0 ? bodyImuArr[bodyImuArr.length - 1] : undefined;
+  const joints = jointsArr && jointsArr.length > 0 ? jointsArr[jointsArr.length - 1] : undefined;
 
   const doConnect = async (mock: boolean) => {
     setConnecting(true);
@@ -390,8 +392,12 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
               <div className="kv-v mono">{fmtVec(bodyImu?.euler)}</div>
             </div>
             <div className="kv-cell">
-              <div className="kv-k">7 关节编码器位置 (rad)</div>
+              <div className="kv-k">7 关节编码器位置 (rad · L1/L2/LW/R1/R2/RW/GIMY)</div>
               <div className="kv-v mono">{fmtVec(joints?.position, 2)}</div>
+            </div>
+            <div className="kv-cell">
+              <div className="kv-k">7 关节编码器速度 (rad/s)</div>
+              <div className="kv-v mono">{fmtVec(joints?.velocity, 2)}</div>
             </div>
           </div>
         </div>

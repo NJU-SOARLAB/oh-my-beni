@@ -263,6 +263,11 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
     let curYaw = 0;
     let curWheelL = 0;
     let curWheelR = 0;
+    let curL1 = 0.15;
+    let curL2 = 0.65;
+    let curR1 = 0.15;
+    let curR2 = 0.65;
+    let legEncInit = false;
     let lastTime = performance.now();
     let lastRenderMs = 0;
     let rafId = 0;
@@ -293,12 +298,18 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       let targetRoll = 0;
       let targetSwing = 0.82;
       let targetYaw = 0;
+      let useDirectLegEncoders = false;
+      let targetL1 = curL1;
+      let targetL2 = curL2;
+      let targetR1 = curR1;
+      let targetR2 = curR2;
 
       if (!isConnected) {
         // Offline resting state: completely still, powered-off eyes, no fake animations
         rig.setLeds(OFF_LEDS);
         rig.setEyes(0);
         earImpulseRef.current = 0;
+        legEncInit = false;
       } else {
         if (s.led.pixels && s.led.pixels.length === 14) {
           const anyLit = s.led.pixels.some((p) => p !== 0);
@@ -308,10 +319,40 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
         const rstat = s.topics["device/status/robot/status"]?.data ?? {};
         const sched = s.topics["device/status/scheduler/status"]?.data ?? {};
         const batch = s.topics["device/data/robot/sdk_sensor_batch"]?.data ?? {};
-        const joints = (batch.joints as Array<{ position?: number[] }> | undefined)?.[0];
+        const jointsArr = batch.joints as
+          | Array<{ position?: number[]; velocity?: number[]; online_mask?: number }>
+          | undefined;
+        // Batches are sorted ascending by sample_ts_ns; take the newest sample.
+        const joints = jointsArr && jointsArr.length > 0 ? jointsArr[jointsArr.length - 1] : undefined;
+        const onlineMask = Number(joints?.online_mask ?? 0x7f);
+        const hasLegEncoders = Boolean(
+          joints?.position && joints.position.length >= 6 && (onlineMask & 0x3f) === 0x3f,
+        );
+        const hasGimy = Boolean(
+          joints?.position && joints.position.length >= 7 && (onlineMask & 0x40) !== 0,
+        );
 
         const isLocked = Number(sched.is_locked ?? s.joystick.islock ?? 0) === 1;
-        if (isLocked) {
+        if (hasLegEncoders && joints?.position) {
+          useDirectLegEncoders = true;
+          targetL1 = joints.position[0];
+          targetL2 = joints.position[1];
+          targetR1 = joints.position[3];
+          targetR2 = joints.position[4];
+          if (!legEncInit) {
+            curL1 = targetL1;
+            curL2 = targetL2;
+            curR1 = targetR1;
+            curR2 = targetR2;
+            legEncInit = true;
+          }
+          const yL = -BENI_DIM.L1 * Math.sin(targetL1) - BENI_DIM.L2 * Math.cos(targetL1 + targetL2);
+          const yR = -BENI_DIM.L1 * Math.sin(targetR1) - BENI_DIM.L2 * Math.cos(targetR1 + targetR2);
+          targetH = THREE.MathUtils.clamp(BENI_DIM.AXLE_H - 0.5 * (yL + yR), BENI_DIM.BELLY_H, 14.0);
+          targetPitch = isLocked ? 0.04 : THREE.MathUtils.degToRad(Number(rstat.pitch_angle ?? 0) / 10);
+          targetRoll = isLocked ? 0 : THREE.MathUtils.degToRad(Number(rstat.roll_angle ?? 0) / 10);
+          targetSwing = 0;
+        } else if (isLocked) {
           targetH = BENI_DIM.BELLY_H;
           targetSwing = 0.82;
           targetPitch = 0.04;
@@ -323,12 +364,19 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
           targetRoll = THREE.MathUtils.degToRad(Number(rstat.roll_angle ?? 0) / 10);
           targetSwing = 0;
         }
-        targetYaw = THREE.MathUtils.degToRad(Number(rstat.gimbal_angle ?? 0) / 10);
+
+        // Prefer GIMY (relative head yaw encoder) over robot/status.gimbal_angle (world AHRS yaw)
+        // so rotating rig.root by odom.yaw does not double-count body rotation.
+        targetYaw =
+          hasGimy && joints?.position
+            ? joints.position[6]
+            : THREE.MathUtils.degToRad(Number(rstat.gimbal_angle ?? 0) / 10);
 
         const velCms = Number(rstat.velocity ?? 0);
-        if (joints?.position && joints.position.length >= 6) {
-          curWheelL = joints.position[2];
-          curWheelR = joints.position[5];
+        if (hasLegEncoders && joints?.position) {
+          // Open-Beni URDF wheel axis is -Y (right), whereas Three.js wheel axis is +X (left).
+          curWheelL = -joints.position[2];
+          curWheelR = -joints.position[5];
         } else {
           const omega = velCms / BENI_DIM.WHEEL_R;
           curWheelL += omega * dt;
@@ -343,7 +391,21 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       curSwing = THREE.MathUtils.lerp(curSwing, targetSwing, alpha);
       curYaw = THREE.MathUtils.lerp(curYaw, targetYaw, alpha);
 
-      rig.stance({ h: curH, pitch: curPitch, roll: curRoll, swing: curSwing });
+      if (useDirectLegEncoders && rig.legs.length >= 2) {
+        const legAlpha = 1 - Math.exp(-dt * 18);
+        curL1 = THREE.MathUtils.lerp(curL1, targetL1, legAlpha);
+        curL2 = THREE.MathUtils.lerp(curL2, targetL2, legAlpha);
+        curR1 = THREE.MathUtils.lerp(curR1, targetR1, legAlpha);
+        curR2 = THREE.MathUtils.lerp(curR2, targetR2, legAlpha);
+        rig.base.position.y = curH;
+        rig.base.rotation.set(curPitch, 0, curRoll);
+        rig.legs[0].hip.rotation.x = -curL1;
+        rig.legs[0].knee.rotation.x = -curL2;
+        rig.legs[1].hip.rotation.x = -curR1;
+        rig.legs[1].knee.rotation.x = -curR2;
+      } else {
+        rig.stance({ h: curH, pitch: curPitch, roll: curRoll, swing: curSwing });
+      }
       rig.headYaw.rotation.y = curYaw;
       rig.headTilt.rotation.x = -curPitch * 0.45;
       rig.spin(curWheelL, curWheelR);

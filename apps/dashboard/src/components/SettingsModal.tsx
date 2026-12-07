@@ -401,7 +401,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [publicKey, setPublicKey] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [showPriv, setShowPriv] = useState(false);
-  const [enableStereo, setEnableStereo] = useState(false);
+  const [enableStereo, setEnableStereo] = useState(true);
   const [zigzagStatus, setZigzagStatus] = useState(true);
   const [suppressEgo, setSuppressEgo] = useState(true);
   const [egoBusy, setEgoBusy] = useState(false);
@@ -4349,7 +4349,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       on={enableStereo}
                       disabled={readOnly}
                       label="启用双目第二视频轨 (stereo)"
-                      title="默认关闭以匹配单路主摄标准建连；需要双目拼接时开启"
+                      title="默认开启以支持新固件主摄+双目双轨；老固件可关闭（持久保存）"
                       onToggle={() => setEnableStereo((v) => !v)}
                     />
                     <Toggle

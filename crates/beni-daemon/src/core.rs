@@ -193,6 +193,10 @@ impl DaemonConfig {
         let saved_control = std::fs::read_to_string(&control_config_path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let enable_stereo = saved_control
+            .as_ref()
+            .and_then(|v| v.get("enable_stereo").and_then(Value::as_bool))
+            .unwrap_or(true);
         let suppress_onboard_ego = saved_control
             .as_ref()
             .and_then(|v| v.get("suppress_onboard_ego").and_then(Value::as_bool))
@@ -212,7 +216,7 @@ impl DaemonConfig {
             .unwrap_or_else(|| DEFAULT_ROBOT_NAME.to_string());
         Self {
             companion_mode: true,
-            enable_stereo: false,
+            enable_stereo,
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
@@ -248,6 +252,10 @@ impl Default for DaemonConfig {
         let saved_control = std::fs::read_to_string(&control_config_path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let enable_stereo = saved_control
+            .as_ref()
+            .and_then(|v| v.get("enable_stereo").and_then(Value::as_bool))
+            .unwrap_or(true);
         let suppress_onboard_ego = saved_control
             .as_ref()
             .and_then(|v| v.get("suppress_onboard_ego").and_then(Value::as_bool))
@@ -272,7 +280,7 @@ impl Default for DaemonConfig {
             .unwrap_or_else(|| PathBuf::from("SOUL.md"));
         Self {
             companion_mode: true,
-            enable_stereo: false,
+            enable_stereo,
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
@@ -792,10 +800,11 @@ impl BeniCore {
 
     /// Toggle SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
     async fn persist_control_config(&self) {
-        let (path, sup, sway, silent_loop, robot_name) = {
+        let (path, enable_stereo, sup, sway, silent_loop, robot_name) = {
             let cfg = self.config.read().await;
             (
                 cfg.control_config_path.clone(),
+                cfg.enable_stereo,
                 cfg.suppress_onboard_ego,
                 cfg.speech_body_sway,
                 cfg.silent_action_loop,
@@ -806,6 +815,7 @@ impl BeniCore {
             let _ = std::fs::create_dir_all(parent);
         }
         let body = json!({
+            "enable_stereo": enable_stereo,
             "suppress_onboard_ego": sup,
             "speech_body_sway": sway,
             "silent_action_loop": silent_loop,
@@ -814,6 +824,15 @@ impl BeniCore {
         if let Ok(s) = serde_json::to_string_pretty(&body) {
             let _ = std::fs::write(&path, format!("{s}\n"));
         }
+    }
+
+    /// Enable or disable dual-track stereo WebRTC negotiation, persisting to `secrets/control_config.json`.
+    pub async fn set_enable_stereo(&self, enabled: bool) {
+        {
+            let mut cfg = self.config.write().await;
+            cfg.enable_stereo = enabled;
+        }
+        self.persist_control_config().await;
     }
 
     /// Enable or disable SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
@@ -1214,23 +1233,11 @@ impl BeniCore {
                 );
             }
 
-            // Feed 100 Hz Body IMU + 50 Hz 7-joint encoders into URDF wheel-legged odometry estimator!
+            // Feed 100 Hz Body IMU + 50 Hz 7-joint encoders into URDF wheel-legged odometry estimator,
+            // strictly interleaved by device monotonic timestamp `sample_ts_ns` (IMU predict before joint update on tie).
             if key == "device/data/robot/sdk_sensor_batch" {
                 let mut odom = self.odometry.lock().await;
-                if let Some(imus) = dec.data.get("body_imu").and_then(Value::as_array) {
-                    for s in imus {
-                        if let Some(sample) = parse_imu_sample(s) {
-                            odom.update_imu(&sample);
-                        }
-                    }
-                }
-                if let Some(joints) = dec.data.get("joints").and_then(Value::as_array) {
-                    for j in joints {
-                        if let Some(sample) = parse_joint_sample(j) {
-                            odom.update_joints(&sample);
-                        }
-                    }
-                }
+                feed_sensor_batch_interleaved(&mut odom, &dec.data);
             }
 
             // Sync joystick initial islock from first scheduler/status so we never flip stand/fold,
@@ -4362,6 +4369,55 @@ fn parse_joint_sample(v: &Value) -> Option<JointSampleInput> {
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+enum SensorBatchEvent {
+    Imu(ImuSampleInput),
+    Joint(JointSampleInput),
+}
+
+impl SensorBatchEvent {
+    fn sort_key(&self) -> (u64, u8) {
+        match self {
+            Self::Imu(s) => (s.sample_ts_ns, 0),
+            Self::Joint(j) => (j.sample_ts_ns, 1),
+        }
+    }
+}
+
+fn collect_interleaved_sensor_events(
+    data: &serde_json::Map<String, Value>,
+) -> Vec<SensorBatchEvent> {
+    let mut events = Vec::with_capacity(8);
+    if let Some(imus) = data.get("body_imu").and_then(Value::as_array) {
+        for s in imus {
+            if let Some(sample) = parse_imu_sample(s) {
+                events.push(SensorBatchEvent::Imu(sample));
+            }
+        }
+    }
+    if let Some(joints) = data.get("joints").and_then(Value::as_array) {
+        for j in joints {
+            if let Some(sample) = parse_joint_sample(j) {
+                events.push(SensorBatchEvent::Joint(sample));
+            }
+        }
+    }
+    events.sort_by_key(SensorBatchEvent::sort_key);
+    events
+}
+
+fn feed_sensor_batch_interleaved(
+    odom: &mut LocalizationHost,
+    data: &serde_json::Map<String, Value>,
+) {
+    for ev in collect_interleaved_sensor_events(data) {
+        match ev {
+            SensorBatchEvent::Imu(s) => odom.update_imu(&s),
+            SensorBatchEvent::Joint(j) => odom.update_joints(&j),
+        }
+    }
+}
+
 /// Simple safe watch predicate evaluator, e.g. `"battery_soc < 20"` or `"obstacle_cm < 50"`.
 fn eval_watch_expr(expr: &str, digest: &Value) -> bool {
     let parts: Vec<&str> = expr.split_whitespace().collect();
@@ -4794,6 +4850,63 @@ mod led_tests {
         assert_eq!(reset.robot_name, "团子");
         assert!(reset.silent_action_loop);
         assert_eq!(reset.content.trim(), DEFAULT_SOUL_MD.trim());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensor_batch_interleaves_imu_and_joints_chronologically() {
+        let batch = json!({
+            "body_imu": [
+                { "sample_ts_ns": 10_000_000u64, "gyro": [0, 0, 0], "accel": [0, 0, 9.81], "euler": [0, 0, 0], "online": 1 },
+                { "sample_ts_ns": 20_000_000u64, "gyro": [0, 0, 0], "accel": [0, 0, 9.81], "euler": [0, 0, 0], "online": 1 },
+                { "sample_ts_ns": 30_000_000u64, "gyro": [0, 0, 0], "accel": [0, 0, 9.81], "euler": [0, 0, 0], "online": 1 },
+                { "sample_ts_ns": 40_000_000u64, "gyro": [0, 0, 0], "accel": [0, 0, 9.81], "euler": [0, 0, 0], "online": 1 }
+            ],
+            "joints": [
+                { "sample_ts_ns": 20_000_000u64, "position": [0.1, 0.6, 0.0, 0.1, 0.6, 0.0, 0.0], "velocity": [0, 0, 0, 0, 0, 0, 0], "online_mask": 127 },
+                { "sample_ts_ns": 39_500_000u64, "position": [0.1, 0.6, 0.0, 0.1, 0.6, 0.0, 0.0], "velocity": [0, 0, 0, 0, 0, 0, 0], "online_mask": 127 }
+            ]
+        });
+        let events = collect_interleaved_sensor_events(batch.as_object().unwrap());
+        let order: Vec<(&str, u64)> = events
+            .iter()
+            .map(|e| match e {
+                SensorBatchEvent::Imu(s) => ("imu", s.sample_ts_ns),
+                SensorBatchEvent::Joint(j) => ("joint", j.sample_ts_ns),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("imu", 10_000_000),
+                ("imu", 20_000_000),
+                ("joint", 20_000_000),
+                ("imu", 30_000_000),
+                ("joint", 39_500_000),
+                ("imu", 40_000_000),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn enable_stereo_defaults_true_and_persists_across_reload() {
+        let dir = std::env::temp_dir().join(format!(
+            "beni-stereo-cfg-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DaemonConfig::for_data_dir(&dir);
+        assert!(cfg.enable_stereo, "enable_stereo should default to true for new firmware");
+        let core = BeniCore::new(cfg);
+
+        core.set_enable_stereo(false).await;
+        let reloaded_off = DaemonConfig::for_data_dir(&dir);
+        assert!(!reloaded_off.enable_stereo);
+
+        core.set_enable_stereo(true).await;
+        let reloaded_on = DaemonConfig::for_data_dir(&dir);
+        assert!(reloaded_on.enable_stereo);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
