@@ -5,13 +5,13 @@ sourceRevision: 1
 
 # Install & Build Apps (macOS, iOS, iPadOS & Android)
 
-This guide is the recommended starting point for anyone using **Mondo Beni** with OhMyBeni. Starting with **`v0.1.0`**, we recommend running OhMyBeni as a **native app**—giving you the 3D and live-camera HUD cockpit, embedded DeepSeek Harness voice agent, offline wake-word engine, and the 7-page first-launch setup wizard out of the box. On Apple Silicon macOS you can download the prebuilt `v0.1.0` Release directly; for macOS, iPhone, and iPad we maintain proven one-command source builds; and for Android you can paste a ready-made prompt into your coding Agent so it compiles an APK directly on top of the shared Rust FFI and web cockpit.
+This guide is the recommended starting point for anyone using **Mondo Beni** with OhMyBeni. Starting with **`v0.1.1`**, we recommend running OhMyBeni as a **native app**—giving you the 3D and live-camera HUD cockpit, embedded DeepSeek Harness voice agent, offline wake-word engine, and the 7-page first-launch setup wizard out of the box. On Apple Silicon macOS you can download the prebuilt `v0.1.1` Release directly; for macOS, iPhone, and iPad we maintain proven one-command source builds; and for Android you can paste a ready-made prompt into your coding Agent so it compiles an APK directly on top of the shared Rust FFI and web cockpit.
 
 ## Platform Support & Getting Started {#platforms}
 
 ```mermaid
 flowchart LR
-  User["Choose your device"] --> MacRel["macOS Apple Silicon<br/>Download prebuilt v0.1.0 DMG"]
+  User["Choose your device"] --> MacRel["macOS Apple Silicon<br/>Download prebuilt v0.1.1 DMG"]
   User --> MacSrc["macOS Apple Silicon<br/>scripts/macos/build_macos_all.sh"]
   User --> IosSrc["iPhone / iPad<br/>scripts/ios/build_ios_all.sh"]
   User --> AndAgent["Android<br/>Paste prompt into your Coding Agent"]
@@ -23,22 +23,22 @@ flowchart LR
 
 | Platform | Recommended Path | Status | What You Get |
 | --- | --- | --- | --- |
-| **macOS (Apple Silicon, 15.0+)** | Download prebuilt **[`v0.1.0` Release DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**, or build locally | Prebuilt release & proven build script | Self-contained Rust daemon, native ROS 2 DDS bridge, embedded DSH `0.2.2-rc.5`, Sherpa-ONNX offline KWS, VideoToolbox H.265, LAN cockpit sharing |
+| **macOS (Apple Silicon, 15.0+)** | Download prebuilt **[`v0.1.1` Release DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**, or build locally | Prebuilt release & proven build script | Self-contained Rust daemon, native ROS 2 DDS bridge, embedded DSH `0.2.2-rc.5`, Sherpa-ONNX offline KWS, VideoToolbox H.265, LAN cockpit sharing |
 | **iPhone / iPad (iOS / iPadOS 18.0+)** | Build & install from Mac via `scripts/ios/build_ios_all.sh` | Proven build & CLI device deploy | Universal iPhone + iPad dual-stick cockpit, embedded Rust daemon, `NodeMobile` slim DSH, Sherpa-ONNX offline KWS, VideoToolbox H.265 |
 | **Android (13+ / arm64-v8a)** | Clone the repo and send the prompt below to your Coding Agent | Agent-assisted build (reuses shared core) | Reuses `crates/beni-mobile-ffi`, touch-ready `apps/dashboard`, and `packages/dsh-mobile-runtime` |
 | **Linux / CLI Workstation** | Build `beni-daemon` from source (see [Day-1 Hardware Bring-Up](./quickstart.md)) | Proven source build | Headless resident daemon, read-only `probe`, M2 simulator, pure-Rust ROS 2 DDS bridge, and browser cockpit |
 
-## Option 1: Download Prebuilt macOS App (v0.1.0, Out of the Box) {#macos-release}
+## Option 1: Download Prebuilt macOS App (v0.1.1, Out of the Box) {#macos-release}
 
 If you have an **Apple Silicon (M1/M2/M3/M4) Mac** running **macOS 15.0 or later**, you do not need Rust, Xcode, Node.js, or Homebrew—download the self-contained installer from GitHub Releases and launch it directly.
 
-1. Open **[GitHub Releases (`v0.1.0`)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)** (or **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**) and download `OhMyBeni-0.1.0-macOS-arm64.dmg` (plus `OhMyBeni-0.1.0-macOS-arm64.dmg.sha256` if you want to verify integrity).
+1. Open **[GitHub Releases (`v0.1.1`)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.1)** (or **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**) and download `OhMyBeni-0.1.1-macOS-arm64.dmg` (plus `OhMyBeni-0.1.1-macOS-arm64.dmg.sha256` if you want to verify integrity).
 2. *(Optional)* Verify the SHA-256 checksum:
    ```bash
-   shasum -a 256 -c OhMyBeni-0.1.0-macOS-arm64.dmg.sha256
+   shasum -a 256 -c OhMyBeni-0.1.1-macOS-arm64.dmg.sha256
    ```
 3. Double-click the DMG and drag `OhMyBeni.app` into the `Applications` folder.
-4. **Clear the quarantine attribute on first launch (important)**: The `v0.1.0` build is ad-hoc signed and not yet Apple-notarized. macOS Gatekeeper may report that the app is "damaged" or from an unidentified developer until you clear quarantine once in Terminal:
+4. **Clear the quarantine attribute on first launch (important)**: The `v0.1.1` build is ad-hoc signed and not yet Apple-notarized. macOS Gatekeeper may report that the app is "damaged" or from an unidentified developer until you clear quarantine once in Terminal:
    ```bash
    xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
    ```
@@ -121,7 +121,7 @@ Useful options and signing notes:
 
 ## Option 4: Build an Android App with Your Coding Agent {#build-android}
 
-`v0.1.0` does not ship a prebuilt Android APK yet, but all core layers are already decoupled and ready in this repository: the Rust mobile daemon C-FFI (`crates/beni-mobile-ffi/include/beni_mobile.h`), the touch-friendly cockpit (`apps/dashboard/`), the pure-JS embedded DSH runtime (`packages/dsh-mobile-runtime/`), and the Sherpa-ONNX offline KWS models (`scripts/fetch_sherpa_kws.sh`).
+`v0.1.1` does not ship a prebuilt Android APK yet, but all core layers are already decoupled and ready in this repository: the Rust mobile daemon C-FFI (`crates/beni-mobile-ffi/include/beni_mobile.h`), the touch-friendly cockpit (`apps/dashboard/`), the pure-JS embedded DSH runtime (`packages/dsh-mobile-runtime/`), and the Sherpa-ONNX offline KWS models (`scripts/fetch_sherpa_kws.sh`).
 
 To run OhMyBeni on an Android phone or tablet, clone this repository and send the prompt below directly to your preferred Coding Agent (Claude Code, Codex, Antigravity, Cursor, etc.) so it scaffolds and builds an APK mirroring `apps/ios/`:
 
@@ -143,15 +143,15 @@ Add a native Android app under `apps/android/` (Kotlin + Gradle, minSdk 33, `arm
 
 Starting at **`v0.1.0`**, OhMyBeni follows a simple Semantic Versioning workflow:
 
-- **Version numbers**: Tagged as `v<major>.<minor>.<patch>` on `main` (currently `v0.1.0`, matching `Cargo.toml`, `package.json`, and the macOS/iOS `CFBundleShortVersionString`).
+- **Version numbers**: Tagged as `v<major>.<minor>.<patch>` on `main` (currently `v0.1.1`, matching `Cargo.toml`, `package.json`, and the macOS/iOS `CFBundleShortVersionString`).
 - **Release artifacts**: Each tagged release publishes a self-contained macOS Apple Silicon `.dmg` and `.sha256` checksum on [GitHub Releases](https://github.com/NJU-SOARLAB/oh-my-beni/releases), with release history tracked in `CHANGELOG.md` at the repository root.
-- **Verification scope**: `v0.1.0` snapshots the current committed codebase as-is. See [First-Launch Setup status](./quickstart.md#app-onboarding) and [Verification & Known Limitations](../reference/architecture.md#verification) for exact hardware vs. simulation verification boundaries.
+- **Verification scope**: `v0.1.1` snapshots the current committed codebase as-is. See [First-Launch Setup status](./quickstart.md#app-onboarding) and [Verification & Known Limitations](../reference/architecture.md#verification) for exact hardware vs. simulation verification boundaries.
 
 ## Troubleshooting {#troubleshooting}
 
 | Symptom | Likely Cause | Resolution |
 | --- | --- | --- |
-| macOS reports downloaded `OhMyBeni.app` is "damaged" or from an unidentified developer | `v0.1.0` is ad-hoc signed and marked with `com.apple.quarantine` by the browser | Run `xattr -dr com.apple.quarantine /Applications/OhMyBeni.app` in Terminal and reopen |
+| macOS reports downloaded `OhMyBeni.app` is "damaged" or from an unidentified developer | `v0.1.1` is ad-hoc signed and marked with `com.apple.quarantine` by the browser | Run `xattr -dr com.apple.quarantine /Applications/OhMyBeni.app` in Terminal and reopen |
 | macOS app cannot reach Beni on the LAN | Local Network permission denied, firewall blocking UDP 1024, or active VPN | Enable OhMyBeni under **System Settings → Privacy & Security → Local Network** and disable VPN |
 | Local macOS build cannot find static OpenSSL 3 | Homebrew `openssl@3` missing or `OPENSSL_DIR` misconfigured | Run `brew install openssl@3 opus pkg-config cmake` and re-run `bash scripts/macos/build_macos_all.sh` |
 | iOS build fails with missing signing certificate or unavailable Bundle ID | No Apple ID in Xcode Accounts, or personal Apple ID collides with `com.soarlab.ohmybeni` | Sign in under Xcode Settings → Accounts; pass `--team <TEAM_ID>` and customize the Bundle ID in `scripts/ios/generate_xcodeproj.py` and `deploy_ios_devices.sh` |

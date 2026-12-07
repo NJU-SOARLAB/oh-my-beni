@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0%20macOS-f05a32?style=flat-square" alt="Release v0.1.0 macOS"></a>
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.1%20macOS-f05a32?style=flat-square" alt="Release v0.1.1 macOS"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-LGPL--3.0-147d70?style=flat-square" alt="License: LGPL-3.0"></a>
   <a href="https://www.soar-lab.org/oh-my-beni/zh/"><img src="https://img.shields.io/badge/Website-OhMyBeni-0f172a?style=flat-square" alt="项目主页"></a>
   <a href="https://www.soar-lab.org/oh-my-beni/docs/"><img src="https://img.shields.io/badge/Docs-VitePress-2563eb?style=flat-square" alt="工程文档站"></a>
@@ -25,7 +25,7 @@
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
   <b>简体中文</b> &nbsp;·&nbsp;
-  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>下载 Release（macOS v0.1.0）</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>下载 Release（macOS v0.1.1）</b></a> &nbsp;·&nbsp;
   <a href="#2-build-by-your-own自行编译-iphone--ipad--macos--android">Build by Your Own</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/zh/">项目主页</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/docs/">文档站</a>
@@ -39,17 +39,17 @@ Beni 官方固件同一时间只允许连一个局域网 SDK 客户端。我们�
 
 ---
 
-## 下载与安装（`v0.1.0`）
+## 下载与安装（`v0.1.1`）
 
-优先推荐直接从 **GitHub Releases** 下载开箱即用的 **macOS 预编译 App（`v0.1.0`）**；其他平台或需定制源码时按下方 **Build by Your Own** 路径自行编译。完整图文说明见 **[安装与多端构建指南](https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html)**。
+优先推荐直接从 **GitHub Releases** 下载开箱即用的 **macOS 预编译 App（`v0.1.1`）**；其他平台或需定制源码时按下方 **Build by Your Own** 路径自行编译。完整图文说明见 **[安装与多端构建指南](https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html)**。
 
 ### 1. 直接下载预编译 Release（macOS Apple Silicon · 开箱即用）
 
-- **GitHub Releases**：**[https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**（`v0.1.0`）
-- **DMG 直链下载**：**[`OhMyBeni-0.1.0-macOS-arm64.dmg`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg)**（[`.sha256`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg.sha256)）—— 面向 Apple Silicon（`arm64`）、macOS 15.0+ 的零依赖自包含安装包，内置 Rust 守护进程、ROS 2 DDS、便携 Node.js、DSH `0.2.2-rc.5`、离线唤醒与 7 页新手引导。
+- **GitHub Releases**：**[https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**（`v0.1.1`）
+- **DMG 直链下载**：**[`OhMyBeni-0.1.1-macOS-arm64.dmg`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.1/OhMyBeni-0.1.1-macOS-arm64.dmg)**（[`.sha256`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.1/OhMyBeni-0.1.1-macOS-arm64.dmg.sha256)）—— 面向 Apple Silicon（`arm64`）、macOS 15.0+ 的零依赖自包含安装包，内置 Rust 守护进程、ROS 2 DDS、便携 Node.js、DSH `0.2.2-rc.5`、离线唤醒与 7 页新手引导。
 
-1. 打开 `OhMyBeni-0.1.0-macOS-arm64.dmg`，将 `OhMyBeni.app` 拖入 `Applications`。
-2. `v0.1.0` 为 ad-hoc 签名（暂未做 Apple 公证），首次打开前在终端执行一次去隔离命令：
+1. 打开 `OhMyBeni-0.1.1-macOS-arm64.dmg`，将 `OhMyBeni.app` 拖入 `Applications`。
+2. `v0.1.1` 为 ad-hoc 签名（暂未做 Apple 公证），首次打开前在终端执行一次去隔离命令：
    ```bash
    xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
    ```
@@ -91,7 +91,7 @@ npm install
 
 #### Android（复制提示词交给你的 Coding Agent 编译）
 
-`v0.1.0` 暂未预编译 Android APK，但底层 Rust FFI（`crates/beni-mobile-ffi`）、触屏驾驶舱（`apps/dashboard`）与纯 JS 嵌入式 DSH（`packages/dsh-mobile-runtime`）已就绪。克隆仓库后，直接把以下提示词发给你的 Coding Agent（Claude Code、Codex、Antigravity、Cursor 等）即可：
+`v0.1.1` 暂未预编译 Android APK，但底层 Rust FFI（`crates/beni-mobile-ffi`）、触屏驾驶舱（`apps/dashboard`）与纯 JS 嵌入式 DSH（`packages/dsh-mobile-runtime`）已就绪。克隆仓库后，直接把以下提示词发给你的 Coding Agent（Claude Code、Codex、Antigravity、Cursor 等）即可：
 
 ```text
 请在本 OhMyBeni 仓库中新增 `apps/android/` 原生 Android（Kotlin + Gradle，minSdk 33 / arm64-v8a）应用并编译出可安装的 APK（如果检测到已通过 adb 连接的安卓设备，顺便执行 `adb install -r` 安装）。请严格复用仓库现有跨平台底座，不要重写核心协议与前端：
@@ -184,7 +184,7 @@ TMPDIR=/tmp make verify
 
 | 路径 | 语言 | 说明 |
 | --- | --- | --- |
-| [`apps/macos`](apps/macos) | Swift / AppKit | 独立自包含 macOS Apple Silicon 应用（发布为 `v0.1.0` DMG），内置 Rust 守护进程、ROS 2、便携 Node.js DSH、离线唤醒与 VideoToolbox |
+| [`apps/macos`](apps/macos) | Swift / AppKit | 独立自包含 macOS Apple Silicon 应用（发布为 `v0.1.1` DMG），内置 Rust 守护进程、ROS 2、便携 Node.js DSH、离线唤醒与 VideoToolbox |
 | [`apps/ios`](apps/ios) | Swift / SwiftUI | 通用 iPhone & iPad 应用（iOS / iPadOS 18.0+），内置 `BeniMobile.xcframework`、`NodeMobile.xcframework`、离线唤醒与 VideoToolbox |
 | [`apps/dashboard`](apps/dashboard) | TypeScript / React | 响应式 3D 与 HUD 驾驶舱、7 页新手引导、ROS 2 实时监控与 89 主题协议实验室 |
 | [`crates/beni-mobile-ffi`](crates/beni-mobile-ffi) | Rust / C-FFI | 跨平台嵌入式守护进程 C-FFI 库（`include/beni_mobile.h`），驱动 macOS、iOS/iPadOS 与 Android 构建 |
@@ -203,7 +203,7 @@ TMPDIR=/tmp make verify
 
 ---
 
-## 当前实测状态（`v0.1.0`）
+## 当前实测状态（`v0.1.1`）
 
 | 模块 | 仿真与自动化测试 | 真机实测状态 |
 | --- | --- | --- |
@@ -211,9 +211,9 @@ TMPDIR=/tmp make verify
 | G8a 主摄 H.265 实时解码与 MJPEG 视频流 | 通过 | **真机已测通**（`960×720 @ 60 fps`） |
 | 新手引导与单密钥 Token Plan 大脑 / ASR / TTS | 通过 | 引导流程已通过验收；非 DeepSeek 方案真机完整语音对话与 iPhone/iPad 真机引导待实测 |
 | G7 语音播报、分层语音交互与纯 Rust AEC | 通过 | 语音交互已跑通；跨设备回声消除持续调优中 |
-| 15 维 ESKF 轮足里程计（`crates/beni-odom`） | 通过（MuJoCo 4.0 10 场景） | 真机编码器极性与轮径标定待现场复核 |
+| 15 维 ESKF 轮足里程计（`crates/beni-odom`）与 100 Hz IMU FFT | 通过（MuJoCo 4.0 10 场景 + FFT 单测） | **真机已验证**（固件 `hex:1a0c0301`，50 Hz 7 关节编码器 + 100 Hz IMU 交错，默认极性 `cos=+0.993`）；真值对照精标待后续迭代 |
 | 纯 Rust ROS 2 DDS 桥接（36 路话题） | 通过（ROS 2 Humble 14/14 双向） | 真机只读遥测已通；物理运动下行与 RViz2 图像待现场确认 |
-| G8b 双目拼接流（`version=2`）与 SEI | 离线单测通过 | 当前内测固件 `version=2` 返回 `ret_code=2`，待固件开放 |
+| G8b 双目拼接流（`version=2`）与 SEI | 离线单测通过 | **真机已测通**（固件 `hex:1a0c0301`，`640×960 @ 30 fps`，左右眼 SEI 同步 ~20 μs 且与 IMU/编码器同源单调时钟） |
 
 > **安全提醒**：做真机运动测试前请把机器人放在空旷地面，并由监护人拿好 **物理遥控器**——它是唯一真正独立于网络的硬件急停。切勿提交 `secrets/` 目录下的任何文件。
 
@@ -221,7 +221,7 @@ TMPDIR=/tmp make verify
 
 ## 版本发布、项目主页与文档
 
-- **最新版本**：**[OhMyBeni `v0.1.0`（macOS Apple Silicon DMG）](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** · 变更记录见 [`CHANGELOG.md`](CHANGELOG.md)
+- **最新版本**：**[OhMyBeni `v0.1.1`（macOS Apple Silicon DMG）](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** · 变更记录见 [`CHANGELOG.md`](CHANGELOG.md)
 - **项目主页**：**[soar-lab.org/oh-my-beni/zh/](https://www.soar-lab.org/oh-my-beni/zh/)**
 - **工程文档站**：**[soar-lab.org/oh-my-beni/docs/](https://www.soar-lab.org/oh-my-beni/docs/)**
   - [安装与多端构建指南（macOS Release、iPhone/iPad、Android Agent 提示词）](https://www.soar-lab.org/oh-my-beni/docs/guide/apps.html)

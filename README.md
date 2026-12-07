@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0%20macOS-f05a32?style=flat-square" alt="Release v0.1.0 macOS"></a>
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.1%20macOS-f05a32?style=flat-square" alt="Release v0.1.1 macOS"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-LGPL--3.0-147d70?style=flat-square" alt="License: LGPL-3.0"></a>
   <a href="https://www.soar-lab.org/oh-my-beni/"><img src="https://img.shields.io/badge/Website-OhMyBeni-0f172a?style=flat-square" alt="Project Website"></a>
   <a href="https://www.soar-lab.org/oh-my-beni/docs/en/"><img src="https://img.shields.io/badge/Docs-VitePress-2563eb?style=flat-square" alt="Documentation"></a>
@@ -25,7 +25,7 @@
 <p align="center">
   <b>English</b> &nbsp;·&nbsp;
   <a href="README.zh.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>Download Release (macOS v0.1.0)</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>Download Release (macOS v0.1.1)</b></a> &nbsp;·&nbsp;
   <a href="#2-build-by-your-own-iphone--ipad--macos--android">Build by Your Own</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/">Project Website</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/docs/en/">Docs</a>
@@ -39,17 +39,17 @@ Beni's stock firmware permits only one LAN SDK session at a time. OhMyBeni puts 
 
 ---
 
-## Download & Install (`v0.1.0`)
+## Download & Install (`v0.1.1`)
 
-Start with the **prebuilt macOS Release (`v0.1.0`)** out of the box, or **build by your own** for iPhone, iPad, macOS, Android, or Linux. Full step-by-step documentation lives in the **[Install & Build Apps Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)**.
+Start with the **prebuilt macOS Release (`v0.1.1`)** out of the box, or **build by your own** for iPhone, iPad, macOS, Android, or Linux. Full step-by-step documentation lives in the **[Install & Build Apps Guide](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)**.
 
 ### 1. Download Prebuilt Release (macOS Apple Silicon · Out of the Box)
 
-- **GitHub Releases**: **[https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** (`v0.1.0`)
-- **Direct DMG Download**: **[`OhMyBeni-0.1.0-macOS-arm64.dmg`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg)** ([`.sha256`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.0/OhMyBeni-0.1.0-macOS-arm64.dmg.sha256)) — Apple Silicon (`arm64`), macOS 15.0+, self-contained (bundles Rust daemon, ROS 2 DDS, portable Node.js, DeepSeek Harness `0.2.2-rc.5`, offline KWS & 7-page onboarding wizard; zero Homebrew/toolchain install needed).
+- **GitHub Releases**: **[https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** (`v0.1.1`)
+- **Direct DMG Download**: **[`OhMyBeni-0.1.1-macOS-arm64.dmg`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.1/OhMyBeni-0.1.1-macOS-arm64.dmg)** ([`.sha256`](https://github.com/NJU-SOARLAB/oh-my-beni/releases/download/v0.1.1/OhMyBeni-0.1.1-macOS-arm64.dmg.sha256)) — Apple Silicon (`arm64`), macOS 15.0+, self-contained (bundles Rust daemon, ROS 2 DDS, portable Node.js, DeepSeek Harness `0.2.2-rc.5`, offline KWS & 7-page onboarding wizard; zero Homebrew/toolchain install needed).
 
-1. Open `OhMyBeni-0.1.0-macOS-arm64.dmg` and drag `OhMyBeni.app` to `Applications`.
-2. Because `v0.1.0` is ad-hoc signed (not Apple-notarized yet), clear Gatekeeper quarantine once in Terminal before launching:
+1. Open `OhMyBeni-0.1.1-macOS-arm64.dmg` and drag `OhMyBeni.app` to `Applications`.
+2. Because `v0.1.1` is ad-hoc signed (not Apple-notarized yet), clear Gatekeeper quarantine once in Terminal before launching:
    ```bash
    xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
    ```
@@ -91,7 +91,7 @@ npm install
 
 #### Android (Send This Prompt to Your Coding Agent)
 
-We do not publish a prebuilt Android APK in `v0.1.0`, but the shared Rust FFI (`crates/beni-mobile-ffi`), responsive cockpit (`apps/dashboard`), and embedded DSH runtime (`packages/dsh-mobile-runtime`) are already ready. Clone the repo and paste this prompt into your Coding Agent (Claude Code, Codex, Antigravity, Cursor, etc.):
+We do not publish a prebuilt Android APK in `v0.1.1`, but the shared Rust FFI (`crates/beni-mobile-ffi`), responsive cockpit (`apps/dashboard`), and embedded DSH runtime (`packages/dsh-mobile-runtime`) are already ready. Clone the repo and paste this prompt into your Coding Agent (Claude Code, Codex, Antigravity, Cursor, etc.):
 
 ```text
 Add a native Android app under `apps/android/` (Kotlin + Gradle, minSdk 33, `arm64-v8a`) in this OhMyBeni repository and compile an installable APK (if an Android device is connected via `adb`, also install it with `adb install -r`). Reuse the existing cross-platform core rather than rewriting protocol or UI code:
@@ -184,7 +184,7 @@ TMPDIR=/tmp make verify
 
 | Path | Language | What's Inside |
 | --- | --- | --- |
-| [`apps/macos`](apps/macos) | Swift / AppKit | Standalone Apple Silicon macOS App (`v0.1.0` prebuilt DMG) embedding Rust daemon, ROS 2 DDS, portable Node.js DSH, KWS & VideoToolbox |
+| [`apps/macos`](apps/macos) | Swift / AppKit | Standalone Apple Silicon macOS App (`v0.1.1` prebuilt DMG) embedding Rust daemon, ROS 2 DDS, portable Node.js DSH, KWS & VideoToolbox |
 | [`apps/ios`](apps/ios) | Swift / SwiftUI | Universal iPhone & iPad App (iOS / iPadOS 18.0+) embedding `BeniMobile.xcframework`, `NodeMobile.xcframework`, KWS & VideoToolbox |
 | [`apps/dashboard`](apps/dashboard) | TypeScript / React | Responsive 3D & HUD cockpit, 7-page onboarding wizard, ROS 2 monitor, and 89-topic Protocol Lab |
 | [`crates/beni-mobile-ffi`](crates/beni-mobile-ffi) | Rust / C-FFI | Shared embedded daemon C-FFI library (`include/beni_mobile.h`) powering macOS, iOS/iPadOS, and Android builds |
@@ -203,7 +203,7 @@ TMPDIR=/tmp make verify
 
 ---
 
-## Hardware Verification Status (`v0.1.0`)
+## Hardware Verification Status (`v0.1.1`)
 
 | Area | Automated / Sim | Real Mondo Beni Hardware |
 | --- | --- | --- |
@@ -211,9 +211,9 @@ TMPDIR=/tmp make verify
 | G8a Main Camera H.265 Decode & Live MJPEG | Passing | **Verified** (`960×720 @ 60 fps`) |
 | Onboarding Wizard & One-Key Token Plan Brain/ASR/TTS | Passing | Onboarding accepted; full spoken robot conversation for non-DeepSeek presets & iPhone/iPad onboarding pending |
 | G7 Speaker TTS, Dual-Brain Voice & Pure-Rust AEC | Passing | Voice loop live; cross-device AEC edge tuning ongoing |
-| 15-State ESKF Odometry (`crates/beni-odom`) | Passing (10 MuJoCo 4.0 scenes) | Field encoder sign & tire radius calibration pending |
+| 15-State ESKF Odometry (`crates/beni-odom`) & 100 Hz IMU FFT | Passing (10 MuJoCo 4.0 scenes + FFT unit tests) | **Verified** on firmware `hex:1a0c0301` (50 Hz 7-joint encoders + 100 Hz IMU interleaved, default signs `cos=+0.993`); ground-truth calibration ongoing |
 | Pure-Rust ROS 2 DDS Bridge (36 Topics) | Passing (ROS 2 Humble 14/14 bidirectional) | Real-robot read-only verified; live motion & RViz2 check pending |
-| G8b Binocular Stereo (`version=2`) & SEI | Passing (offline RBSP tests) | Current beta firmware returns `ret_code=2` for `version=2` |
+| G8b Binocular Stereo (`version=2`) & SEI | Passing (offline RBSP tests) | **Verified** on firmware `hex:1a0c0301` (`640×960 @ 30 fps`, ~20 μs L/R SEI sync, shared `CLOCK_MONOTONIC`) |
 
 > **Safety reminder**: Before driving on real hardware, put Beni on an open floor and keep the **physical radio controller** in hand—it is the only true out-of-band E-stop. Never commit files under `secrets/`.
 
@@ -221,7 +221,7 @@ TMPDIR=/tmp make verify
 
 ## Releases, Website & Documentation
 
-- **Latest Release**: **[OhMyBeni `v0.1.0` (macOS Apple Silicon DMG)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** · Release notes & history in [`CHANGELOG.md`](CHANGELOG.md)
+- **Latest Release**: **[OhMyBeni `v0.1.1` (macOS Apple Silicon DMG)](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)** · Release notes & history in [`CHANGELOG.md`](CHANGELOG.md)
 - **Project Website**: **[soar-lab.org/oh-my-beni](https://www.soar-lab.org/oh-my-beni/)**
 - **Documentation (`docs/site`)**: **[soar-lab.org/oh-my-beni/docs/en/](https://www.soar-lab.org/oh-my-beni/docs/en/)**
   - [Install & Build Apps (macOS Release, iPhone/iPad, Android Agent Prompt)](https://www.soar-lab.org/oh-my-beni/docs/en/guide/apps.html)

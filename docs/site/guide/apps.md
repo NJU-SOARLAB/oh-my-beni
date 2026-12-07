@@ -5,13 +5,13 @@ sourceRevision: 1
 
 # 安装与多端构建指南（macOS / iPhone / iPad / Android）
 
-本指南面向希望直接上手控制 **Mondo Beni** 的所有用户与开发者。当前版本为 **`v0.1.0`**，推荐优先使用**原生 App** 体验完整的 3D 与实景 HUD 驾驶舱、内嵌 DeepSeek Harness 语音智能体、离线关键词唤醒以及首次启动 7 页配置向导：macOS（Apple Silicon）可直接下载预编译 Release 开箱即用；macOS、iPhone 与 iPad 均已具备端到端的一键源码编译路径；Android 则推荐直接把下文提示词发给你的 Coding Agent，让 Agent 复用仓库现有的 Rust FFI 与前端底座为你编译安装 APK。
+本指南面向希望直接上手控制 **Mondo Beni** 的所有用户与开发者。当前版本为 **`v0.1.1`**，推荐优先使用**原生 App** 体验完整的 3D 与实景 HUD 驾驶舱、内嵌 DeepSeek Harness 语音智能体、离线关键词唤醒以及首次启动 7 页配置向导：macOS（Apple Silicon）可直接下载预编译 Release 开箱即用；macOS、iPhone 与 iPad 均已具备端到端的一键源码编译路径；Android 则推荐直接把下文提示词发给你的 Coding Agent，让 Agent 复用仓库现有的 Rust FFI 与前端底座为你编译安装 APK。
 
 ## 平台支持与获取方式 {#platforms}
 
 ```mermaid
 flowchart LR
-  User["选择你的设备"] --> MacRel["macOS Apple Silicon<br/>下载 v0.1.0 预编译 DMG"]
+  User["选择你的设备"] --> MacRel["macOS Apple Silicon<br/>下载 v0.1.1 预编译 DMG"]
   User --> MacSrc["macOS Apple Silicon<br/>scripts/macos/build_macos_all.sh"]
   User --> IosSrc["iPhone / iPad<br/>scripts/ios/build_ios_all.sh"]
   User --> AndAgent["Android<br/>复制提示词交给 Coding Agent 编译"]
@@ -23,22 +23,22 @@ flowchart LR
 
 | 平台 | 推荐获取方式 | 构建状态 | 内置能力 |
 | --- | --- | --- | --- |
-| **macOS（Apple Silicon，15.0+）** | 直接下载 **[`v0.1.0` Release DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**，或本地脚本编译 | 预编译发布 & 现成编译路径 | 自包含 Rust 守护进程、原生 ROS 2 DDS 桥接、内嵌 DSH `0.2.2-rc.5`、Sherpa-ONNX 离线唤醒、VideoToolbox H.265、局域网多端访问 |
+| **macOS（Apple Silicon，15.0+）** | 直接下载 **[`v0.1.1` Release DMG](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**，或本地脚本编译 | 预编译发布 & 现成编译路径 | 自包含 Rust 守护进程、原生 ROS 2 DDS 桥接、内嵌 DSH `0.2.2-rc.5`、Sherpa-ONNX 离线唤醒、VideoToolbox H.265、局域网多端访问 |
 | **iPhone / iPad（iOS / iPadOS 18.0+）** | 使用 Mac 运行 `scripts/ios/build_ios_all.sh` 自行编译并直装真机 | 现成编译与 CLI 直装路径 | 通用单包支持 iPhone + iPad 双摇杆驾驶舱、内嵌 Rust 守护进程、`NodeMobile` 精简 DSH、Sherpa-ONNX 离线唤醒、VideoToolbox H.265 |
 | **Android（13+ / arm64-v8a）** | 克隆仓库后，把下方提示词发给你的 Coding Agent 自动编译 APK | Agent 辅助编译（复用共享底座） | 直接复用 `crates/beni-mobile-ffi`、`apps/dashboard` 触屏界面与 `packages/dsh-mobile-runtime` |
 | **Linux / 命令行开发机** | 源码编译 `beni-daemon`（见 [Day-1 真机 Bring-up 手册](./quickstart.md)） | 现成源码编译路径 | 无界面常驻守护进程、只读探针 `probe`、M2 仿真器、纯 Rust ROS 2 DDS 桥接与浏览器驾驶舱 |
 
-## 方式一：直接下载预编译 macOS App（v0.1.0，开箱即用） {#macos-release}
+## 方式一：直接下载预编译 macOS App（v0.1.1，开箱即用） {#macos-release}
 
 如果你使用 **Apple Silicon（M1/M2/M3/M4）Mac** 且系统为 **macOS 15.0 及以上**，无需安装 Rust、Xcode、Node.js 或 Homebrew 依赖，直接从 GitHub Releases 下载独立安装包即可运行。
 
-1. 前往 **[GitHub Releases（`v0.1.0`）](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.0)**（或随时访问 **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**）下载 `OhMyBeni-0.1.0-macOS-arm64.dmg`（可选同时下载 `OhMyBeni-0.1.0-macOS-arm64.dmg.sha256`）。
+1. 前往 **[GitHub Releases（`v0.1.1`）](https://github.com/NJU-SOARLAB/oh-my-beni/releases/tag/v0.1.1)**（或随时访问 **[Latest Release](https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest)**）下载 `OhMyBeni-0.1.1-macOS-arm64.dmg`（可选同时下载 `OhMyBeni-0.1.1-macOS-arm64.dmg.sha256`）。
 2. （可选）校验安装包完整性：
    ```bash
-   shasum -a 256 -c OhMyBeni-0.1.0-macOS-arm64.dmg.sha256
+   shasum -a 256 -c OhMyBeni-0.1.1-macOS-arm64.dmg.sha256
    ```
 3. 双击打开 DMG，将 `OhMyBeni.app` 拖入右侧 `Applications`（应用程序）文件夹。
-4. **首次打开去除隔离属性（重要）**：`v0.1.0` 预编译包使用 ad-hoc 签名，尚未经过 Apple 公证（Notarization）。从浏览器下载后直接双击可能会看到「已损坏，无法打开」或「无法验证开发者」提示，在终端执行一次以下命令即可正常打开：
+4. **首次打开去除隔离属性（重要）**：`v0.1.1` 预编译包使用 ad-hoc 签名，尚未经过 Apple 公证（Notarization）。从浏览器下载后直接双击可能会看到「已损坏，无法打开」或「无法验证开发者」提示，在终端执行一次以下命令即可正常打开：
    ```bash
    xattr -dr com.apple.quarantine /Applications/OhMyBeni.app
    ```
@@ -120,7 +120,7 @@ bash scripts/ios/build_ios_all.sh
 
 ## 方式四：Android App（发一段提示词给你的 Coding Agent） {#build-android}
 
-`v0.1.0` 暂未预编译 Android APK，但仓库已经把跨平台核心能力全部抽离就绪：纯 Rust 移动端守护库与 C-FFI（`crates/beni-mobile-ffi/include/beni_mobile.h`）、触屏响应式 Web 驾驶舱（`apps/dashboard/`）、纯 JS 嵌入式 DSH 运行时（`packages/dsh-mobile-runtime/`）以及 Sherpa-ONNX 离线唤醒模型（`scripts/fetch_sherpa_kws.sh`）。
+`v0.1.1` 暂未预编译 Android APK，但仓库已经把跨平台核心能力全部抽离就绪：纯 Rust 移动端守护库与 C-FFI（`crates/beni-mobile-ffi/include/beni_mobile.h`）、触屏响应式 Web 驾驶舱（`apps/dashboard/`）、纯 JS 嵌入式 DSH 运行时（`packages/dsh-mobile-runtime/`）以及 Sherpa-ONNX 离线唤醒模型（`scripts/fetch_sherpa_kws.sh`）。
 
 如果你需要在 Android 手机或平板上使用 OhMyBeni，只需克隆本仓库，然后把下面这段提示词直接发给你常用的 Coding Agent（如 Claude Code、Codex、Antigravity、Cursor 等），让 Agent 参考 `apps/ios/` 为你搭建并编译安装 Android APK：
 
@@ -142,15 +142,15 @@ bash scripts/ios/build_ios_all.sh
 
 OhMyBeni 从 **`v0.1.0`** 起采用轻量的语义化版本管理：
 
-- **版本号规范**：遵循 `v<major>.<minor>.<patch>`（当前为 `v0.1.0`，与 `Cargo.toml`、`package.json`、macOS/iOS `CFBundleShortVersionString` 保持一致）。
-- **发版内容**：每个正式版本在 `main` 上打带注释的 Git Tag（如 `v0.1.0`），并在 [GitHub Releases](https://github.com/NJU-SOARLAB/oh-my-beni/releases) 发布可开箱使用的预编译 macOS Apple Silicon DMG 镜像与 `.sha256` 校验文件；变更记录维护在仓库根目录的 `CHANGELOG.md`。
-- **端侧实测边界**：`v0.1.0` 冻结了当前已提交的全部功能；各模块在真机与仿真上的具体验证边界与待人工验收项见 [Day-1 真机 Bring-up 手册](./quickstart.md#app-onboarding) 与 [系统架构与设计](../reference/architecture.md#verification)。
+- **版本号规范**：遵循 `v<major>.<minor>.<patch>`（当前为 `v0.1.1`，与 `Cargo.toml`、`package.json`、macOS/iOS `CFBundleShortVersionString` 保持一致）。
+- **发版内容**：每个正式版本在 `main` 上打带注释的 Git Tag（如 `v0.1.1`），并在 [GitHub Releases](https://github.com/NJU-SOARLAB/oh-my-beni/releases) 发布可开箱使用的预编译 macOS Apple Silicon DMG 镜像与 `.sha256` 校验文件；变更记录维护在仓库根目录的 `CHANGELOG.md`。
+- **端侧实测边界**：`v0.1.1` 冻结了当前已提交的全部功能；各模块在真机与仿真上的具体验证边界与待人工验收项见 [Day-1 真机 Bring-up 手册](./quickstart.md#app-onboarding) 与 [系统架构与设计](../reference/architecture.md#verification)。
 
 ## 出了问题怎么办 {#troubleshooting}
 
 | 现象 | 可能原因 | 处理方法 |
 | --- | --- | --- |
-| macOS 双击 DMG 安装的 App 提示「已损坏」或「无法验证开发者」 | `v0.1.0` 预编译包为 ad-hoc 签名，被浏览器打上了 `com.apple.quarantine` 隔离标记 | 在终端执行 `xattr -dr com.apple.quarantine /Applications/OhMyBeni.app` 后重新打开 |
+| macOS 双击 DMG 安装的 App 提示「已损坏」或「无法验证开发者」 | `v0.1.1` 预编译包为 ad-hoc 签名，被浏览器打上了 `com.apple.quarantine` 隔离标记 | 在终端执行 `xattr -dr com.apple.quarantine /Applications/OhMyBeni.app` 后重新打开 |
 | macOS App 无法发现或连接局域网里的 Beni | 系统局域网权限未开启、防火墙拦截 UDP 1024，或开启了全局 VPN | 在「系统设置 → 隐私与安全性 → 局域网」允许 OhMyBeni；暂时关闭 VPN 后重试 |
 | macOS 自行编译提示找不到 OpenSSL 静态库 | 未安装 Homebrew `openssl@3` 或 `OPENSSL_DIR` 指向错误 | 执行 `brew install openssl@3 opus pkg-config cmake` 后重跑 `bash scripts/macos/build_macos_all.sh` |
 | iOS 编译提示缺少签名证书或 Bundle ID 不可用 | Xcode 未登录 Apple ID，或免费个人账号与默认 Bundle ID `com.soarlab.ohmybeni` 冲突 | 在 Xcode Settings → Accounts 登录账号；按需传 `--team <TEAM_ID>` 并修改 `scripts/ios/generate_xcodeproj.py` 与 `deploy_ios_devices.sh` 中的 Bundle ID |

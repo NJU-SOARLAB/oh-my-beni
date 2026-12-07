@@ -4,13 +4,13 @@ layout: home
 hero:
   name: OhMyBeni
   text: Open-Source Docs for Mondo Beni
-  tagline: Download the ready-to-run macOS App (v0.1.0) or build natively for iPhone, iPad, macOS, and Android—one cross-platform Rust core unifying live camera HUD, 3D cockpit, full-duplex voice agents, and native ROS 2.
+  tagline: Download the ready-to-run macOS App (v0.1.1) or build natively for iPhone, iPad, macOS, and Android—one cross-platform Rust core unifying live camera HUD, 3D cockpit, full-duplex voice agents, and native ROS 2.
   image:
     src: /logo.png
     alt: OhMyBeni Logo
   actions:
     - theme: brand
-      text: Download macOS App (v0.1.0)
+      text: Download macOS App (v0.1.1)
       link: https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest
     - theme: alt
       text: Build Yourself (iOS / iPadOS / macOS / Android)
@@ -24,7 +24,7 @@ hero:
 
 features:
   - title: Prebuilt Mac App & Multi-Platform Builds
-    details: Apple Silicon macOS ships as a self-contained v0.1.0 DMG bundling Rust daemon, ROS 2, DSH 0.2.2-rc.5, and onboarding; iPhone/iPad and macOS have one-command scripts, and Android builds via a ready-to-copy Agent prompt.
+    details: Apple Silicon macOS ships as a self-contained v0.1.1 DMG bundling Rust daemon, ROS 2, DSH 0.2.2-rc.5, and onboarding; iPhone/iPad and macOS have one-command scripts, and Android builds via a ready-to-copy Agent prompt.
   - title: One Rust Daemon, Many Clients
     details: beni-daemon owns Beni's sole LAN SDK slot and handles TLS 1.3 PSK, Zenoh, WebRTC H.265, 50 Hz driving, and safety guards so your apps, agent, and ROS 2 nodes work together.
   - title: Full-Duplex Voice, Offline KWS & Fast Stop
@@ -80,7 +80,7 @@ features:
 
 <div class="sd-grid">
   <a class="sd-card" href="./guide/apps.html">
-    <strong>1. Install &amp; Build Apps (v0.1.0) →</strong>
+    <strong>1. Install &amp; Build Apps (v0.1.1) →</strong>
     <span>Download the out-of-the-box macOS Release, build iPhone / iPad / macOS apps via proven scripts, or copy the prompt for your Coding Agent to build Android.</span>
   </a>
   <a class="sd-card" href="./guide/quickstart.html">

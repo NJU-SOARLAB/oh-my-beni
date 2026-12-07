@@ -1,6 +1,6 @@
 {
   "name": "@ohmybeni/dashboard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "LGPL-3.0-or-later",
   "description": "Voice-First Companion Monitor & 89-Topic MONDO Beni SDK Debug Dashboard",
   "private": true,
@@ -12,7 +12,7 @@
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
-    "@ohmybeni/protocol-ts": "0.1.0",
+    "@ohmybeni/protocol-ts": "0.1.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "three": "^0.174.0"

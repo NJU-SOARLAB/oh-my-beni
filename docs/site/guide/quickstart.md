@@ -5,7 +5,7 @@ sourceRevision: 6
 
 # Day-1 真机 Bring-up 手册（G0–G10）
 
-本手册面向首次拿到 Mondo Beni 真机的开发者，按 **G0 到 G10** 十一个可检验步骤，依次完成局域网配对鉴权、Zenoh/WebRTC 建连、遥测解码、**通过 SDK 播报语音（G7）**、视频预览（G8）与安全慢速驾驶（G10）。如果你希望直接开箱使用，建议先阅读 [安装与多端构建指南](./apps.md#platforms) 下载预编译的 **macOS App（`v0.1.0`）**，或按平台自行编译 iPhone / iPad / macOS / Android 应用，再回到本页的 [App 首次配置引导](#app-onboarding)。目前 **G1–G8a 已在真机上实测跑通**，建连与视频解码的实测排坑细节另见 [真机建连与视频预览排坑手册](../reference/connection-pitfalls.md)。
+本手册面向首次拿到 Mondo Beni 真机的开发者，按 **G0 到 G10** 十一个可检验步骤，依次完成局域网配对鉴权、Zenoh/WebRTC 建连、遥测解码、**通过 SDK 播报语音（G7）**、视频预览（G8）与安全慢速驾驶（G10）。如果你希望直接开箱使用，建议先阅读 [安装与多端构建指南](./apps.md#platforms) 下载预编译的 **macOS App（`v0.1.1`）**，或按平台自行编译 iPhone / iPad / macOS / Android 应用，再回到本页的 [App 首次配置引导](#app-onboarding)。目前 **G1–G8a 已在真机上实测跑通**，建连与视频解码的实测排坑细节另见 [真机建连与视频预览排坑手册](../reference/connection-pitfalls.md)。
 
 ## 你将学会
 
@@ -29,7 +29,7 @@ sourceRevision: 6
 
 ## 用 App 引导完成首次配置 {#app-onboarding}
 
-安装预编译 macOS App（`v0.1.0`）或自行编译 iPhone / iPad / macOS 应用（详见 [安装与多端构建指南](./apps.md#macos-release)）后，首次启动时会自动打开 7 页新手引导，把上面的局域网配对，以及 G7 之后语音对话和 Agent 所需的模型密钥按顺序配完。引导完成或点击「跳过引导」后，完成标记会直接保存在原生 `UserDefaults`（`ohmybeni.onboardingDone`）中——这是因为内嵌 `beni-daemon` 在 `8765` 端口被占用时会退避到临时端口，网页 `localStorage` 会随来源变化而重置。之后随时可在「设置」右上角点击「新手引导」重新打开；浏览器版 Dashboard 不会自动弹出，需要时在地址后追加 `?onboarding=1`。
+安装预编译 macOS App（`v0.1.1`）或自行编译 iPhone / iPad / macOS 应用（详见 [安装与多端构建指南](./apps.md#macos-release)）后，首次启动时会自动打开 7 页新手引导，把上面的局域网配对，以及 G7 之后语音对话和 Agent 所需的模型密钥按顺序配完。引导完成或点击「跳过引导」后，完成标记会直接保存在原生 `UserDefaults`（`ohmybeni.onboardingDone`）中——这是因为内嵌 `beni-daemon` 在 `8765` 端口被占用时会退避到临时端口，网页 `localStorage` 会随来源变化而重置。之后随时可在「设置」右上角点击「新手引导」重新打开；浏览器版 Dashboard 不会自动弹出，需要时在地址后追加 `?onboarding=1`。
 
 | 引导页 | 要做的事 | 对应本手册 |
 | --- | --- | --- |

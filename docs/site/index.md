@@ -4,13 +4,13 @@ layout: home
 hero:
   name: OhMyBeni
   text: Mondo Beni 开源开发文档
-  tagline: 下载开箱即用的 macOS 预编译 App（v0.1.0），或按平台自行编译 iPhone / iPad / macOS / Android 应用——一套跨平台 Rust 底座同时接通实景 HUD、3D 驾驶舱、全双工语音智能体与原生 ROS 2。
+  tagline: 下载开箱即用的 macOS 预编译 App（v0.1.1），或按平台自行编译 iPhone / iPad / macOS / Android 应用——一套跨平台 Rust 底座同时接通实景 HUD、3D 驾驶舱、全双工语音智能体与原生 ROS 2。
   image:
     src: /logo.png
     alt: OhMyBeni Logo
   actions:
     - theme: brand
-      text: 下载 macOS App (v0.1.0)
+      text: 下载 macOS App (v0.1.1)
       link: https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest
     - theme: alt
       text: 自行编译（iPhone / iPad / macOS / Android）
@@ -24,7 +24,7 @@ hero:
 
 features:
   - title: 预编译 Mac App & 多端原生构建
-    details: macOS Apple Silicon 提供开箱即用的 v0.1.0 预编译 DMG，内置 Rust 守护进程、ROS 2、DSH 0.2.2-rc.5 与首次启动引导；iPhone/iPad 与 macOS 均有现成编译脚本，Android 可直接把提示词发给 Coding Agent 编译。
+    details: macOS Apple Silicon 提供开箱即用的 v0.1.1 预编译 DMG，内置 Rust 守护进程、ROS 2、DSH 0.2.2-rc.5 与首次启动引导；iPhone/iPad 与 macOS 均有现成编译脚本，Android 可直接把提示词发给 Coding Agent 编译。
   - title: 一个 Rust 后台，多端同时在线
     details: beni-daemon 独占机器人的局域网端口，统一管好 TLS 1.3 PSK、Zenoh、WebRTC H.265、50 Hz 摇杆和安全保护，App 驾驶舱、AI 智能体和 ROS 2 不再互抢连接。
   - title: 全双工语音、离线唤醒与快停打断
@@ -80,7 +80,7 @@ features:
 
 <div class="sd-grid">
   <a class="sd-card" href="./guide/apps.html">
-    <strong>1. 安装与多端构建指南（v0.1.0）→</strong>
+    <strong>1. 安装与多端构建指南（v0.1.1）→</strong>
     <span>下载开箱即用的 macOS Release，按现成路径自行编译 iPhone / iPad / macOS App，或复制提示词让 Coding Agent 编译 Android APK。</span>
   </a>
   <a class="sd-card" href="./guide/quickstart.html">

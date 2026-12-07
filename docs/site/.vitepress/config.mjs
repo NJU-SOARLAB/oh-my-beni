@@ -63,7 +63,7 @@ export default withMermaid(defineConfig({
         nav: [
           { text: '项目主页', link: `${SITE_BASE}zh/`, target: '_self' },
           { text: '安装与构建', link: '/guide/apps' },
-          { text: 'macOS Release (v0.1.0)', link: 'https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest' },
+          { text: 'macOS Release (v0.1.1)', link: 'https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest' },
           { text: '真机 Bring-up', link: '/guide/quickstart' },
           { text: 'ROS 2 指南', link: '/guide/ros2' },
           { text: '系统架构', link: '/reference/architecture' },
@@ -84,7 +84,7 @@ export default withMermaid(defineConfig({
         nav: [
           { text: 'Project Home', link: `${SITE_BASE}`, target: '_self' },
           { text: 'Install & Build', link: '/en/guide/apps' },
-          { text: 'macOS Release (v0.1.0)', link: 'https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest' },
+          { text: 'macOS Release (v0.1.1)', link: 'https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest' },
           { text: 'Bring-Up', link: '/en/guide/quickstart' },
           { text: 'ROS 2 Guide', link: '/en/guide/ros2' },
           { text: 'Architecture', link: '/en/reference/architecture' },

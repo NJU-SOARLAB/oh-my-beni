@@ -1,6 +1,6 @@
 {
   "name": "@ohmybeni/dsh-mobile-runtime",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Slim pure-JS DeepSeek Harness (Cordis + @deepseek-ai/dsh-* 0.2.2-rc.5 + @ohmybeni/clawspine-beni) runtime for embedded iOS NodeMobile (--jitless)",
