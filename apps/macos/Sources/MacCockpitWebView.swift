@@ -1,4 +1,5 @@
 import AppKit
+import GameController
 import SwiftUI
 import WebKit
 import os.log
@@ -90,6 +91,7 @@ struct MacCockpitWebView: NSViewRepresentable {
             hasDeepSeekApiKey: \(hasKey),
             onboardingDone: \(onboardingDone),
             systemTtsVoice: \(sysVoiceJson),
+            gamepad: null,
             capabilities: {
               hardwareVideoDecoder: true,
               nativeAudioCapture: true,
@@ -153,6 +155,7 @@ struct MacCockpitWebView: NSViewRepresentable {
 
         context.coordinator.loadedUrl = url
         context.coordinator.lastReloadNonce = reloadNonce
+        context.coordinator.startGamepadBridge(webView: webView)
         webView.load(URLRequest(url: url))
         return webView
     }
@@ -171,6 +174,7 @@ struct MacCockpitWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopGamepadBridge()
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "ohmybeni")
         nsView.navigationDelegate = nil
         nsView.uiDelegate = nil
@@ -182,9 +186,110 @@ struct MacCockpitWebView: NSViewRepresentable {
         private let logger = Logger(subsystem: "com.soarlab.ohmybeni.macos", category: "WebView")
         var loadedUrl: URL?
         var lastReloadNonce: Int = 0
+        private weak var webView: WKWebView?
+        private var gamepadTimer: Timer?
+        private var gamepadObservers: [NSObjectProtocol] = []
+        private var lastGamepadJson: String = ""
 
         init(_ parent: MacCockpitWebView) {
             self.parent = parent
+        }
+
+        // MARK: - Native GameController.framework Bridge (Bluetooth / USB Gamepads)
+
+        func startGamepadBridge(webView: WKWebView) {
+            self.webView = webView
+            stopGamepadBridge()
+            self.webView = webView
+            GCController.shouldMonitorBackgroundEvents = false
+
+            let nc = NotificationCenter.default
+            let onConnect = nc.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncGamepadTimer()
+                    self?.pushGamepadState(force: true)
+                }
+            }
+            let onDisconnect = nc.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncGamepadTimer()
+                    self?.pushGamepadState(force: true)
+                }
+            }
+            gamepadObservers = [onConnect, onDisconnect]
+            syncGamepadTimer()
+            pushGamepadState(force: true)
+        }
+
+        func stopGamepadBridge() {
+            gamepadTimer?.invalidate()
+            gamepadTimer = nil
+            let nc = NotificationCenter.default
+            for obs in gamepadObservers {
+                nc.removeObserver(obs)
+            }
+            gamepadObservers.removeAll()
+        }
+
+        private func syncGamepadTimer() {
+            if GCController.controllers().isEmpty {
+                gamepadTimer?.invalidate()
+                gamepadTimer = nil
+                return
+            }
+            if gamepadTimer == nil {
+                gamepadTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.pushGamepadState(force: false)
+                    }
+                }
+            }
+        }
+
+        private func pushGamepadState(force: Bool) {
+            guard let webView else { return }
+            let payload: [String: Any]
+            if let ctrl = GCController.current ?? GCController.controllers().first,
+               let gp = ctrl.extendedGamepad {
+                let q: (Float) -> Double = { Double((Double($0) * 1000.0).rounded() / 1000.0) }
+                payload = [
+                    "connected": true,
+                    "id": ctrl.vendorName ?? ctrl.productCategory,
+                    "source": "native",
+                    "lx": q(gp.leftThumbstick.xAxis.value),
+                    "ly": q(gp.leftThumbstick.yAxis.value),
+                    "rx": q(gp.rightThumbstick.xAxis.value),
+                    "ry": q(gp.rightThumbstick.yAxis.value),
+                    "lt": q(gp.leftTrigger.value),
+                    "rt": q(gp.rightTrigger.value),
+                    "a": gp.buttonA.isPressed,
+                    "b": gp.buttonB.isPressed,
+                    "x": gp.buttonX.isPressed,
+                    "y": gp.buttonY.isPressed,
+                    "lb": gp.leftShoulder.isPressed,
+                    "rb": gp.rightShoulder.isPressed,
+                    "dpadUp": gp.dpad.up.isPressed,
+                    "dpadDown": gp.dpad.down.isPressed,
+                    "dpadLeft": gp.dpad.left.isPressed,
+                    "dpadRight": gp.dpad.right.isPressed,
+                    "menu": gp.buttonMenu.isPressed,
+                ]
+            } else {
+                payload = ["connected": false, "id": "", "source": "native"]
+            }
+
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            if !force && json == lastGamepadJson { return }
+            lastGamepadJson = json
+            webView.evaluateJavaScript(
+                "if(window.__OHMYBENI_NATIVE__){window.__OHMYBENI_NATIVE__.gamepad=\(json);}",
+                completionHandler: nil
+            )
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            pushGamepadState(force: true)
         }
 
         // MARK: - WKScriptMessageHandler

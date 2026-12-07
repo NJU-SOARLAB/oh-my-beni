@@ -11,6 +11,7 @@ import {
   type StandRequest,
   type UiRole,
 } from "../api";
+import { useGamepadDrive } from "../hooks/useGamepadDrive";
 import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
 import type { VoiceQuickMicController } from "../hooks/useVoiceQuickMic";
 import {
@@ -71,7 +72,7 @@ const POSTURE_ORDER: Record<PostureState, number> = { stowed: 0, crouch: 1, stan
 
 /** How long an optimistic posture tap outranks live telemetry, so rapid taps chain crisply. */
 const POSTURE_GRACE_MS = 1400;
-const INTENT_PERIOD_MS = 100;
+const INTENT_PERIOD_MS = 50;
 /** On-screen keycaps drive gentler than the physical keyboard. */
 const POINTER_DRIVE_SCALE = 0.6;
 
@@ -80,16 +81,27 @@ const HOLD_KEYS = new Set([...MOVE_KEYS, "KeyI", "KeyJ", "KeyK", "KeyL", "Shift"
 const TAP_KEYS = new Set(["Space", "KeyC"]);
 
 const JUMP_LOCKED_MSG = "安全锁开启中，已限制跳跃（点击顶栏「安全锁」解锁后可跳）";
-const STOWED_DRIVE_MSG = "按 Space 从收纳启动站起";
+const STOWED_DRIVE_MSG = "按 Space / 手柄 A 从收纳启动站起";
+const GAMEPAD_LEGEND_MSG =
+  "手柄：左摇杆移动 · 右摇杆云台/转向 · A/↑ 起跳 · B/↓ 蹲趴 · RT/RB 加速 · LT/LB 慢速 · Y 切视角 · X 预览 · Menu 急停";
 
 function normalizeKey(code: string): string {
-  return code === "ShiftLeft" || code === "ShiftRight" ? "Shift" : code;
+  if (code === "ShiftLeft" || code === "ShiftRight") return "Shift";
+  if (code === "ArrowUp") return "KeyW";
+  if (code === "ArrowDown") return "KeyS";
+  if (code === "ArrowLeft") return "KeyA";
+  if (code === "ArrowRight") return "KeyD";
+  return code;
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   const tag = el?.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
+}
+
+function hasOpenModal(): boolean {
+  return Boolean(document.querySelector('[role="dialog"], .modal-backdrop'));
 }
 
 function postureFromSnap(snap: DashboardSnapshot): PostureState {
@@ -486,6 +498,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const [driveMode, setDriveMode] = useState<number>(1);
   const [controlOrientation, setControlOrientation] = useState<number>(2);
   const [kbdActive, setKbdActive] = useState(false);
+  const kbdUserMutedRef = useRef(false);
   const [pressed, setPressed] = useState<ReadonlySet<string>>(() => new Set());
   const [stickBoost, setStickBoost] = useState(false);
   const [jumping, setJumping] = useState(false);
@@ -828,28 +841,36 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   }, [hudDrivingOpen, closeDrivingHud]);
 
   /**
-   * Combined FPS dual-stick + keyboard vector:
-   * - Left stick: movement (forward/backward + fallback steering when right stick X is idle)
-   * - Right stick: FPS direction/look (turns robot heading + pans/tilts gimbal)
+   * Combined FPS dual-stick + keyboard + hardware gamepad vector:
+   * - Left stick / WASD / Arrow keys: movement (forward/backward + steering)
+   * - Right stick / IJKL: FPS direction/look (turns robot heading + pans/tilts gimbal)
    */
   const intentVector = (): JoystickIntent => {
     const w = (code: string) =>
       kbdKeysRef.current.has(code) ? 1 : ptrKeysRef.current.has(code) ? POINTER_DRIVE_SCALE : 0;
-    const mergeAxis = (k: number, s: number) =>
-      Math.max(-1, Math.min(1, Math.abs(s) > Math.abs(k) ? s : k));
+    const merge3 = (a: number, b: number, c: number) => {
+      let best = a;
+      if (Math.abs(b) > Math.abs(best)) best = b;
+      if (Math.abs(c) > Math.abs(best)) best = c;
+      return Math.max(-1, Math.min(1, best));
+    };
+    const gp = gamepadVectorRef.current;
     const stickTurn =
       Math.abs(gimbalStickRef.current.x) > 0.05 ? gimbalStickRef.current.x : moveStickRef.current.x;
     return {
-      forward: mergeAxis(w("KeyW") - w("KeyS"), moveStickRef.current.y),
-      turn: mergeAxis(w("KeyD") - w("KeyA"), stickTurn),
-      gimbal_yaw: mergeAxis(w("KeyL") - w("KeyJ"), gimbalStickRef.current.x),
-      pitch: mergeAxis(w("KeyI") - w("KeyK"), gimbalStickRef.current.y),
+      forward: merge3(w("KeyW") - w("KeyS"), moveStickRef.current.y, gp.forward),
+      turn: merge3(w("KeyD") - w("KeyA"), stickTurn, gp.turn),
+      gimbal_yaw: merge3(w("KeyL") - w("KeyJ"), gimbalStickRef.current.x, gp.gimbal_yaw),
+      pitch: merge3(w("KeyI") - w("KeyK"), gimbalStickRef.current.y, gp.pitch),
     };
   };
 
   const boostHeld = () =>
     !lockedRef.current &&
-    (kbdKeysRef.current.has("Shift") || ptrKeysRef.current.has("Shift") || stickBoostRef.current);
+    (kbdKeysRef.current.has("Shift") ||
+      ptrKeysRef.current.has("Shift") ||
+      stickBoostRef.current ||
+      gamepadVectorRef.current.boost);
 
   const sendIntent = (intent: JoystickIntent) =>
     apiRequest("/api/joystick/intent", { method: "POST", role: roleRef.current, body: intent });
@@ -911,18 +932,36 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     else showHint("已是趴地收纳，按 Space 启动站起");
   };
 
-  const actionsRef = useRef({ stepUp, stepDown });
-  actionsRef.current = { stepUp, stepDown };
+  const actionsRef = useRef({
+    stepUp,
+    stepDown,
+    cycleView: (_dir: 1 | -1) => {},
+    togglePreview: () => {},
+    estop: () => {},
+  });
+  actionsRef.current.stepUp = stepUp;
+  actionsRef.current.stepDown = stepDown;
 
-  // Losing the link / READY mode always drops keyboard driving and every held key
+  const { gamepadConnected, gamepadName, gamepadActive, gamepadVectorRef } = useGamepadDrive(canDrive, {
+    onStepUp: () => actionsRef.current.stepUp(),
+    onStepDown: () => actionsRef.current.stepDown(),
+    onCycleView: (dir) => actionsRef.current.cycleView(dir),
+    onTogglePreview: () => actionsRef.current.togglePreview(),
+    onEmergencyStop: () => actionsRef.current.estop(),
+  });
+
+  // Auto-arm keyboard driving on desktop across 主摄 / 双目 / 3D 机身 whenever connected & drivable,
+  // unless the user explicitly muted it with Esc or the keyboard pill.
   useEffect(() => {
     if (!canDrive) {
       setKbdActive(false);
       clearKeys();
+    } else if (!viewport.isPhone && !kbdUserMutedRef.current) {
+      setKbdActive(true);
     }
-  }, [canDrive, clearKeys]);
+  }, [canDrive, viewport.isPhone, clearKeys]);
 
-  // FPS keyboard listeners — only while explicitly armed, and never while typing in a field
+  // FPS keyboard listeners — works across 主摄 / 双目 / 3D 机身 while armed, never while typing or inside modals
   useEffect(() => {
     if (!kbdActive) return;
     const kbd = kbdKeysRef.current;
@@ -937,10 +976,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         dropKbd();
         return;
       }
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || hasOpenModal()) return;
       const code = normalizeKey(e.code);
       if (code === "Escape") {
-        if (!e.shiftKey) setKbdActive(false);
+        if (!e.shiftKey) {
+          kbdUserMutedRef.current = true;
+          setKbdActive(false);
+        }
         return;
       }
       if (!HOLD_KEYS.has(code) && !TAP_KEYS.has(code)) return;
@@ -974,7 +1016,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     };
   }, [kbdActive, syncPressed, showHint]);
 
-  // 10 Hz intent loop for held keys (keyboard or on-screen keycaps), with one neutral frame on release
+  // 20 Hz intent loop for keyboard / on-screen keycaps / analog sticks / hardware gamepad, with one neutral frame on release
   useEffect(() => {
     if (!canDrive) return;
     let wasActive = false;
@@ -1013,12 +1055,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     if (!canDrive) return;
     // Drop focus so Space / Enter can't re-trigger this switch while driving
     if (!kbdActive) (document.activeElement as HTMLElement | null)?.blur?.();
-    setKbdActive((v) => !v);
+    const next = !kbdActive;
+    kbdUserMutedRef.current = !next;
+    setKbdActive(next);
   };
 
-  /** Clicking the live picture arms keyboard driving (FPS-style capture); Esc or the pill releases it. */
+  /** Clicking any stage view (主摄 / 双目 / 3D 机身) re-arms keyboard driving if previously paused. */
   const armFromStage = () => {
-    if (stageIs3d || viewport.isPhone) return;
+    if (viewport.isPhone) return;
     if (!canDrive) {
       if (connected && driveBlock) showHint(`暂不可键盘驾驶：${driveBlock}`);
       return;
@@ -1026,6 +1070,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     if (kbdActive) return;
     // Nothing focusable may keep focus, or Space would re-click it instead of climbing the posture ladder
     (document.activeElement as HTMLElement | null)?.blur?.();
+    kbdUserMutedRef.current = false;
     setKbdActive(true);
   };
 
@@ -1149,6 +1194,26 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         notify("已关闭视频预览");
       })
       .catch((e) => notify(`关闭预览失败: ${(e as Error).message}`));
+  };
+
+  actionsRef.current.cycleView = (dir: 1 | -1) => {
+    const order: StageView[] = ["main", "stereo", "3d"];
+    const idx = order.indexOf(stageView);
+    const next = order[(idx + dir + order.length) % order.length];
+    selectStageView(next);
+    showHint(`视角已切换：${next === "main" ? "主摄" : next === "stereo" ? "双目" : "3D 机身"}`);
+  };
+  actionsRef.current.togglePreview = () => {
+    if (!connectedRef.current) return;
+    if (previewLive) stopPreview();
+    else startPreview();
+  };
+  actionsRef.current.estop = () => {
+    if (!connectedRef.current) return;
+    triggerHaptic("heavy");
+    void apiRequest("/api/estop", { method: "POST", role: roleRef.current, body: {} })
+      .then(() => notify("手柄已触发急停保护"))
+      .catch((e) => notify(`急停失败: ${(e as Error).message}`));
   };
 
   const sendSay = async (textOverride?: string) => {
@@ -2683,13 +2748,31 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   title={
                     driveBlock ??
                     (kbdActive
-                      ? "键盘驾驶中：点击或按 Esc 退出"
-                      : "点击此处或直接点击画面，键盘 WASD / Space / C 即可驾驶（输入框内不响应）")
+                      ? "键盘驾驶已启用（主摄/双目/3D 机身通用）：WASD/方向键移动 · IJKL 云台 · Space 起跳 · C 蹲趴 · Esc 暂停"
+                      : "点击此处或画面即可启用键盘驾驶（输入框与弹窗内自动静音）")
                   }
                 >
                   <Glyph name="keyboard" size={15} />
-                  <span>{kbdActive ? "键盘驾驶中" : "键盘"}</span>
-                  <span className="stage-pill-sub">{kbdActive ? "· Esc 退出" : "· 点击画面以控制"}</span>
+                  <span>{kbdActive ? "键盘控制中" : "键盘"}</span>
+                  <span className="stage-pill-sub">{kbdActive ? "· Esc 暂停" : "· 点击启用"}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`stage-pill kbd-pill ${gamepadConnected ? "armed" : ""}`}
+                  onClick={() =>
+                    showHint(
+                      gamepadConnected
+                        ? `${gamepadName ?? "手柄"} 已连接 — ${GAMEPAD_LEGEND_MSG}`
+                        : `尚未检测到手柄：连接蓝牙或 USB 游戏手柄（Xbox / DualSense / Switch Pro 等）并轻按任意键即自动激活`,
+                    )
+                  }
+                  title={gamepadConnected ? `${gamepadName ?? "手柄"} 已连接 · ${GAMEPAD_LEGEND_MSG}` : "连接蓝牙/USB 手柄后按任意键即自动接入控制"}
+                >
+                  <StatusDot tone={gamepadActive ? "accent" : gamepadConnected ? "ok" : "neutral"} />
+                  <span>{gamepadConnected ? (gamepadName ?? "手柄已连") : "手柄"}</span>
+                  {gamepadConnected && (
+                    <span className="stage-pill-sub">{gamepadActive ? "· 操控中" : "· 就绪"}</span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -2742,7 +2825,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
             <div
               ref={stageRef}
-              className={`hero-stage ${kbdActive ? "armed" : ""} ${canDrive && !kbdActive && !stageIs3d ? "can-arm" : ""}`}
+              className={`hero-stage ${kbdActive || gamepadActive ? "armed" : ""} ${canDrive && !kbdActive ? "can-arm" : ""}`}
               data-view={stageView}
               onClick={armFromStage}
             >
@@ -3004,11 +3087,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 <span className={`deck-hint ${hint ? "live" : ""}`} role="status">
                   {hint ??
                     driveBlock ??
-                    (useJoystickDeck
-                      ? "左摇杆位移 · 右摇杆方向与云台 · 点上方「驾驶 HUD」进入全屏 FPS 驾驶"
-                      : kbdActive
-                        ? "WASD 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · Esc 退出"
-                        : "WASD 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 — 点击画面启用键盘")}
+                    (gamepadConnected
+                      ? `${gamepadName ?? "手柄"} 已就绪 · 左摇杆移动 · 右摇杆云台 · A 起跳 · B 蹲趴 · Y 切视角（主摄/双目/3D）`
+                      : useJoystickDeck
+                        ? "左摇杆位移 · 右摇杆方向与云台 · 点上方「驾驶 HUD」进入全屏 FPS 驾驶"
+                        : kbdActive
+                          ? "WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · 主摄/双目/3D 通用 · Esc 暂停"
+                          : "WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · 点击启用键盘或连接蓝牙/USB 手柄")}
                 </span>
                 {connected && (
                   <span className="deck-telemetry mono">

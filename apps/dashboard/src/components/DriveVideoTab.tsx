@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { apiRequest, type DashboardSnapshot, type UiRole } from "../api";
+import { useGamepadDrive } from "../hooks/useGamepadDrive";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { LiveCameraView } from "./LiveCameraView";
 import { Icon, Segmented, Sheet, StatusDot, type ColorMode } from "./ui";
@@ -27,7 +28,29 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
   const [driveMode, setDriveMode] = useState<number>(1);
   const [controlOrientation, setControlOrientation] = useState<number>(2);
   const [kbdActive, setKbdActive] = useState(false);
+  const kbdMutedRef = useRef(false);
   const keysRef = useRef<Set<string>>(new Set());
+
+  const t2 = connected && snap.unlocked_t2;
+  const canDrive = connected && t2 && role === "debug";
+
+  const { gamepadConnected, gamepadName, gamepadActive, gamepadVectorRef } = useGamepadDrive(canDrive, {
+    onEmergencyStop: () => {
+      void apiRequest("/api/estop", { method: "POST", role, body: {} })
+        .then(() => notify("手柄已触发急停"))
+        .catch(() => {});
+    },
+    onCycleView: () => setCamera((c) => (c === "main" ? "stereo" : "main")),
+  });
+
+  useEffect(() => {
+    if (!canDrive) {
+      setKbdActive(false);
+      keysRef.current.clear();
+    } else if (!kbdMutedRef.current) {
+      setKbdActive(true);
+    }
+  }, [canDrive]);
 
   const activeFrames = camera === "main" ? snap.video.main_frames : snap.video.stereo_frames;
   const liveStreamActive = connected && (activeFrames > 0 || previewRequested);
@@ -61,39 +84,79 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
     return () => clearInterval(t);
   }, [camera, connected, liveStreamActive]);
 
-  // 10 Hz keyboard WASD/IJKL intent loop (backed by daemon 200 ms deadman -> neutral)
+  // 20 Hz keyboard (WASD / Arrow / IJKL) + hardware gamepad intent loop
   useEffect(() => {
-    if (!kbdActive) return;
+    if (!canDrive) return;
+    const norm = (code: string) => {
+      if (code === "ArrowUp") return "KeyW";
+      if (code === "ArrowDown") return "KeyS";
+      if (code === "ArrowLeft") return "KeyA";
+      if (code === "ArrowRight") return "KeyD";
+      return code;
+    };
+    const driveKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyI", "KeyJ", "KeyK", "KeyL"]);
     const onDown = (e: KeyboardEvent) => {
-      if (["KeyW", "KeyA", "KeyS", "KeyD", "KeyI", "KeyJ", "KeyK", "KeyL"].includes(e.code)) {
-        keysRef.current.add(e.code);
+      if (!kbdActive) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) return;
+      if (document.querySelector('[role="dialog"], .modal-backdrop')) return;
+      const c = norm(e.code);
+      if (driveKeys.has(c)) {
+        e.preventDefault();
+        keysRef.current.add(c);
       }
     };
-    const onUp = (e: KeyboardEvent) => keysRef.current.delete(e.code);
+    const onUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(norm(e.code));
+    };
+    const onBlur = () => keysRef.current.clear();
     window.addEventListener("keydown", onDown);
     window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
 
+    let wasActive = false;
     const iv = setInterval(() => {
       const k = keysRef.current;
-      if (k.size === 0) return;
-      const forward = (k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0);
-      const turn = (k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0);
-      const gimbal_yaw = (k.has("KeyL") ? 1 : 0) - (k.has("KeyJ") ? 1 : 0);
-      const pitch = (k.has("KeyI") ? 1 : 0) - (k.has("KeyK") ? 1 : 0);
+      const gp = gamepadVectorRef.current;
+      const kFwd = (k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0);
+      const kTurn = (k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0);
+      const kYaw = (k.has("KeyL") ? 1 : 0) - (k.has("KeyJ") ? 1 : 0);
+      const kPitch = (k.has("KeyI") ? 1 : 0) - (k.has("KeyK") ? 1 : 0);
+      const pick = (a: number, b: number) => (Math.abs(b) > Math.abs(a) ? b : a);
+      const forward = pick(kFwd, gp.forward);
+      const turn = pick(kTurn, gp.turn);
+      const gimbal_yaw = pick(kYaw, gp.gimbal_yaw);
+      const pitch = pick(kPitch, gp.pitch);
+      const active = forward !== 0 || turn !== 0 || gimbal_yaw !== 0 || pitch !== 0;
+      if (!active) {
+        if (wasActive) {
+          wasActive = false;
+          void apiRequest("/api/joystick/intent", {
+            method: "POST",
+            role,
+            body: { forward: 0, turn: 0, gimbal_yaw: 0, pitch: 0 },
+          }).catch(() => {});
+        }
+        return;
+      }
+      wasActive = true;
       void apiRequest("/api/joystick/intent", {
         method: "POST",
         role,
-        body: { forward, turn, gimbal_yaw, pitch },
+        body: { forward, turn, gimbal_yaw, pitch, ...(gp.boost ? { boost: true } : {}) },
       }).catch(() => {});
-    }, 100);
+    }, 50);
 
     return () => {
       clearInterval(iv);
       window.removeEventListener("keydown", onDown);
       window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
       keysRef.current.clear();
     };
-  }, [kbdActive, role]);
+  }, [canDrive, kbdActive, role, gamepadVectorRef]);
 
   const pulseIntent = (forward: number, turn: number, gimbal_yaw = 0, pitch = 0) => {
     apiRequest("/api/joystick/intent", {
@@ -112,8 +175,6 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
     (snap.topics["device/data/tracking/target_data"]?.data?.targets as Array<Record<string, number>> | undefined) ??
     [];
 
-  const t2 = connected && snap.unlocked_t2;
-  const canDrive = connected && t2 && role === "debug";
   const f = snap.joystick.fields;
 
   return (
@@ -359,14 +420,24 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
           <span />
         </div>
 
-        <button
-          type="button"
-          className={`btn ${kbdActive ? "btn-ok" : "btn-subtle"}`}
-          disabled={!canDrive}
-          onClick={() => setKbdActive((v) => !v)}
-        >
-          {kbdActive ? "键盘驾驶已激活（WASD 行驶 / IJKL 云台）" : "启用键盘驾驶"}
-        </button>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`btn ${kbdActive ? "btn-ok" : "btn-subtle"}`}
+            disabled={!canDrive}
+            onClick={() => {
+              const next = !kbdActive;
+              kbdMutedRef.current = !next;
+              setKbdActive(next);
+            }}
+          >
+            {kbdActive ? "键盘驾驶已激活（WASD/方向键 · IJKL 云台）" : "启用键盘驾驶"}
+          </button>
+          <span className="hw-item text-sm muted">
+            <StatusDot tone={gamepadActive ? "accent" : gamepadConnected ? "ok" : "neutral"} />
+            {gamepadConnected ? `${gamepadName ?? "手柄"} 已接入` : "未接手柄（支持蓝牙/USB）"}
+          </span>
+        </div>
       </Sheet>
 
       {/* Camera / Manual Mode Switch */}
