@@ -523,6 +523,14 @@ a {
   text-decoration: underline;
 }
 
+.demo-caption-links {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
 /* Architecture Diagram Showcase */
 .arch-frame {
   position: relative;

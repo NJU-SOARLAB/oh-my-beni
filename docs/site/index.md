@@ -33,12 +33,37 @@ features:
     details: crates/beni-odom 融合 IMU 和 7 个关节编码器，支持热切外部 VIO；crates/beni-ros2-bridge 不用安装 C++ ROS 2 就能收发 36 路标准 DDS 话题。
 ---
 
+<script setup>
+import { withBase } from 'vitepress'
+const siteRoot = withBase('/').replace(/docs\/$/, '')
+const demoVideo = `${siteRoot}assets/oh-my-beni-demo-zh.mp4`
+const demoPoster = `${siteRoot}assets/oh-my-beni-demo-zh-poster.jpg`
+const demoVideoEn = `${siteRoot}assets/oh-my-beni-demo-en.mp4`
+</script>
+
 <div class="sd-home-section">
 
 <div class="sd-institutions">
   <a href="https://www.soar-lab.org/" target="_blank" rel="noopener">
     <img src="/institutions.png" alt="Nanjing University · SOARLAB@NJU" />
   </a>
+</div>
+
+## 真实实验室双视角实测
+
+<div class="sd-video-showcase">
+  <div class="sd-video-frame">
+    <video controls playsinline preload="metadata" :poster="demoPoster" aria-label="OhMyBeni 真实实验室双视角实测视频（中文版）">
+      <source :src="demoVideo" type="video/mp4" />
+    </video>
+  </div>
+  <div class="sd-video-meta">
+    <span>2:59 · 基于 OhMyBeni v0.1.1、DeepSeek Harness 0.2.2-rc.5 × DeepSeek-V4.1-Flash-1017 与千问语音，含 4 个真实 Failure Case。</span>
+    <span class="sd-video-links">
+      <a :href="demoVideoEn" target="_blank" rel="noopener">英文版 MP4 ↗</a>
+      <a :href="demoVideo" target="_blank" rel="noopener">新标签页打开 ↗</a>
+    </span>
+  </div>
 </div>
 
 ## 系统架构

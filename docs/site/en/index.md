@@ -33,12 +33,37 @@ features:
     details: crates/beni-odom fuses 100 Hz IMU and 7 joint encoders with hot-swappable VIO; crates/beni-ros2-bridge exposes 36 standard ROS 2 DDS topics without installing C++ ROS 2.
 ---
 
+<script setup>
+import { withBase } from 'vitepress'
+const siteRoot = withBase('/').replace(/docs\/$/, '')
+const demoVideo = `${siteRoot}assets/oh-my-beni-demo-en.mp4`
+const demoPoster = `${siteRoot}assets/oh-my-beni-demo-en-poster.jpg`
+const demoVideoZh = `${siteRoot}assets/oh-my-beni-demo-zh.mp4`
+</script>
+
 <div class="sd-home-section">
 
 <div class="sd-institutions">
   <a href="https://www.soar-lab.org/" target="_blank" rel="noopener">
     <img src="/institutions.png" alt="Nanjing University · SOARLAB@NJU" />
   </a>
+</div>
+
+## Real-Lab Dual-View Demo
+
+<div class="sd-video-showcase">
+  <div class="sd-video-frame">
+    <video controls playsinline preload="metadata" :poster="demoPoster" aria-label="OhMyBeni Real-Lab Dual-View Demo (English Edition)">
+      <source :src="demoVideo" type="video/mp4" />
+    </video>
+  </div>
+  <div class="sd-video-meta">
+    <span>2:59 · Running OhMyBeni v0.1.1, DeepSeek Harness 0.2.2-rc.5 × DeepSeek-V4.1-Flash-1017, and Qwen Audio, including 4 real failure cases (EN narration &amp; subtitles).</span>
+    <span class="sd-video-links">
+      <a :href="demoVideoZh" target="_blank" rel="noopener">Chinese MP4 ↗</a>
+      <a :href="demoVideo" target="_blank" rel="noopener">Open MP4 ↗</a>
+    </span>
+  </div>
 </div>
 
 ## System Architecture
