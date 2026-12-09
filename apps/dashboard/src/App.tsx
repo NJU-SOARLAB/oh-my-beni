@@ -29,6 +29,7 @@ import { DshTab, resolveSameSiteIframeUrl } from "./components/DshTab";
 import { TelemetryHmsTab } from "./components/TelemetryHmsTab";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { MicPickerPopoverButton } from "./components/MicDevicePicker";
 import { OnboardingWizard, shouldShowOnboarding } from "./components/OnboardingWizard";
 import {
   Icon,
@@ -739,43 +740,46 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* Hands-free wake-word listener toggle (on iPhone, voice lives in the central bottom mic FAB) */}
-            <button
-              type="button"
-              className={`hf-btn tb-desktop-only phase-${handsFree.phase}`}
-              disabled={demoMode || !robotConnected}
-              onClick={() => void handsFree.toggle()}
-              title={
-                !robotConnected
-                  ? "未连接机器人时自动关闭语音监听，避免空闲设备误听"
-                  : handsFree.enabled
-                    ? `免提语音监听已开启（点击关闭）· 模式：${omni?.wake_mode === "continuous" ? "全免提连续对话" : `唤醒词「${firstWakeWord}」`}`
-                    : `开启免提语音唤醒：直接喊「${firstWakeWord}」或「${firstWakeWord}，帮我…」下发语音指令`
-              }
-            >
-              <Icon name={handsFree.enabled ? "waveform" : "mic"} size={13} />
-              <span className="hf-btn-label">{handsFreeLabel}</span>
-              {handsFree.enabled && handsFree.lastSpeakerMatched && handsFree.lastSpeakerName && (
-                <span
-                  className="hf-speaker-badge"
-                  title={
-                    handsFree.lastSpeakerScore !== null
-                      ? `声纹识别：${handsFree.lastSpeakerName} (${Math.round(handsFree.lastSpeakerScore * 100)}%)`
-                      : `声纹识别：${handsFree.lastSpeakerName}`
-                  }
-                >
-                  {handsFree.lastSpeakerName}
-                </span>
-              )}
-              {handsFree.enabled && (
-                <span className="hf-meter" aria-hidden="true">
+            {/* Hands-free wake-word listener toggle + microphone selector (on iPhone, voice lives in bottom mic FAB) */}
+            <div className="hf-split tb-desktop-only">
+              <button
+                type="button"
+                className={`hf-btn phase-${handsFree.phase}`}
+                disabled={demoMode || !robotConnected}
+                onClick={() => void handsFree.toggle()}
+                title={
+                  !robotConnected
+                    ? "未连接机器人时自动关闭语音监听，避免空闲设备误听"
+                    : handsFree.enabled
+                      ? `免提语音监听已开启（点击关闭）· 模式：${omni?.wake_mode === "continuous" ? "全免提连续对话" : `唤醒词「${firstWakeWord}」`}${handsFree.activeDeviceLabel ? ` · 麦克风：${handsFree.activeDeviceLabel}` : ""}`
+                      : `开启免提语音唤醒：直接喊「${firstWakeWord}」或「${firstWakeWord}，帮我…」下发语音指令`
+                }
+              >
+                <Icon name={handsFree.enabled ? "waveform" : "mic"} size={13} />
+                <span className="hf-btn-label">{handsFreeLabel}</span>
+                {handsFree.enabled && handsFree.lastSpeakerMatched && handsFree.lastSpeakerName && (
                   <span
-                    className="hf-meter-fill"
-                    style={{ width: `${Math.max(12, Math.round(handsFree.level * 100))}%` }}
-                  />
-                </span>
-              )}
-            </button>
+                    className="hf-speaker-badge"
+                    title={
+                      handsFree.lastSpeakerScore !== null
+                        ? `声纹识别：${handsFree.lastSpeakerName} (${Math.round(handsFree.lastSpeakerScore * 100)}%)`
+                        : `声纹识别：${handsFree.lastSpeakerName}`
+                    }
+                  >
+                    {handsFree.lastSpeakerName}
+                  </span>
+                )}
+                {handsFree.enabled && (
+                  <span className="hf-meter" aria-hidden="true">
+                    <span
+                      className="hf-meter-fill"
+                      style={{ width: `${Math.max(12, Math.round(handsFree.level * 100))}%` }}
+                    />
+                  </span>
+                )}
+              </button>
+              <MicPickerPopoverButton handsFree={handsFree} demoMode={demoMode} notify={notify} />
+            </div>
 
             <button
               type="button"

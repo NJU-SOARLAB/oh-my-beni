@@ -2,6 +2,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uploadVoiceAudio, type UiRole } from "../api";
 import type { HandsFreeVoiceState } from "./useHandsFreeVoice";
+import { openAudioInputStream } from "./audioInput";
 import { triggerHaptic } from "../platformBridge";
 
 interface UseVoiceQuickMicOptions {
@@ -70,7 +71,7 @@ export function useVoiceQuickMic({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const { stream } = await openAudioInputStream({});
       // User may have already released finger while permission prompt / getUserMedia resolved
       if (pointerIdRef.current === null) {
         stream.getTracks().forEach((t) => t.stop());

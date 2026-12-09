@@ -101,6 +101,10 @@ final class BeniRuntimeCoordinator: ObservableObject {
         audioManager.configureAudioSession(active: true)
     }
 
+    func setPreferredMic(uid: String, label: String) {
+        audioManager.applyPreferredInput(uid: uid, label: label)
+    }
+
     func saveDeepSeekApiKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         _ = KeychainStore.saveDeepSeekApiKey(trimmed)
@@ -136,6 +140,7 @@ struct CockpitRootView: View {
                     onHaptic: { coordinator.triggerHaptic($0) },
                     onOrientationLock: { coordinator.setOrientationLock($0) },
                     onMicActive: { coordinator.setMicActive($0) },
+                    onSetPreferredMic: { coordinator.setPreferredMic(uid: $0, label: $1) },
                     onSetDeepSeekApiKey: { coordinator.saveDeepSeekApiKey($0) },
                     onSetSystemVoicePrefs: { coordinator.setSystemVoicePrefs(useSystemTts: $0, useSystemAsr: $1) },
                     onOpenSettings: { coordinator.openSystemSettings() }

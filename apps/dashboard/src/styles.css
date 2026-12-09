@@ -2818,6 +2818,283 @@ textarea:focus-visible {
   transition: width 75ms linear;
 }
 
+.hf-split {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.hf-split .hf-btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+}
+.hf-mic-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.hf-mic-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border-radius: 0 8px 8px 0;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+.hf-mic-trigger:hover:not(:disabled),
+.hf-mic-trigger.open {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+.hf-mic-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.hf-mic-trigger.phase-standby {
+  background: var(--info-soft);
+  border-color: transparent;
+  border-left: 1px solid rgba(127, 127, 127, 0.16);
+  color: var(--info);
+}
+.hf-mic-trigger.phase-awake {
+  background: var(--ok-soft);
+  border-color: transparent;
+  border-left: 1px solid rgba(127, 127, 127, 0.16);
+  color: var(--ok);
+}
+.hf-mic-trigger.phase-capturing {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.hf-mic-trigger.phase-processing {
+  background: var(--warn-soft);
+  border-color: transparent;
+  border-left: 1px solid rgba(127, 127, 127, 0.16);
+  color: var(--warn);
+}
+.hf-mic-trigger.phase-muted_echo {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text-subtle);
+}
+.hf-mic-trigger.is-bt {
+  color: var(--info);
+}
+.hf-mic-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warn);
+  box-shadow: 0 0 0 1.5px var(--surface-raised);
+}
+.hf-mic-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 120;
+  width: 310px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hf-mic-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+.hf-mic-pop-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.hf-mic-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.hf-mic-refresh:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+.hf-mic-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.hf-mic-live-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.hf-mic-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.hf-mic-hint.warn {
+  background: var(--warn-soft);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
+}
+.hf-mic-hint-text {
+  color: var(--text);
+}
+.hf-mic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.hf-mic-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+}
+.hf-mic-item:hover {
+  background: var(--surface-subtle);
+}
+.hf-mic-item.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.hf-mic-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 16px;
+  flex: none;
+  color: var(--accent);
+}
+.hf-mic-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.hf-mic-item-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.hf-mic-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hf-mic-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hf-mic-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+}
+.mic-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  flex: none;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+.mic-badge.t-bluetooth {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: transparent;
+}
+.mic-badge.t-virtual {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: transparent;
+}
+.mic-badge.t-usb,
+.mic-badge.t-headset {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: transparent;
+}
+.mic-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mic-settings-row select {
+  flex: 1;
+  min-width: 0;
+}
+
 .voice-hero {
   display: flex;
   align-items: center;
@@ -8231,6 +8508,14 @@ body.touch-cockpit-lock .ipad-floating-dock {
   .estop-btn {
     height: 32px;
     border-radius: 9px;
+  }
+  .hf-split .hf-btn {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .hf-mic-trigger {
+    height: 32px;
+    border-radius: 0 9px 9px 0;
   }
   .tb-chip {
     padding: 0 8px;

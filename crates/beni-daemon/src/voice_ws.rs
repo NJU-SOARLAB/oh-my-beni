@@ -563,7 +563,18 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
         }
     };
     let session_id = uuid::Uuid::new_v4().to_string();
+    let device_label = h.capture["deviceLabel"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let mut mode = name(&cfg.barge_in_mode, false);
+    tracing::info!(
+        session = %session_id,
+        aec_mode = %mode,
+        device_label = %device_label,
+        "Voice WS session started"
+    );
     let kws_init_status = st.core.kws.status(&cfg.robot_name, &cfg.wake_words);
     if ws
         .send(Message::Text(
@@ -1523,7 +1534,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     }
                 }
                 if k % 10 == 0 && j == 1 {
-                    let tele = json!({"type":"telemetry","session":session_id,"aec_mode":mode,"kws_ready":kws_stream.is_some(),"neural_vad_ready":neural_vad.is_some(),"delay_ms":a.delay_ms(),"delay_locked":a.locked(),"drift_ppm":a.drift_ppm(),"erle_db":a.erle_db,"suppression_db":a.nl_suppression_db,"env_corr":a.env_corr,"nl_ready":a.nl_ready(),"dtd_state":format!("{:?}",b.state),"barge_in_count":a.barge_in_count,"false_barge_suspects":st.core.audio.false_barge_suspects.load(std::sync::atomic::Ordering::Relaxed),"mic_jitter_ms":jitter,"far_db":10.*far.max(1e-12).log10(),"near_db":10.*beni_aec::power(mic).max(1e-12).log10()});
+                    let tele = json!({"type":"telemetry","session":session_id,"device_label":device_label,"aec_mode":mode,"kws_ready":kws_stream.is_some(),"neural_vad_ready":neural_vad.is_some(),"delay_ms":a.delay_ms(),"delay_locked":a.locked(),"drift_ppm":a.drift_ppm(),"erle_db":a.erle_db,"suppression_db":a.nl_suppression_db,"env_corr":a.env_corr,"nl_ready":a.nl_ready(),"dtd_state":format!("{:?}",b.state),"barge_in_count":a.barge_in_count,"false_barge_suspects":st.core.audio.false_barge_suspects.load(std::sync::atomic::Ordering::Relaxed),"mic_jitter_ms":jitter,"far_db":10.*far.max(1e-12).log10(),"near_db":10.*beni_aec::power(mic).max(1e-12).log10()});
                     *st.core.audio.aec_status.lock().unwrap() = tele.clone();
                     let _ = out.send(tele).await;
                 }

@@ -12,6 +12,27 @@ struct SystemVoiceInfo: Sendable {
     let isNeural: Bool
 }
 
+/// Snapshot of a live iOS AVAudioSession input port (Built-in Mic, Bluetooth HFP/LE, Wired Headset, USB).
+struct IOSAudioInputDeviceInfo: Sendable, Equatable {
+    let uid: String
+    let name: String
+    let transport: String
+    let sampleRate: Int
+    let channels: Int
+    let isDefault: Bool
+
+    func toJsonObject() -> [String: Any] {
+        [
+            "uid": uid,
+            "name": name,
+            "transport": transport,
+            "sampleRate": sampleRate,
+            "channels": channels,
+            "isDefault": isDefault,
+        ]
+    }
+}
+
 /// Native iOS 26+ audio, offline TTS (`AVSpeechSynthesizer` -> 48 kHz mono Int16 PCM),
 /// and offline ASR (`SpeechAnalyzer` / `SpeechTranscriber` + `SFSpeechRecognizer` fallback) manager.
 final class NativeAudioManager: @unchecked Sendable {
@@ -80,6 +101,52 @@ final class NativeAudioManager: @unchecked Sendable {
         )
     }
 
+    static func availableAudioInputs() -> [IOSAudioInputDeviceInfo] {
+        let session = AVAudioSession.sharedInstance()
+        let activeUid = session.currentRoute.inputs.first?.uid
+        let rate = Int(session.sampleRate.rounded())
+        let ports = session.availableInputs ?? []
+
+        let mapped: [IOSAudioInputDeviceInfo] = ports.map { port in
+            let transport: String
+            switch port.portType {
+            case .bluetoothHFP, .bluetoothLE, .bluetoothA2DP:
+                transport = "bluetooth"
+            case .builtInMic:
+                transport = "built-in"
+            case .headsetMic:
+                transport = "headset"
+            case .usbAudio:
+                transport = "usb"
+            default:
+                transport = "other"
+            }
+            let channels = max(1, port.channels?.count ?? 1)
+            return IOSAudioInputDeviceInfo(
+                uid: port.uid,
+                name: port.portName,
+                transport: transport,
+                sampleRate: rate > 0 ? rate : 16_000,
+                channels: channels,
+                isDefault: port.uid == activeUid
+            )
+        }
+        return mapped.sorted { lhs, rhs in
+            if lhs.isDefault != rhs.isDefault { return lhs.isDefault }
+            if lhs.transport == "bluetooth" && rhs.transport != "bluetooth" { return true }
+            if rhs.transport == "bluetooth" && lhs.transport != "bluetooth" { return false }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    static func audioInputsJson() -> String {
+        let arr = availableAudioInputs().map { $0.toJsonObject() }
+        guard let data = try? JSONSerialization.data(withJSONObject: arr),
+              let str = String(data: data, encoding: .utf8)
+        else { return "[]" }
+        return str
+    }
+
     /// Configure AVAudioSession off the main thread for voice-first robot interaction
     /// (hardware AEC via `.voiceChat` + speaker routing + Bluetooth HFP + background keepalive).
     func configureAudioSession(active: Bool = true) {
@@ -94,9 +161,50 @@ final class NativeAudioManager: @unchecked Sendable {
                 try session.setPreferredSampleRate(16_000)
                 try session.setPreferredIOBufferDuration(0.02)
                 try session.setActive(active, options: active ? [] : [.notifyOthersOnDeactivation])
+                let savedUid = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicUid") ?? ""
+                let savedLabel = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicLabel") ?? ""
+                if !savedUid.isEmpty || !savedLabel.isEmpty {
+                    let target = (session.availableInputs ?? []).first(where: {
+                        (!savedUid.isEmpty && $0.uid == savedUid)
+                            || (!savedLabel.isEmpty && $0.portName == savedLabel)
+                    })
+                    try? session.setPreferredInput(target)
+                }
                 logger.info("Configured AVAudioSession (.playAndRecord / .voiceChat, active=\(active))")
             } catch {
                 logger.error("AVAudioSession setup failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Route iOS AVAudioSession input to a specific Bluetooth/USB/built-in microphone (or nil for automatic).
+    func applyPreferredInput(uid: String, label: String) {
+        let cleanUid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanUid.isEmpty && cleanLabel.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "ohmybeni.preferredMicUid")
+            UserDefaults.standard.removeObject(forKey: "ohmybeni.preferredMicLabel")
+        } else {
+            UserDefaults.standard.set(cleanUid, forKey: "ohmybeni.preferredMicUid")
+            UserDefaults.standard.set(cleanLabel, forKey: "ohmybeni.preferredMicLabel")
+        }
+        sessionQueue.async { [logger] in
+            let session = AVAudioSession.sharedInstance()
+            do {
+                if cleanUid.isEmpty && cleanLabel.isEmpty {
+                    try session.setPreferredInput(nil)
+                    logger.info("Reset iOS preferred audio input to automatic")
+                } else if let port = (session.availableInputs ?? []).first(where: {
+                    (!cleanUid.isEmpty && $0.uid == cleanUid)
+                        || (!cleanLabel.isEmpty && $0.portName == cleanLabel)
+                }) {
+                    try session.setPreferredInput(port)
+                    logger.info("Set iOS preferred audio input to \(port.portName, privacy: .public)")
+                } else {
+                    try session.setPreferredInput(nil)
+                }
+            } catch {
+                logger.error("Failed to set iOS preferred audio input: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

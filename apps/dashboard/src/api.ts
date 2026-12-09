@@ -667,6 +667,7 @@ export async function dshConsoleRequest<T = unknown>(
 
 export interface AecTelemetry {
   session: string;
+  device_label?: string;
   aec_mode: "full_duplex" | "half_duplex" | "shadow";
   delay_locked: boolean;
   delay_ms: number;

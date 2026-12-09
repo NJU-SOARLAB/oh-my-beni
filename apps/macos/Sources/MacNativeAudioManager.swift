@@ -1,8 +1,388 @@
 import AVFoundation
+import CoreAudio
 import Darwin
 import Foundation
 import Speech
 import os.log
+
+/// Snapshot of a live macOS CoreAudio input device (Built-in, Bluetooth HFP/LE, USB, Continuity, Virtual).
+struct MacAudioInputDeviceInfo: Sendable, Equatable {
+    let deviceId: AudioDeviceID
+    let uid: String
+    let name: String
+    let transport: String
+    let sampleRate: Double
+    let channels: Int
+    let isDefault: Bool
+
+    func toJsonObject() -> [String: Any] {
+        [
+            "uid": uid,
+            "name": name,
+            "transport": transport,
+            "sampleRate": Int(sampleRate.rounded()),
+            "channels": channels,
+            "isDefault": isDefault,
+        ]
+    }
+}
+
+/// Real-time CoreAudio HAL monitor that tracks connected microphones (including Bluetooth HFP/LE mics
+/// such as DJI Mic Mini / AirPods) and system default input switches so WKWebView can immediately
+/// display and hot-switch microphones without getting stuck on a stale Built-in track.
+final class MacAudioInputMonitor: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.soarlab.ohmybeni.macos.audioinputs", qos: .utility)
+    private let lock = NSLock()
+    private var devicesBlock: AudioObjectPropertyListenerBlock?
+    private var defaultInputBlock: AudioObjectPropertyListenerBlock?
+    private var debounceWork: DispatchWorkItem?
+    private var onChange: (@Sendable ([MacAudioInputDeviceInfo]) -> Void)?
+    private var started = false
+
+    func start(onChange: @escaping @Sendable ([MacAudioInputDeviceInfo]) -> Void) {
+        lock.lock()
+        self.onChange = onChange
+        if started {
+            lock.unlock()
+            scheduleRefresh(delay: 0.0)
+            return
+        }
+        started = true
+
+        let devBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.scheduleRefresh(delay: 0.25)
+        }
+        let defBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.scheduleRefresh(delay: 0.25)
+        }
+        self.devicesBlock = devBlock
+        self.defaultInputBlock = defBlock
+        lock.unlock()
+
+        var devicesAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &devicesAddr,
+            queue,
+            devBlock
+        )
+
+        var defInAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &defInAddr,
+            queue,
+            defBlock
+        )
+
+        scheduleRefresh(delay: 0.0)
+    }
+
+    func refreshNow() {
+        scheduleRefresh(delay: 0.0)
+    }
+
+    func stop() {
+        lock.lock()
+        let wasStarted = started
+        started = false
+        let devBlock = devicesBlock
+        let defBlock = defaultInputBlock
+        devicesBlock = nil
+        defaultInputBlock = nil
+        debounceWork?.cancel()
+        debounceWork = nil
+        onChange = nil
+        lock.unlock()
+
+        guard wasStarted else { return }
+
+        if let devBlock {
+            var devicesAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDevices,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &devicesAddr,
+                queue,
+                devBlock
+            )
+        }
+        if let defBlock {
+            var defInAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &defInAddr,
+                queue,
+                defBlock
+            )
+        }
+    }
+
+    deinit {
+        stop()
+    }
+
+    private func scheduleRefresh(delay: TimeInterval) {
+        lock.lock()
+        debounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let list = Self.listAudioInputs()
+            self.lock.lock()
+            let cb = self.onChange
+            self.lock.unlock()
+            cb?(list)
+        }
+        debounceWork = work
+        lock.unlock()
+
+        if delay <= 0 {
+            queue.async(execute: work)
+        } else {
+            queue.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    static func listAudioInputs() -> [MacAudioInputDeviceInfo] {
+        var propSize: UInt32 = 0
+        var devicesAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &devicesAddr,
+            0,
+            nil,
+            &propSize
+        ) == noErr, propSize > 0 else {
+            return []
+        }
+
+        let count = Int(propSize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIds = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &devicesAddr,
+            0,
+            nil,
+            &propSize,
+            &deviceIds
+        ) == noErr else {
+            return []
+        }
+
+        var defaultInputId: AudioDeviceID = 0
+        var defSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var defAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &defAddr,
+            0,
+            nil,
+            &defSize,
+            &defaultInputId
+        )
+
+        var results: [MacAudioInputDeviceInfo] = []
+        results.reserveCapacity(deviceIds.count)
+
+        for devId in deviceIds {
+            let channels = inputChannelCount(for: devId)
+            guard channels > 0 else { continue }
+            guard isDeviceAlive(devId) else { continue }
+            guard !isDeviceHidden(devId) else { continue }
+
+            let uid = copyStringProperty(devId, selector: kAudioDevicePropertyDeviceUID) ?? ""
+            let name = copyStringProperty(devId, selector: kAudioObjectPropertyName) ?? ""
+            guard !uid.isEmpty, !name.isEmpty else { continue }
+
+            // Skip WebKit/CoreAudio internal private aggregate devices.
+            if uid.hasPrefix("CADefaultDeviceAggregate") || uid.contains("VPAUAggregate")
+                || name.hasPrefix("CADefaultDeviceAggregate") || name.contains("VPAUAggregate")
+            {
+                continue
+            }
+
+            let transportCode = readUInt32Property(devId, selector: kAudioDevicePropertyTransportType) ?? 0
+            let transport = classifyTransport(code: transportCode, uid: uid, name: name)
+            let sampleRate = readFloat64Property(devId, selector: kAudioDevicePropertyNominalSampleRate) ?? 0
+
+            results.append(
+                MacAudioInputDeviceInfo(
+                    deviceId: devId,
+                    uid: uid,
+                    name: name,
+                    transport: transport,
+                    sampleRate: sampleRate,
+                    channels: channels,
+                    isDefault: devId == defaultInputId
+                )
+            )
+        }
+
+        // Order: default first, then real hardware (Bluetooth / USB / Continuity / Built-in), then virtual drivers.
+        let rank: (MacAudioInputDeviceInfo) -> Int = { dev in
+            if dev.isDefault { return 0 }
+            switch dev.transport {
+            case "bluetooth": return 1
+            case "usb": return 2
+            case "headset": return 3
+            case "built-in": return 4
+            case "continuity": return 5
+            case "other": return 6
+            case "virtual": return 7
+            default: return 6
+            }
+        }
+        return results.sorted { lhs, rhs in
+            let rl = rank(lhs)
+            let rr = rank(rhs)
+            if rl != rr { return rl < rr }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    static func audioInputsJson(from devices: [MacAudioInputDeviceInfo]? = nil) -> String {
+        let list = devices ?? listAudioInputs()
+        let arr = list.map { $0.toJsonObject() }
+        guard let data = try? JSONSerialization.data(withJSONObject: arr),
+              let str = String(data: data, encoding: .utf8)
+        else { return "[]" }
+        return str
+    }
+
+    private static func inputChannelCount(for deviceId: AudioDeviceID) -> Int {
+        var size: UInt32 = 0
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyDataSize(deviceId, &addr, 0, nil, &size) == noErr, size > 0 else {
+            return 0
+        }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(size),
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(deviceId, &addr, 0, nil, &size, raw) == noErr else {
+            return 0
+        }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        var channels = 0
+        for buf in list {
+            channels += Int(buf.mNumberChannels)
+        }
+        return channels
+    }
+
+    private static func isDeviceAlive(_ deviceId: AudioDeviceID) -> Bool {
+        (readUInt32Property(deviceId, selector: kAudioDevicePropertyDeviceIsAlive) ?? 1) != 0
+    }
+
+    private static func isDeviceHidden(_ deviceId: AudioDeviceID) -> Bool {
+        (readUInt32Property(deviceId, selector: kAudioDevicePropertyIsHidden) ?? 0) != 0
+    }
+
+    private static func copyStringProperty(_ deviceId: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceId, &addr) else { return nil }
+        var ref: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = AudioObjectGetPropertyData(deviceId, &addr, 0, nil, &size, &ref)
+        guard status == noErr, let cfStr = ref?.takeRetainedValue() else { return nil }
+        return cfStr as String
+    }
+
+    private static func readUInt32Property(_ deviceId: AudioDeviceID, selector: AudioObjectPropertySelector) -> UInt32? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceId, &addr) else { return nil }
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceId, &addr, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    private static func readFloat64Property(_ deviceId: AudioDeviceID, selector: AudioObjectPropertySelector) -> Float64? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceId, &addr) else { return nil }
+        var value: Float64 = 0
+        var size = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(deviceId, &addr, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    private static func classifyTransport(code: UInt32, uid: String, name: String) -> String {
+        switch code {
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE:
+            return "bluetooth"
+        case kAudioDeviceTransportTypeBuiltIn:
+            return "built-in"
+        case kAudioDeviceTransportTypeUSB:
+            return "usb"
+        case kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate:
+            return "virtual"
+        default:
+            break
+        }
+        // Continuity Camera / iPhone mic uses FourCC 'ccwd' / 'ccwl' / 'ccap' on macOS 13+.
+        let fourCC = String(
+            bytes: [
+                UInt8((code >> 24) & 0xFF),
+                UInt8((code >> 16) & 0xFF),
+                UInt8((code >> 8) & 0xFF),
+                UInt8(code & 0xFF),
+            ],
+            encoding: .ascii
+        ) ?? ""
+        if fourCC.hasPrefix("cc") {
+            return "continuity"
+        }
+        let lowerName = name.lowercased()
+        let lowerUid = uid.lowercased()
+        if lowerUid.contains("virtual") || lowerName.contains("virtual") || lowerName.contains("blackhole") {
+            return "virtual"
+        }
+        if lowerName.contains("bluetooth") || lowerName.contains("airpods") || lowerName.contains("dji mic") {
+            return "bluetooth"
+        }
+        return "other"
+    }
+}
 
 /// Metadata describing the resolved Apple system Chinese TTS voice on this Mac.
 struct MacSystemVoiceInfo: Sendable {

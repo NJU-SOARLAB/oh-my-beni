@@ -16,6 +16,7 @@ import {
   type UiRole,
 } from "../api";
 import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
+import { openAudioInputStream } from "../hooks/audioInput";
 import { Icon, StatusDot } from "./ui";
 
 export interface AgentLivePreview {
@@ -576,7 +577,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const { stream } = await openAudioInputStream({});
       const mimeCandidates = [
         "audio/webm;codecs=opus",
         "audio/webm",

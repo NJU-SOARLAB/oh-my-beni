@@ -14,6 +14,7 @@ import {
   type VoiceprintPublicStatus,
 } from "../api";
 import { Icon, Segmented, StatusDot, Toggle } from "./ui";
+import { openAudioInputStream } from "../hooks/audioInput";
 
 const TARGET_SAMPLE_RATE = 16_000;
 
@@ -54,13 +55,11 @@ async function recordVoiceprintClip(opts: {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("当前浏览器或环境不支持麦克风录音");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-    },
+  const { stream } = await openAudioInputStream({
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
   });
   const AudioCtx =
     window.AudioContext ||

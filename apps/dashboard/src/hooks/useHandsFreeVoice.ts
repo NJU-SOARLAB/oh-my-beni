@@ -1,5 +1,15 @@
 import { captureNode } from "./voiceCapture";
 import { voiceSocket } from "./voiceSocket";
+import {
+  getAudioInputSnapshot,
+  labelsMatch,
+  openAudioInputStream,
+  resolveTargetAudioInput,
+  setActiveAudioInput,
+  subscribeAudioInputChanges,
+  transportBadgeText,
+} from "./audioInput";
+import type { AudioInputTransport } from "../platformBridge";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   triggerLocalWake,
@@ -37,6 +47,8 @@ export interface HandsFreeVoiceState {
   lastMailboxQueued: boolean;
   lastMailboxPendingCount: number;
   lastMailboxPreempted: boolean;
+  activeDeviceLabel: string;
+  activeDeviceTransport: AudioInputTransport | "";
   toggle: () => Promise<void>;
   stop: () => void;
 }
@@ -119,11 +131,19 @@ export function useHandsFreeVoice(opts: {
   const [lastMailboxQueued, setLastMailboxQueued] = useState(false);
   const [lastMailboxPendingCount, setLastMailboxPendingCount] = useState(0);
   const [lastMailboxPreempted, setLastMailboxPreempted] = useState(false);
+  const [activeDeviceLabel, setActiveDeviceLabel] = useState("");
+  const [activeDeviceTransport, setActiveDeviceTransport] = useState<AudioInputTransport | "">("");
 
   const enabledRef = useRef(false);
   const awaitingGestureRef = useRef(false);
   const gestureCleanupRef = useRef<(() => void) | null>(null);
   const autoStartDoneRef = useRef(false);
+  const activeDeviceLabelRef = useRef("");
+  const switchTimerRef = useRef<number | null>(null);
+  const frameWatchdogRef = useRef<number | null>(null);
+  const startRef = useRef<
+    ((startOpts?: { silent?: boolean; forceDefaultRate?: boolean; switchNotice?: boolean }) => Promise<void>) | null
+  >(null);
   const omniRef = useRef(opts.omni);
   omniRef.current = opts.omni;
   const roleRef = useRef(opts.role);
@@ -209,8 +229,16 @@ export function useHandsFreeVoice(opts: {
     return () => window.clearInterval(timer);
   }, [enabled]);
 
-  const stop = useCallback(() => {
+  const stopInternal = useCallback((opts?: { preserveAwake?: boolean; keepSwitchTimer?: boolean }) => {
     sessionId.current++;
+    if (!opts?.keepSwitchTimer && switchTimerRef.current !== null) {
+      window.clearTimeout(switchTimerRef.current);
+      switchTimerRef.current = null;
+    }
+    if (frameWatchdogRef.current !== null) {
+      window.clearTimeout(frameWatchdogRef.current);
+      frameWatchdogRef.current = null;
+    }
     gestureCleanupRef.current?.();
     gestureCleanupRef.current = null;
     awaitingGestureRef.current = false;
@@ -224,8 +252,14 @@ export function useHandsFreeVoice(opts: {
     setPhase("off");
     setLevel(0);
     setLiveTranscript("");
-    awakeUntilRef.current = 0;
-    setAwakeRemainingSec(0);
+    activeDeviceLabelRef.current = "";
+    setActiveDeviceLabel("");
+    setActiveDeviceTransport("");
+    setActiveAudioInput(null);
+    if (!opts?.preserveAwake) {
+      awakeUntilRef.current = 0;
+      setAwakeRemainingSec(0);
+    }
     inSpeechRef.current = false;
     preRollRef.current = [];
     speechBufRef.current = [];
@@ -239,7 +273,10 @@ export function useHandsFreeVoice(opts: {
     }
     procRef.current = null;
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
       streamRef.current = null;
     }
     if (audioCtxRef.current) {
@@ -248,6 +285,10 @@ export function useHandsFreeVoice(opts: {
       audioCtxRef.current = null;
     }
   }, []);
+
+  const stop = useCallback(() => {
+    stopInternal();
+  }, [stopInternal]);
 
   useEffect(
     () => () => {
@@ -444,7 +485,7 @@ export function useHandsFreeVoice(opts: {
   );
 
   const start = useCallback(
-    async (startOpts?: { silent?: boolean }) => {
+    async (startOpts?: { silent?: boolean; forceDefaultRate?: boolean; switchNotice?: boolean }) => {
       const silent = Boolean(startOpts?.silent);
       if (opts.demoMode) {
         if (!silent) {
@@ -467,14 +508,14 @@ export function useHandsFreeVoice(opts: {
       const id = ++sessionId.current;
       try {
         const browserProcessing = omniRef.current?.barge_in_mode === "off";
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: browserProcessing,
-            noiseSuppression: browserProcessing,
-            autoGainControl: browserProcessing,
-            channelCount: 1,
-          },
+        const opened = await openAudioInputStream({
+          echoCancellation: browserProcessing,
+          noiseSuppression: browserProcessing,
+          autoGainControl: browserProcessing,
+          channelCount: 1,
         });
+        const stream = opened.stream;
+        const track = opened.track;
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -483,11 +524,31 @@ export function useHandsFreeVoice(opts: {
           return;
         }
         streamRef.current = stream;
+        activeDeviceLabelRef.current = opened.label;
+        setActiveDeviceLabel(opened.label);
+        setActiveDeviceTransport(opened.transport);
+
+        // Auto-recover if a Bluetooth / USB microphone disconnects mid-session.
+        track.onended = () => {
+          if (sessionId.current !== id || !enabledRef.current) return;
+          if (switchTimerRef.current !== null) window.clearTimeout(switchTimerRef.current);
+          switchTimerRef.current = window.setTimeout(() => {
+            switchTimerRef.current = null;
+            if (!enabledRef.current || !connectedRef.current) return;
+            stopInternal({ preserveAwake: true, keepSwitchTimer: true });
+            void startRef.current?.({ silent: true, switchNotice: true });
+          }, 380);
+        };
+
         let ctx: AudioContext;
-        try {
-          ctx = new AudioCtx({ sampleRate: TARGET_RATE, latencyHint: "interactive" });
-        } catch {
+        if (startOpts?.forceDefaultRate) {
           ctx = new AudioCtx();
+        } else {
+          try {
+            ctx = new AudioCtx({ sampleRate: TARGET_RATE, latencyHint: "interactive" });
+          } catch {
+            ctx = new AudioCtx();
+          }
         }
         audioCtxRef.current = ctx;
         if (ctx.state === "suspended") {
@@ -535,10 +596,12 @@ export function useHandsFreeVoice(opts: {
         enabledRef.current = true;
         setEnabled(true);
         const initMode = omniRef.current?.wake_mode ?? "wake_word";
-        setPhase(initMode === "continuous" ? "awake" : "standby");
+        const awakeRemNow = Math.max(0, Math.ceil((awakeUntilRef.current - Date.now()) / 1000));
+        setPhase(initMode === "continuous" || awakeRemNow > 0 ? "awake" : "standby");
 
       let lastUiMeterMs = 0;
       let noiseFloor = 0.004;
+      let receivedFrames = 0;
 
       const templates = loadWakeTemplates();
       let templateFrames: Int16Array[] = [];
@@ -666,6 +729,7 @@ export function useHandsFreeVoice(opts: {
       );
       function onFrame(pcm16: Int16Array, streamed: boolean) {
         if (sessionId.current !== id || !enabledRef.current) return;
+        receivedFrames++;
         const input = pcm16;
         let sumSq = 0;
         let peak = 0;
@@ -772,22 +836,49 @@ export function useHandsFreeVoice(opts: {
       processor.connect(silentGain);
       silentGain.connect(ctx.destination);
 
+      // Guard against Bluetooth HFP AudioContext(16kHz) graph stalls in WebKit/Safari:
+      // if AudioContext is running yet emits zero frames for 2.5s, retry once at native hardware rate.
+      if (!startOpts?.forceDefaultRate) {
+        if (frameWatchdogRef.current !== null) window.clearTimeout(frameWatchdogRef.current);
+        frameWatchdogRef.current = window.setTimeout(() => {
+          frameWatchdogRef.current = null;
+          if (
+            sessionId.current === id &&
+            enabledRef.current &&
+            ctx.state === "running" &&
+            receivedFrames === 0
+          ) {
+            stopInternal({ preserveAwake: true, keepSwitchTimer: true });
+            void startRef.current?.({ silent: true, forceDefaultRate: true });
+          }
+        }, 2500);
+      }
+
+      const transportTag =
+        opened.transport === "bluetooth" || opened.transport === "usb" || opened.transport === "virtual"
+          ? `（${transportBadgeText(opened.transport)}）`
+          : "";
       const wakeList = (omniRef.current?.wake_words ?? ["Beni", "班尼"]).slice(0, 3).join(" / ");
-      if (!silent) {
+      if (opened.fallbackReason) {
+        notifyRef.current(opened.fallbackReason);
+      } else if (startOpts?.switchNotice) {
+        notifyRef.current(`已切换收音麦克风：${opened.label}${transportTag}`);
+      } else if (!silent) {
         notifyRef.current(
           initMode === "continuous"
-            ? "全免提连续语音已开启：直接说话停顿即发指令（喊「停下」随时打断）"
-            : `免提唤醒已开启：直接喊「${wakeList}」或「班尼，帮我…」即可下发语音指令`,
+            ? `全免提连续语音已开启（${opened.label}${transportTag}）：直接说话停顿即发指令`
+            : `免提唤醒已开启（${opened.label}${transportTag}）：直接喊「${wakeList}」即可下发语音指令`,
         );
       }
     } catch (e) {
       if (sessionId.current !== id) return;
-      stop();
+      stopInternal();
       if (!silent) {
         notifyRef.current(`无法开启免提麦克风: ${(e as Error).message}`);
       }
     }
-  }, [flushUtterance, handleResult, opts.demoMode, stop]);
+  }, [flushUtterance, handleResult, opts.demoMode, stopInternal]);
+  startRef.current = start;
 
   // Automatically stop hands-free microphone capture whenever no robot is connected,
   // so idle devices in the same room never overhear or respond while disconnected.
@@ -818,6 +909,53 @@ export function useHandsFreeVoice(opts: {
       void start({ silent: true });
     }
   }, [opts.demoMode, opts.connected, opts.omni, start]);
+
+  // Hot-switch active hands-free microphone when user selects another mic, plugs/pairs a Bluetooth
+  // mic, or changes macOS/iOS default audio input.
+  useEffect(() => {
+    return subscribeAudioInputChanges((reason) => {
+      if (reason === "active" || !enabledRef.current || !connectedRef.current) return;
+      const { devices, preference } = getAudioInputSnapshot();
+      const { target } = resolveTargetAudioInput(devices, preference);
+      const currentLabel = activeDeviceLabelRef.current;
+
+      if (reason === "preference") {
+        // Explicit user mic selection in UI -> switch immediately unless already on that exact device
+        if (target && currentLabel && labelsMatch(target.label, currentLabel)) {
+          return;
+        }
+        if (switchTimerRef.current !== null) window.clearTimeout(switchTimerRef.current);
+        switchTimerRef.current = window.setTimeout(() => {
+          switchTimerRef.current = null;
+          if (!enabledRef.current || !connectedRef.current) return;
+          stopInternal({ preserveAwake: true, keepSwitchTimer: true });
+          void start({ silent: true, switchNotice: true });
+        }, 80);
+        return;
+      }
+
+      // OS device plug/unplug or default input change -> only switch if resolved target actually changed!
+      if (!target || !target.label) return;
+      if (currentLabel && labelsMatch(target.label, currentLabel)) return;
+
+      if (switchTimerRef.current !== null) window.clearTimeout(switchTimerRef.current);
+      switchTimerRef.current = window.setTimeout(() => {
+        switchTimerRef.current = null;
+        if (!enabledRef.current || !connectedRef.current) return;
+        const latest = getAudioInputSnapshot();
+        const latestResolved = resolveTargetAudioInput(latest.devices, latest.preference);
+        if (
+          latestResolved.target &&
+          activeDeviceLabelRef.current &&
+          labelsMatch(latestResolved.target.label, activeDeviceLabelRef.current)
+        ) {
+          return;
+        }
+        stopInternal({ preserveAwake: true, keepSwitchTimer: true });
+        void start({ silent: true, switchNotice: true });
+      }, 380);
+    });
+  }, [start, stopInternal]);
 
   const prevAudioCfgRef = useRef<{ barge?: string; wake?: string; role?: UiRole } | null>(null);
   useEffect(() => {
@@ -890,6 +1028,8 @@ export function useHandsFreeVoice(opts: {
     lastMailboxQueued,
     lastMailboxPendingCount,
     lastMailboxPreempted,
+    activeDeviceLabel,
+    activeDeviceTransport,
     toggle,
     stop,
   };

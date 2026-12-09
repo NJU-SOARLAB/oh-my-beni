@@ -5,6 +5,28 @@ export type HapticStyle = "light" | "medium" | "heavy" | "warning" | "error";
 export type DriveControlMode = "auto" | "joystick" | "keyboard";
 export type OrientationLockMode = "auto" | "landscape" | "portrait";
 export type VideoFitMode = "auto" | "contain" | "cover";
+export type AudioInputTransport =
+  | "bluetooth"
+  | "built-in"
+  | "usb"
+  | "continuity"
+  | "virtual"
+  | "headset"
+  | "other";
+
+export interface NativeAudioInputDevice {
+  uid: string;
+  name: string;
+  transport: AudioInputTransport;
+  sampleRate: number;
+  channels: number;
+  isDefault: boolean;
+}
+
+export interface PreferredMicSetting {
+  uid?: string;
+  label?: string;
+}
 
 export interface NativeCapabilities {
   /** Native hardware H.265 decoder active (VideoToolbox / MediaCodec). */
@@ -50,6 +72,12 @@ export interface OhMyBeniNativeBridge {
     is_neural: boolean;
   } | null;
   setSystemVoicePrefs?: (prefs: { useSystemTts?: boolean; useSystemAsr?: boolean }) => void;
+  /** Live OS audio input devices pushed from CoreAudio HAL (macOS) or AVAudioSession (iOS). */
+  audioInputs?: NativeAudioInputDevice[];
+  /** User-pinned microphone persisted in native UserDefaults (survives ephemeral port changes). */
+  preferredMic?: PreferredMicSetting | null;
+  setPreferredMic?: (pref: PreferredMicSetting | null) => void;
+  refreshAudioInputs?: () => void;
 }
 
 declare const __OHMYBENI_BUILD_VERSION__: string | undefined;

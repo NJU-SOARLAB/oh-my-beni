@@ -1,3 +1,4 @@
+import AVFoundation
 import GameController
 import SwiftUI
 import UIKit
@@ -9,6 +10,7 @@ struct CockpitWebView: UIViewRepresentable {
     let onHaptic: (String) -> Void
     let onOrientationLock: (String) -> Void
     let onMicActive: (Bool) -> Void
+    let onSetPreferredMic: (String, String) -> Void
     let onSetDeepSeekApiKey: (String) -> Void
     let onSetSystemVoicePrefs: (Bool?, Bool?) -> Void
     let onOpenSettings: () -> Void
@@ -48,6 +50,16 @@ struct CockpitWebView: UIViewRepresentable {
         // Stored natively: the dashboard origin's port can change between launches (8765 busy ->
         // ephemeral port), which would reset a localStorage flag and replay onboarding every time.
         let onboardingDone = UserDefaults.standard.bool(forKey: "ohmybeni.onboardingDone") ? "true" : "false"
+        let audioInputsJson = NativeAudioManager.audioInputsJson()
+        let preferredMicJson: String = {
+            let uid = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicUid") ?? ""
+            let label = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicLabel") ?? ""
+            guard !uid.isEmpty || !label.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: ["uid": uid, "label": label]),
+                  let str = String(data: data, encoding: .utf8)
+            else { return "null" }
+            return str
+        }()
 
         let bridgeScript = """
         (function() {
@@ -64,6 +76,8 @@ struct CockpitWebView: UIViewRepresentable {
             hasDeepSeekApiKey: \(hasKey),
             onboardingDone: \(onboardingDone),
             systemTtsVoice: \(sysVoiceJson),
+            audioInputs: \(audioInputsJson),
+            preferredMic: \(preferredMicJson),
             gamepad: null,
             capabilities: {
               hardwareVideoDecoder: true,
@@ -83,6 +97,15 @@ struct CockpitWebView: UIViewRepresentable {
             setNativeMicActive: function(active) {
               post({ type: "mic", active: Boolean(active) });
               return Promise.resolve(true);
+            },
+            setPreferredMic: function(pref) {
+              const uid = pref && typeof pref.uid === "string" ? pref.uid : "";
+              const label = pref && typeof pref.label === "string" ? pref.label : "";
+              this.preferredMic = (uid || label) ? { uid, label } : null;
+              post({ type: "setPreferredMic", uid, label });
+            },
+            refreshAudioInputs: function() {
+              post({ type: "refreshAudioInputs" });
             },
             setDeepSeekApiKey: function(apiKey) {
               post({ type: "setDeepSeekApiKey", apiKey: String(apiKey || "") });
@@ -132,6 +155,7 @@ struct CockpitWebView: UIViewRepresentable {
 
         context.coordinator.loadedUrl = url
         context.coordinator.startGamepadBridge(webView: webView)
+        context.coordinator.startAudioRouteBridge(webView: webView)
         webView.load(URLRequest(url: url))
         return webView
     }
@@ -144,6 +168,7 @@ struct CockpitWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopAudioRouteBridge()
         coordinator.stopGamepadBridge()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ohmybeni")
         uiView.navigationDelegate = nil
@@ -159,9 +184,47 @@ struct CockpitWebView: UIViewRepresentable {
         private var gamepadTimer: Timer?
         private var gamepadObservers: [NSObjectProtocol] = []
         private var lastGamepadJson: String = ""
+        private var audioRouteObserver: NSObjectProtocol?
+        private var lastAudioInputsJson: String = ""
 
         init(_ parent: CockpitWebView) {
             self.parent = parent
+        }
+
+        func startAudioRouteBridge(webView: WKWebView) {
+            stopAudioRouteBridge()
+            self.webView = webView
+            audioRouteObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.pushAudioInputs(force: true)
+                }
+            }
+            pushAudioInputs(force: true)
+        }
+
+        func stopAudioRouteBridge() {
+            if let obs = audioRouteObserver {
+                NotificationCenter.default.removeObserver(obs)
+                audioRouteObserver = nil
+            }
+        }
+
+        private func pushAudioInputs(force: Bool) {
+            guard let webView else { return }
+            let json = NativeAudioManager.audioInputsJson()
+            if !force && json == lastAudioInputsJson { return }
+            lastAudioInputsJson = json
+            let js = """
+            if(window.__OHMYBENI_NATIVE__){
+              window.__OHMYBENI_NATIVE__.audioInputs=\(json);
+              window.dispatchEvent(new CustomEvent("ohmybeni:audio-inputs",{detail:window.__OHMYBENI_NATIVE__.audioInputs}));
+            }
+            """
+            webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
         func startGamepadBridge(webView: WKWebView) {
@@ -253,6 +316,7 @@ struct CockpitWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             pushGamepadState(force: true)
+            pushAudioInputs(force: true)
         }
 
         func userContentController(
@@ -268,6 +332,15 @@ struct CockpitWebView: UIViewRepresentable {
                 parent.onOrientationLock(dict["mode"] as? String ?? "auto")
             case "mic":
                 parent.onMicActive(dict["active"] as? Bool ?? false)
+            case "setPreferredMic":
+                let uid = dict["uid"] as? String ?? ""
+                let label = dict["label"] as? String ?? ""
+                parent.onSetPreferredMic(uid, label)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    self?.pushAudioInputs(force: true)
+                }
+            case "refreshAudioInputs":
+                pushAudioInputs(force: true)
             case "setDeepSeekApiKey":
                 parent.onSetDeepSeekApiKey(dict["apiKey"] as? String ?? "")
             case "setSystemVoicePrefs":

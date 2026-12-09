@@ -7,6 +7,8 @@
  * banded Dynamic Time Warping (DTW) cosine similarity (< 2 ms CPU per utterance).
  */
 
+import { openAudioInputStream } from "./audioInput";
+
 const STORAGE_KEY = "ohmybeni_wake_templates_v1";
 const SAMPLE_RATE = 16_000;
 const WIN_SAMPLES = 400; // 25 ms
@@ -294,13 +296,11 @@ export async function recordWakeSamplePcm16k(opts: {
   onLevel?: (level: number) => void;
 } = {}): Promise<{ pcm16k: Int16Array; durationMs: number }> {
   const maxMs = opts.maxMs ?? 2400;
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-    },
+  const { stream } = await openAudioInputStream({
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
   });
   const AudioCtx =
     window.AudioContext ||

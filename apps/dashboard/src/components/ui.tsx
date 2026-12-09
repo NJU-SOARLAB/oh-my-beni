@@ -154,6 +154,8 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
       <polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5" />
     </>
   ),
+  chevronDown: <path d="m6 9 6 6 6-6" />,
+  bluetooth: <path d="m7 7 10 10-5 5V2l5 5L7 17" />,
 };
 
 export type IconName = keyof typeof ICON_PATHS;

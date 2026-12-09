@@ -75,6 +75,16 @@ struct MacCockpitWebView: NSViewRepresentable {
         // Stored natively: the dashboard origin's port can change between launches (8765 busy ->
         // ephemeral port), which would reset a localStorage flag and replay onboarding every time.
         let onboardingDone = UserDefaults.standard.bool(forKey: "ohmybeni.onboardingDone") ? "true" : "false"
+        let audioInputsJson = MacAudioInputMonitor.audioInputsJson()
+        let preferredMicJson: String = {
+            let uid = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicUid") ?? ""
+            let label = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicLabel") ?? ""
+            guard !uid.isEmpty || !label.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: ["uid": uid, "label": label]),
+                  let str = String(data: data, encoding: .utf8)
+            else { return "null" }
+            return str
+        }()
 
         let bridgeScript = """
         (function() {
@@ -91,6 +101,8 @@ struct MacCockpitWebView: NSViewRepresentable {
             hasDeepSeekApiKey: \(hasKey),
             onboardingDone: \(onboardingDone),
             systemTtsVoice: \(sysVoiceJson),
+            audioInputs: \(audioInputsJson),
+            preferredMic: \(preferredMicJson),
             gamepad: null,
             capabilities: {
               hardwareVideoDecoder: true,
@@ -110,6 +122,15 @@ struct MacCockpitWebView: NSViewRepresentable {
             setNativeMicActive: function(active) {
               post({ type: "mic", active: Boolean(active) });
               return Promise.resolve(true);
+            },
+            setPreferredMic: function(pref) {
+              const uid = pref && typeof pref.uid === "string" ? pref.uid : "";
+              const label = pref && typeof pref.label === "string" ? pref.label : "";
+              this.preferredMic = (uid || label) ? { uid, label } : null;
+              post({ type: "setPreferredMic", uid, label });
+            },
+            refreshAudioInputs: function() {
+              post({ type: "refreshAudioInputs" });
             },
             setDeepSeekApiKey: function(apiKey) {
               post({ type: "setDeepSeekApiKey", apiKey: String(apiKey || "") });
@@ -156,6 +177,7 @@ struct MacCockpitWebView: NSViewRepresentable {
         context.coordinator.loadedUrl = url
         context.coordinator.lastReloadNonce = reloadNonce
         context.coordinator.startGamepadBridge(webView: webView)
+        context.coordinator.startAudioInputBridge(webView: webView)
         webView.load(URLRequest(url: url))
         return webView
     }
@@ -174,6 +196,7 @@ struct MacCockpitWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopAudioInputBridge()
         coordinator.stopGamepadBridge()
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "ohmybeni")
         nsView.navigationDelegate = nil
@@ -190,9 +213,55 @@ struct MacCockpitWebView: NSViewRepresentable {
         private var gamepadTimer: Timer?
         private var gamepadObservers: [NSObjectProtocol] = []
         private var lastGamepadJson: String = ""
+        private let audioInputMonitor = MacAudioInputMonitor()
+        private var wakeAudioObserver: NSObjectProtocol?
+        private var lastAudioInputsJson: String = ""
 
         init(_ parent: MacCockpitWebView) {
             self.parent = parent
+        }
+
+        // MARK: - Native CoreAudio Input Monitor Bridge (Bluetooth / USB / Built-in Mics)
+
+        func startAudioInputBridge(webView: WKWebView) {
+            stopAudioInputBridge()
+            self.webView = webView
+            audioInputMonitor.start { [weak self] devices in
+                let json = MacAudioInputMonitor.audioInputsJson(from: devices)
+                Task { @MainActor [weak self] in
+                    self?.pushAudioInputs(json: json, force: false)
+                }
+            }
+            wakeAudioObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.audioInputMonitor.refreshNow()
+                }
+            }
+        }
+
+        func stopAudioInputBridge() {
+            audioInputMonitor.stop()
+            if let obs = wakeAudioObserver {
+                NSWorkspace.shared.notificationCenter.removeObserver(obs)
+                wakeAudioObserver = nil
+            }
+        }
+
+        private func pushAudioInputs(json: String, force: Bool) {
+            guard let webView else { return }
+            if !force && json == lastAudioInputsJson { return }
+            lastAudioInputsJson = json
+            let js = """
+            if(window.__OHMYBENI_NATIVE__){
+              window.__OHMYBENI_NATIVE__.audioInputs=\(json);
+              window.dispatchEvent(new CustomEvent("ohmybeni:audio-inputs",{detail:window.__OHMYBENI_NATIVE__.audioInputs}));
+            }
+            """
+            webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
         // MARK: - Native GameController.framework Bridge (Bluetooth / USB Gamepads)
@@ -290,6 +359,20 @@ struct MacCockpitWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             pushGamepadState(force: true)
+            pushAudioInputs(json: MacAudioInputMonitor.audioInputsJson(), force: true)
+            let uid = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicUid") ?? ""
+            let label = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicLabel") ?? ""
+            let prefJson: String = {
+                guard !uid.isEmpty || !label.isEmpty,
+                      let data = try? JSONSerialization.data(withJSONObject: ["uid": uid, "label": label]),
+                      let str = String(data: data, encoding: .utf8)
+                else { return "null" }
+                return str
+            }()
+            webView.evaluateJavaScript(
+                "if(window.__OHMYBENI_NATIVE__){window.__OHMYBENI_NATIVE__.preferredMic=\(prefJson);}",
+                completionHandler: nil
+            )
         }
 
         // MARK: - WKScriptMessageHandler
@@ -305,6 +388,18 @@ struct MacCockpitWebView: NSViewRepresentable {
                 parent.onHaptic(dict["style"] as? String ?? "light")
             case "mic":
                 parent.onMicActive(dict["active"] as? Bool ?? false)
+            case "setPreferredMic":
+                let uid = (dict["uid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = (dict["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if uid.isEmpty && label.isEmpty {
+                    UserDefaults.standard.removeObject(forKey: "ohmybeni.preferredMicUid")
+                    UserDefaults.standard.removeObject(forKey: "ohmybeni.preferredMicLabel")
+                } else {
+                    UserDefaults.standard.set(uid, forKey: "ohmybeni.preferredMicUid")
+                    UserDefaults.standard.set(label, forKey: "ohmybeni.preferredMicLabel")
+                }
+            case "refreshAudioInputs":
+                pushAudioInputs(json: MacAudioInputMonitor.audioInputsJson(), force: true)
             case "setDeepSeekApiKey":
                 parent.onSetDeepSeekApiKey(dict["apiKey"] as? String ?? "")
             case "setSystemVoicePrefs":

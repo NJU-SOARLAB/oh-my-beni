@@ -25,6 +25,7 @@ import {
 } from "../api";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { GatekeeperMailboxSection } from "./GatekeeperMailboxSection";
+import { MicDeviceSettingsCard } from "./MicDevicePicker";
 import { VoiceprintSection } from "./VoiceprintSection";
 import {
   extractAcousticFrames,
@@ -3320,6 +3321,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </>
               ) : section === "wake" ? (
                 <>
+                  <MicDeviceSettingsCard demoMode={demoMode} notify={notify} />
+
                   {renderAsrProviderSection()}
 
                   <div className="row between" style={{ gap: 10 }}>
