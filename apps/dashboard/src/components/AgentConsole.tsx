@@ -17,6 +17,7 @@ import {
 } from "../api";
 import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
 import { openAudioInputStream } from "../hooks/audioInput";
+import { MicPickerPopoverButton } from "./MicDevicePicker";
 import { Icon, StatusDot } from "./ui";
 
 export interface AgentLivePreview {
@@ -855,6 +856,14 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
             <Icon name="volume" size={12} />
             <span>{voiceChipLabel}</span>
           </button>
+          <span className="ac-voice-k">麦克风</span>
+          <MicPickerPopoverButton
+            handsFree={handsFree}
+            demoMode={demoMode}
+            notify={notify}
+            variant="chip"
+            compact={compact}
+          />
           {simulated && (
             <span className="ac-sim-tag" title="浏览器仿真模式：回复为脚本化示例，连接本机 beni-daemon --dsh 后由 DeepSeek Harness 真实执行">
               仿真

@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   labelsMatch,
   openAudioInputStream,
@@ -14,16 +15,29 @@ function formatSampleRate(hz?: number): string {
   return hz >= 1000 ? `${(hz / 1000).toFixed(hz % 1000 === 0 ? 0 : 1)} kHz` : `${hz} Hz`;
 }
 
+/** Shorten verbose CoreAudio/Bluetooth labels for compact toolbar pills while preserving recognizability. */
+function shortMicLabel(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return "选麦克风";
+  return clean
+    .replace(/-[0-9A-Fa-f]{4,8}$/, "") // e.g. "DJI Mic Mini 2-96B82D" -> "DJI Mic Mini 2"
+    .replace(/\bVirtual\s+Microphone\b/i, "虚拟麦")
+    .replace(/\bMicrophone\b/i, "麦克风")
+    .trim();
+}
+
 /**
- * Compact split-button microphone picker anchored beside the desktop top-bar hands-free button.
- * Lets users inspect detected Bluetooth / USB / Built-in / Virtual microphones and hot-switch
- * input devices at any time without leaving the cockpit.
+ * Self-explanatory microphone selector button + portal popover.
+ * Always displays the active microphone name (with Bluetooth/Virtual cue) and dropdown chevron
+ * so users immediately recognize it as the microphone switcher.
  */
 export const MicPickerPopoverButton: React.FC<{
   handsFree: HandsFreeVoiceState;
   demoMode: boolean;
   notify: (msg: string) => void;
-}> = ({ handsFree, demoMode, notify }) => {
+  variant?: "topbar" | "chip";
+  compact?: boolean;
+}> = ({ handsFree, demoMode, notify, variant = "topbar", compact = false }) => {
   const {
     devices,
     preference,
@@ -37,33 +51,61 @@ export const MicPickerPopoverButton: React.FC<{
   } = useAudioInputs();
   const [open, setOpen] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const updatePopoverPosition = useCallback(() => {
+    const btn = triggerRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const popWidth = Math.min(316, window.innerWidth - 20);
+    const preferredLeft = rect.right - popWidth;
+    const left = Math.max(10, Math.min(preferredLeft, window.innerWidth - popWidth - 10));
+    const top = Math.min(rect.bottom + 6, window.innerHeight - 120);
+    setPos({ top, left });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePopoverPosition();
+  }, [open, updatePopoverPosition, devices.length]);
 
   useEffect(() => {
     if (!open) return;
     void refresh();
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return;
       }
+      setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onReflow = () => updatePopoverPosition();
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onReflow, { passive: true });
+    window.addEventListener("scroll", onReflow, { capture: true, passive: true });
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onReflow);
+      window.removeEventListener("scroll", onReflow, true);
     };
-  }, [open, refresh]);
+  }, [open, refresh, updatePopoverPosition]);
 
   const effectiveLabel =
     handsFree.activeDeviceLabel ||
     active?.label ||
     selectedDevice?.label ||
     defaultDevice?.label ||
-    "系统默认麦克风";
+    "";
   const effectiveTransport =
     handsFree.activeDeviceTransport ||
     active?.transport ||
@@ -78,6 +120,8 @@ export const MicPickerPopoverButton: React.FC<{
 
   const pinnedOffline =
     preference.mode === "pinned" && Boolean(preference.label) && !selectedDevice;
+
+  const displayShortName = effectiveLabel ? shortMicLabel(effectiveLabel) : "选麦克风";
 
   const handleSelect = (opt: AudioInputOption | "auto") => {
     select(opt);
@@ -109,168 +153,193 @@ export const MicPickerPopoverButton: React.FC<{
   };
 
   const titleText = virtualHijackingBluetooth
-    ? `选择收音麦克风 · 提示：系统默认当前为虚拟麦「${defaultDevice?.label}」，可一键切至蓝牙麦「${bluetoothDevices[0].label}」`
-    : `选择收音麦克风（当前：${effectiveLabel}${effectiveTransport === "bluetooth" ? " · 蓝牙" : ""}）`;
+    ? `切换收音麦克风 · 提示：系统默认当前为虚拟麦「${defaultDevice?.label}」，点击可一键切至蓝牙麦「${bluetoothDevices[0].label}」`
+    : effectiveLabel
+      ? `点击切换收音麦克风（当前：${effectiveLabel} · ${transportBadgeText(effectiveTransport)}）`
+      : "点击选择收音麦克风（支持蓝牙 / USB / 内置麦）";
 
-  return (
-    <div className="hf-mic-wrap tb-desktop-only" ref={rootRef}>
-      <button
-        type="button"
-        className={`hf-mic-trigger phase-${handsFree.phase} ${open ? "open" : ""} ${
-          virtualHijackingBluetooth || pinnedOffline ? "has-alert" : ""
-        } ${effectiveTransport === "bluetooth" ? "is-bt" : ""}`}
-        disabled={demoMode}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="选择收音麦克风"
-        title={titleText}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {effectiveTransport === "bluetooth" ? (
-          <Icon name="bluetooth" size={11} />
-        ) : (
-          <Icon name="chevronDown" size={12} />
-        )}
-        {(virtualHijackingBluetooth || pinnedOffline) && (
-          <span className="hf-mic-dot" aria-hidden="true" />
-        )}
-      </button>
+  const btnClass =
+    variant === "chip"
+      ? `voice-chip mic-voice-chip ${open ? "open" : ""} ${
+          effectiveTransport === "bluetooth" ? "is-bt" : ""
+        } ${virtualHijackingBluetooth || pinnedOffline ? "has-alert" : ""}`
+      : `hf-mic-pill ${open ? "open" : ""} ${
+          effectiveTransport === "bluetooth" ? "is-bt" : ""
+        } ${virtualHijackingBluetooth || pinnedOffline ? "has-alert" : ""}`;
 
-      {open && (
-        <div className="hf-mic-popover" role="menu" aria-label="选择收音麦克风">
-          <div className="hf-mic-pop-head">
-            <div className="hf-mic-pop-title">
-              <Icon name="mic" size={13} />
-              <span>收音麦克风</span>
-            </div>
-            <button
-              type="button"
-              className="hf-mic-refresh"
-              disabled={refreshing}
-              onClick={() => void refresh()}
-              title="刷新蓝牙与外接麦克风列表"
-              aria-label="刷新麦克风列表"
-            >
-              <Icon name="refresh" size={12} />
-            </button>
-          </div>
-
-          {handsFree.enabled && handsFree.activeDeviceLabel && (
-            <div className="hf-mic-live-strip">
-              <StatusDot tone={effectiveTransport === "virtual" ? "warn" : "ok"} />
-              <span className="hf-mic-live-name" title={handsFree.activeDeviceLabel}>
-                正在收音：{handsFree.activeDeviceLabel}
-              </span>
-              <span className={`mic-badge t-${effectiveTransport}`}>
-                {transportBadgeText(effectiveTransport)}
-              </span>
-            </div>
-          )}
-
-          {virtualHijackingBluetooth && (
-            <div className="hf-mic-hint warn">
-              <div className="hf-mic-hint-text">
-                系统默认输入当前为虚拟麦「{defaultDevice?.label}」，未自动切到蓝牙麦。
+  const popoverNode =
+    open && pos
+      ? createPortal(
+          <div
+            ref={popoverRef}
+            className="hf-mic-popover"
+            role="menu"
+            aria-label="选择收音麦克风"
+            style={{ top: pos.top, left: pos.left }}
+          >
+            <div className="hf-mic-pop-head">
+              <div className="hf-mic-pop-title">
+                <Icon name="mic" size={13} />
+                <span>选择收音麦克风</span>
               </div>
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => handleSelect(bluetoothDevices[0])}
+                className="hf-mic-refresh"
+                disabled={refreshing}
+                onClick={() => void refresh()}
+                title="刷新蓝牙与外接麦克风列表"
+                aria-label="刷新麦克风列表"
               >
-                <Icon name="bluetooth" size={11} />
-                切到 {bluetoothDevices[0].label}
+                <Icon name="refresh" size={12} />
               </button>
             </div>
-          )}
 
-          {pinnedOffline && (
-            <div className="hf-mic-hint warn">
-              <div className="hf-mic-hint-text">
-                已固定「{preference.label}」（当前离线），重新连接蓝牙后将自动切回。
-              </div>
-            </div>
-          )}
-
-          <div className="hf-mic-list">
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={preference.mode === "auto"}
-              className={`hf-mic-item ${preference.mode === "auto" ? "selected" : ""}`}
-              onClick={() => handleSelect("auto")}
-            >
-              <span className="hf-mic-check">
-                {preference.mode === "auto" ? <Icon name="check" size={12} /> : null}
-              </span>
-              <span className="hf-mic-item-main">
-                <span className="hf-mic-item-name">跟随系统默认</span>
-                <span className="hf-mic-item-sub">
-                  {defaultDevice
-                    ? `当前默认：${defaultDevice.label}（${transportBadgeText(defaultDevice.transport)}）`
-                    : "自动跟随 macOS / 系统默认输入切换"}
+            {handsFree.enabled && handsFree.activeDeviceLabel && (
+              <div className="hf-mic-live-strip">
+                <StatusDot tone={effectiveTransport === "virtual" ? "warn" : "ok"} />
+                <span className="hf-mic-live-name" title={handsFree.activeDeviceLabel}>
+                  收音中：{handsFree.activeDeviceLabel}
                 </span>
-              </span>
-            </button>
+                <span className="hf-meter" aria-hidden="true">
+                  <span
+                    className="hf-meter-fill"
+                    style={{ width: `${Math.max(10, Math.round(handsFree.level * 100))}%` }}
+                  />
+                </span>
+              </div>
+            )}
 
-            {devices.map((dev) => {
-              const isSelected =
-                preference.mode === "pinned" &&
-                ((Boolean(preference.uid) && preference.uid === dev.uid) ||
-                  (Boolean(preference.deviceId) && preference.deviceId === dev.deviceId) ||
-                  labelsMatch(preference.label, dev.label));
-              const isLive =
-                handsFree.enabled && labelsMatch(handsFree.activeDeviceLabel, dev.label);
-              const rateText = formatSampleRate(dev.sampleRate);
-              return (
-                <button
-                  key={dev.key}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={isSelected}
-                  className={`hf-mic-item ${isSelected ? "selected" : ""}`}
-                  onClick={() => handleSelect(dev)}
-                >
-                  <span className="hf-mic-check">
-                    {isSelected ? <Icon name="check" size={12} /> : null}
-                  </span>
-                  <span className="hf-mic-item-main">
-                    <span className="hf-mic-item-row">
-                      <span className="hf-mic-item-name">{dev.label}</span>
-                      <span className={`mic-badge t-${dev.transport}`}>
-                        {transportBadgeText(dev.transport)}
-                      </span>
-                    </span>
-                    <span className="hf-mic-item-sub">
-                      {[
-                        dev.isDefault ? "系统默认" : "",
-                        isLive ? "收音中" : "",
-                        rateText,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ") || "点击固定为此收音设备"}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-
-            {devices.length === 0 && (
-              <div className="hf-mic-empty">
-                <div className="text-xs muted">暂未读取到设备名称（浏览器需先授权麦克风）</div>
+            {virtualHijackingBluetooth && (
+              <div className="hf-mic-hint warn">
+                <div className="hf-mic-hint-text">
+                  系统默认输入当前为虚拟麦「{defaultDevice?.label}」，未自动切到蓝牙麦。
+                </div>
                 <button
                   type="button"
-                  className="btn btn-sm btn-subtle"
-                  disabled={unlocking}
-                  onClick={() => void handleUnlockScan()}
+                  className="btn btn-sm btn-primary"
+                  onClick={() => handleSelect(bluetoothDevices[0])}
                 >
-                  {unlocking ? "扫描中…" : "授权并扫描麦克风"}
+                  <Icon name="bluetooth" size={11} />
+                  切到 {bluetoothDevices[0].label}
                 </button>
               </div>
             )}
-          </div>
-        </div>
-      )}
-    </div>
+
+            {pinnedOffline && (
+              <div className="hf-mic-hint warn">
+                <div className="hf-mic-hint-text">
+                  已固定「{preference.label}」（当前离线），重新连接蓝牙后将自动切回。
+                </div>
+              </div>
+            )}
+
+            <div className="hf-mic-list">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={preference.mode === "auto"}
+                className={`hf-mic-item ${preference.mode === "auto" ? "selected" : ""}`}
+                onClick={() => handleSelect("auto")}
+              >
+                <span className="hf-mic-check">
+                  {preference.mode === "auto" ? <Icon name="check" size={12} /> : null}
+                </span>
+                <span className="hf-mic-item-main">
+                  <span className="hf-mic-item-name">跟随系统默认</span>
+                  <span className="hf-mic-item-sub">
+                    {defaultDevice
+                      ? `当前默认：${defaultDevice.label}（${transportBadgeText(defaultDevice.transport)}）`
+                      : "自动跟随 macOS / 系统默认输入切换"}
+                  </span>
+                </span>
+              </button>
+
+              {devices.map((dev) => {
+                const isSelected =
+                  preference.mode === "pinned" &&
+                  ((Boolean(preference.uid) && preference.uid === dev.uid) ||
+                    (Boolean(preference.deviceId) && preference.deviceId === dev.deviceId) ||
+                    labelsMatch(preference.label, dev.label));
+                const isLive =
+                  handsFree.enabled && labelsMatch(handsFree.activeDeviceLabel, dev.label);
+                const rateText = formatSampleRate(dev.sampleRate);
+                return (
+                  <button
+                    key={dev.key}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSelected}
+                    className={`hf-mic-item ${isSelected ? "selected" : ""}`}
+                    onClick={() => handleSelect(dev)}
+                  >
+                    <span className="hf-mic-check">
+                      {isSelected ? <Icon name="check" size={12} /> : null}
+                    </span>
+                    <span className="hf-mic-item-main">
+                      <span className="hf-mic-item-row">
+                        <span className="hf-mic-item-name">{dev.label}</span>
+                        <span className={`mic-badge t-${dev.transport}`}>
+                          {transportBadgeText(dev.transport)}
+                        </span>
+                      </span>
+                      <span className="hf-mic-item-sub">
+                        {[
+                          dev.isDefault ? "系统默认" : "",
+                          isLive ? "收音中" : "",
+                          rateText,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "点击固定为此收音设备"}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+
+              {devices.length === 0 && (
+                <div className="hf-mic-empty">
+                  <div className="text-xs muted">暂未读取到设备名称（浏览器需先授权麦克风）</div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-subtle"
+                    disabled={unlocking}
+                    onClick={() => void handleUnlockScan()}
+                  >
+                    {unlocking ? "扫描中…" : "授权并扫描麦克风"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={btnClass}
+        disabled={demoMode}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`选择收音麦克风，当前：${effectiveLabel || "系统默认"}`}
+        title={titleText}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Icon name="mic" size={compact ? 11 : 12} />
+        {effectiveTransport === "bluetooth" && (
+          <span className="hf-mic-bt-tag">蓝牙</span>
+        )}
+        <span className="hf-mic-label">{displayShortName}</span>
+        {(virtualHijackingBluetooth || pinnedOffline) && (
+          <span className="hf-mic-inline-dot" aria-hidden="true" />
+        )}
+        <Icon name="chevronDown" size={compact ? 11 : 12} />
+      </button>
+      {popoverNode}
+    </>
   );
 };
 
