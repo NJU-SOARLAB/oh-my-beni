@@ -656,6 +656,26 @@ pub unsafe extern "C" fn beni_mobile_push_decoded_jpeg(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn beni_mobile_get_video_encode_params(
+    handle: *const BeniMobileHandle,
+    jpeg_quality_out: *mut u8,
+    target_fps_out: *mut u8,
+) {
+    let (q, fps) = if handle.is_null() {
+        (90u8, 30u8)
+    } else {
+        let h = unsafe { &*handle };
+        h.core.video_decoder.encode_params()
+    };
+    if !jpeg_quality_out.is_null() {
+        unsafe { *jpeg_quality_out = q };
+    }
+    if !target_fps_out.is_null() {
+        unsafe { *target_fps_out = fps };
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn beni_mobile_complete_tts(
     handle: *const BeniMobileHandle,
     req_id: u64,

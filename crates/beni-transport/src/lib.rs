@@ -11,8 +11,10 @@ pub mod zenoh_pump;
 pub use credentials::{BeniCredentials, BENI_DEFAULT_PORT, BENI_PSK_IDENTITY};
 pub use psk_tls::{accept_psk_tls, build_mock_psk_tls_server_ctx, dial_psk_tls, TlsHandshakeReport};
 pub use rtc::{
-    accept_mock_robot_offer, discover_local_ipv4_for, sanitize_beni_offer_sdp, PreparedClientRtc,
+    accept_mock_robot_offer, discover_local_ipv4_for, normalize_target_bitrate_kbps,
+    sanitize_beni_offer_sdp, sanitize_beni_offer_sdp_with_bitrate, PreparedClientRtc,
     ReceivedVideoAu, RtcStatsSnapshot, RunningRtcEndpoint, VideoTrackKind,
+    MAX_VIDEO_BITRATE_KBPS, MIN_VIDEO_BITRATE_KBPS,
 };
 pub use session::{
     BeniClientSession, ConnectOptions, ConnectionStage, ConnectionTimeline, InboundPacket,

@@ -81,6 +81,9 @@ final class MacBeniDaemonBridge: @unchecked Sendable {
             },
             onRequestKeyframe: { [weak self] camera in
                 self?.requestVideoKeyframe(camera: camera)
+            },
+            encodeParamsProvider: { [weak self] in
+                self?.videoEncodeParams() ?? (0.90, 30)
             }
         )
 
@@ -187,6 +190,17 @@ final class MacBeniDaemonBridge: @unchecked Sendable {
         defer { beni_mobile_free_string(ptr) }
         guard let data = String(cString: ptr).data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(DshEnv.self, from: data)
+    }
+
+    func videoEncodeParams() -> (jpegQuality: CGFloat, targetFps: Int) {
+        handleLock.lock()
+        let h = handle
+        handleLock.unlock()
+        guard let h else { return (0.90, 30) }
+        var q: UInt8 = 90
+        var fps: UInt8 = 30
+        beni_mobile_get_video_encode_params(h, &q, &fps)
+        return (CGFloat(q) / 100.0, Int(fps))
     }
 
     func pushDecodedJpeg(camera: String, jpeg: Data, width: UInt32, height: UInt32, tsMs: UInt64) {

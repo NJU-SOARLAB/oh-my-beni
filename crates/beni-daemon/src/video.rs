@@ -11,10 +11,67 @@
 //! `beni_look` cache/broadcast channels.
 
 use beni_transport::VideoTrackKind;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 use tracing::info;
+
+pub const DEFAULT_VIDEO_JPEG_QUALITY: u8 = 90;
+pub const MIN_VIDEO_JPEG_QUALITY: u8 = 60;
+pub const MAX_VIDEO_JPEG_QUALITY: u8 = 98;
+pub const DEFAULT_VIDEO_TARGET_FPS: u8 = 30;
+pub const MIN_VIDEO_TARGET_FPS: u8 = 10;
+pub const MAX_VIDEO_TARGET_FPS: u8 = 60;
+
+pub fn clamp_jpeg_quality(q: u8) -> u8 {
+    q.clamp(MIN_VIDEO_JPEG_QUALITY, MAX_VIDEO_JPEG_QUALITY)
+}
+
+pub fn clamp_target_fps(fps: u8) -> u8 {
+    fps.clamp(MIN_VIDEO_TARGET_FPS, MAX_VIDEO_TARGET_FPS)
+}
+
+/// Map JPEG quality percentage (60..=98) to FFmpeg MJPEG `-q:v` (2=highest .. 5=standard).
+pub fn map_jpeg_quality_to_ffmpeg_qv(quality: u8) -> u8 {
+    match clamp_jpeg_quality(quality) {
+        92..=98 => 2,
+        84..=91 => 3,
+        74..=83 => 4,
+        _ => 5,
+    }
+}
+
+/// Returns `true` when an Annex-B HEVC (H.265) access unit contains an IRAP keyframe NAL unit
+/// (BLA/IDR/CRA, NAL types 16..=23). Used to gate decoding cleanly after RTP discontinuities so
+/// orphaned/corrupted P-frames never trigger hardware `-12909` error cascades.
+pub fn contains_hevc_irap(annexb: &[u8]) -> bool {
+    let n = annexb.len();
+    let mut i = 0usize;
+    while i + 3 < n {
+        let start_len = if annexb[i] == 0 && annexb[i + 1] == 0 && annexb[i + 2] == 1 {
+            3
+        } else if i + 4 < n
+            && annexb[i] == 0
+            && annexb[i + 1] == 0
+            && annexb[i + 2] == 0
+            && annexb[i + 3] == 1
+        {
+            4
+        } else {
+            i += 1;
+            continue;
+        };
+        let nal_idx = i + start_len;
+        if nal_idx < n {
+            let nal_type = (annexb[nal_idx] >> 1) & 0x3F;
+            if (16..=23).contains(&nal_type) {
+                return true;
+            }
+        }
+        i = nal_idx + 1;
+    }
+    false
+}
 
 #[cfg(feature = "ffmpeg-video")]
 use std::process::Stdio;
@@ -105,7 +162,7 @@ impl TrackDecoder {
     }
 
     #[cfg(feature = "ffmpeg-video")]
-    async fn push_annexb_ffmpeg(&self, annexb: Vec<u8>) {
+    async fn push_annexb_ffmpeg(&self, annexb: Vec<u8>, qv: u8) {
         let tx_opt = {
             let mut guard = self.input_tx.lock().await;
             let need_spawn = match guard.as_ref() {
@@ -113,7 +170,7 @@ impl TrackDecoder {
                 None => true,
             };
             if need_spawn {
-                match self.spawn_ffmpeg() {
+                match self.spawn_ffmpeg(qv) {
                     Ok(tx) => {
                         *guard = Some(tx.clone());
                         Some(tx)
@@ -134,7 +191,14 @@ impl TrackDecoder {
     }
 
     #[cfg(feature = "ffmpeg-video")]
-    fn spawn_ffmpeg(&self) -> std::io::Result<mpsc::Sender<Vec<u8>>> {
+    async fn restart_ffmpeg(&self) {
+        let mut guard = self.input_tx.lock().await;
+        *guard = None;
+    }
+
+    #[cfg(feature = "ffmpeg-video")]
+    fn spawn_ffmpeg(&self, qv: u8) -> std::io::Result<mpsc::Sender<Vec<u8>>> {
+        let qv_str = qv.clamp(2, 10).to_string();
         let mut child = Command::new("ffmpeg")
             .args([
                 "-hide_banner",
@@ -164,7 +228,7 @@ impl TrackDecoder {
                 "-boundary_tag",
                 MPJPEG_BOUNDARY,
                 "-q:v",
-                "5",
+                &qv_str,
                 "pipe:1",
             ])
             .stdin(Stdio::piped())
@@ -303,6 +367,8 @@ pub struct VideoDecoderHub {
     main: TrackDecoder,
     stereo: TrackDecoder,
     external_sink: RwLock<Option<Arc<dyn ExternalH265Sink>>>,
+    jpeg_quality: AtomicU8,
+    target_fps: AtomicU8,
 }
 
 impl Default for VideoDecoderHub {
@@ -313,11 +379,45 @@ impl Default for VideoDecoderHub {
 
 impl VideoDecoderHub {
     pub fn new() -> Self {
+        Self::with_params(DEFAULT_VIDEO_JPEG_QUALITY, DEFAULT_VIDEO_TARGET_FPS)
+    }
+
+    pub fn with_params(jpeg_quality: u8, target_fps: u8) -> Self {
         Self {
             main: TrackDecoder::new("main"),
             stereo: TrackDecoder::new("stereo"),
             external_sink: RwLock::new(None),
+            jpeg_quality: AtomicU8::new(clamp_jpeg_quality(jpeg_quality)),
+            target_fps: AtomicU8::new(clamp_target_fps(target_fps)),
         }
+    }
+
+    /// Lock-free read of `(jpeg_quality_pct, target_fps)` for hardware VideoToolbox / FFmpeg encoders.
+    pub fn encode_params(&self) -> (u8, u8) {
+        (
+            clamp_jpeg_quality(self.jpeg_quality.load(Ordering::Relaxed)),
+            clamp_target_fps(self.target_fps.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// Update JPEG encode quality (`60..=98`) and target display FPS (`10..=60`).
+    /// Takes effect immediately for native VideoToolbox and respawns FFmpeg cleanly if `-q:v` changed.
+    pub async fn set_encode_params(&self, jpeg_quality: u8, target_fps: u8) {
+        let q = clamp_jpeg_quality(jpeg_quality);
+        let fps = clamp_target_fps(target_fps);
+        let prev_q = self.jpeg_quality.swap(q, Ordering::Relaxed);
+        self.target_fps.store(fps, Ordering::Relaxed);
+        #[cfg(feature = "ffmpeg-video")]
+        if map_jpeg_quality_to_ffmpeg_qv(prev_q) != map_jpeg_quality_to_ffmpeg_qv(q) {
+            self.main.restart_ffmpeg().await;
+            self.stereo.restart_ffmpeg().await;
+        }
+        #[cfg(not(feature = "ffmpeg-video"))]
+        let _ = prev_q;
+    }
+
+    pub fn subscriber_count(&self, kind: VideoTrackKind) -> usize {
+        self.track(kind).frame_tx.receiver_count()
     }
 
     fn track(&self, kind: VideoTrackKind) -> &TrackDecoder {
@@ -369,7 +469,8 @@ impl VideoDecoderHub {
 
         #[cfg(feature = "ffmpeg-video")]
         {
-            self.track(kind).push_annexb_ffmpeg(annexb).await;
+            let qv = map_jpeg_quality_to_ffmpeg_qv(self.jpeg_quality.load(Ordering::Relaxed));
+            self.track(kind).push_annexb_ffmpeg(annexb, qv).await;
         }
     }
 

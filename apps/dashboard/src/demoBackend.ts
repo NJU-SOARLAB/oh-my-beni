@@ -1031,7 +1031,52 @@ class BrowserDemoEngine {
     }
     if (path === "/api/preview") {
       this.previewMask = body.enabled ? Number(body.stream_mask ?? 1) : 0;
-      return { ok: true } as T;
+      this.snap.video.active_stream_mask = this.previewMask;
+      return { ok: true, data: { ret_code: 0, enabled: this.previewMask ? 1 : 0, stream_mask: this.previewMask } } as T;
+    }
+    if (path === "/api/video/keyframe") {
+      return { ok: true, requested: true, camera: String(body.camera ?? "main") } as T;
+    }
+    if (path === "/api/video/settings") {
+      if (options.method === "POST") {
+        if (body.enable_stereo !== undefined) this.snap.video.enable_stereo = Boolean(body.enable_stereo);
+        if (body.stereo_on_demand !== undefined) this.snap.video.stereo_on_demand = Boolean(body.stereo_on_demand);
+        if (body.video_bitrate_kbps !== undefined) this.snap.video.target_bitrate_kbps = Number(body.video_bitrate_kbps) || 0;
+        if (body.video_jpeg_quality !== undefined) this.snap.video.jpeg_quality = Number(body.video_jpeg_quality) || 90;
+        if (body.video_target_fps !== undefined) this.snap.video.target_fps = Number(body.video_target_fps) || 30;
+        if (body.stereo_stream_enabled !== undefined) {
+          this.previewMask = body.stereo_stream_enabled ? 3 : 1;
+          this.snap.video.active_stream_mask = this.previewMask;
+        }
+        this.emit();
+      }
+      return {
+        ok: true,
+        data: {
+          enable_stereo: this.snap.video.enable_stereo ?? true,
+          stereo_on_demand: this.snap.video.stereo_on_demand ?? true,
+          video_bitrate_kbps: this.snap.video.target_bitrate_kbps ?? 0,
+          video_jpeg_quality: this.snap.video.jpeg_quality ?? 90,
+          video_target_fps: this.snap.video.target_fps ?? 30,
+          active_stream_mask: this.previewMask,
+          stereo_negotiated: this.snap.video.enable_stereo ?? true,
+          main_bitrate_kbps: this.previewMask & 1 ? (this.snap.video.target_bitrate_kbps || 3800) : 0,
+          stereo_bitrate_kbps: this.previewMask & 2 ? 1200 : 0,
+          main_ingress_kbps: this.previewMask & 1 ? (this.snap.video.target_bitrate_kbps || 3800) : 0,
+          stereo_ingress_kbps: this.previewMask & 2 ? 1200 : 0,
+          main_fps: this.previewMask & 1 ? 60 : 0,
+          stereo_fps: this.previewMask & 2 ? 30 : 0,
+          main_loss_pct: 0,
+          main_discontinuities: 0,
+          remb_kbps: this.snap.video.target_bitrate_kbps ?? 0,
+          firmware_vt_bitrate_kbps: 4000,
+          firmware_vt_width: 960,
+          firmware_vt_height: 720,
+          firmware_vt_fps: 60,
+          live_remb_applied: options.method === "POST",
+          reconnect_recommended: false,
+        },
+      } as T;
     }
     if (path === "/api/tracking") {
       this.trackingId = body.start ? Number(body.selected_id ?? 1) : null;

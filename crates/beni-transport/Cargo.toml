@@ -19,6 +19,7 @@ openssl-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+socket2 = "0.5"
 str0m.workspace = true
 tokio.workspace = true
 tokio-openssl.workspace = true

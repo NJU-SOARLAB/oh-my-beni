@@ -150,6 +150,7 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/video/snapshot", get(get_video_snapshot))
         .route("/api/video/stream", get(get_video_stream))
         .route("/api/video/keyframe", post(post_video_keyframe))
+        .route("/api/video/settings", get(get_video_settings).post(post_video_settings))
         .route("/api/dsh/status", get(get_dsh_status))
         .route("/api/dsh/start", post(post_dsh_start))
         .route("/api/dsh/stop", post(post_dsh_stop))
@@ -292,6 +293,10 @@ async fn build_sanitized_credentials_view(st: &AppState) -> Value {
             "version": c.version,
             "credential_epoch": c.credential_epoch,
             "enable_stereo": cfg.enable_stereo,
+            "stereo_on_demand": cfg.stereo_on_demand,
+            "video_bitrate_kbps": cfg.video_bitrate_kbps,
+            "video_jpeg_quality": cfg.video_jpeg_quality,
+            "video_target_fps": cfg.video_target_fps,
             "zigzag_robot_status": cfg.zigzag_robot_status,
             "suppress_onboard_ego": cfg.suppress_onboard_ego,
             "speech_body_sway": cfg.speech_body_sway,
@@ -311,6 +316,10 @@ async fn build_sanitized_credentials_view(st: &AppState) -> Value {
             "version": 1,
             "credential_epoch": "1",
             "enable_stereo": cfg.enable_stereo,
+            "stereo_on_demand": cfg.stereo_on_demand,
+            "video_bitrate_kbps": cfg.video_bitrate_kbps,
+            "video_jpeg_quality": cfg.video_jpeg_quality,
+            "video_target_fps": cfg.video_target_fps,
             "zigzag_robot_status": cfg.zigzag_robot_status,
             "suppress_onboard_ego": cfg.suppress_onboard_ego,
             "speech_body_sway": cfg.speech_body_sway,
@@ -2706,6 +2715,74 @@ async fn post_video_keyframe(
     let cam = body.and_then(|b| b.0.camera);
     let requested = st.core.request_video_keyframe(cam.as_deref()).await;
     Json(json!({ "ok": true, "requested": requested, "camera": cam.unwrap_or_else(|| "active".into()) }))
+}
+
+#[derive(Deserialize, Default)]
+struct VideoSettingsBody {
+    enable_stereo: Option<bool>,
+    stereo_on_demand: Option<bool>,
+    video_bitrate_kbps: Option<u32>,
+    video_jpeg_quality: Option<u8>,
+    video_target_fps: Option<u8>,
+    stereo_stream_enabled: Option<bool>,
+    reconnect: Option<bool>,
+}
+
+async fn get_video_settings(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let data = st.core.video_settings_snapshot().await;
+    Json(json!({ "ok": true, "data": data }))
+}
+
+async fn post_video_settings(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<VideoSettingsBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let prev_mask = st.core.video_settings_snapshot().await
+        .get("active_stream_mask")
+        .and_then(Value::as_u64)
+        .unwrap_or(1) as u8;
+    let mut data = st
+        .core
+        .update_video_settings(
+            body.enable_stereo,
+            body.stereo_on_demand,
+            body.video_bitrate_kbps,
+            body.video_jpeg_quality,
+            body.video_target_fps,
+            body.stereo_stream_enabled,
+        )
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+
+    if body.reconnect.unwrap_or(false) && st.core.current_session().await.is_some() {
+        let is_mock = st.mock_robot.lock().await.is_some();
+        if !is_mock {
+            if let Ok(creds) = BeniCredentials::from_file(&st.credentials_path) {
+                match st.core.connect(creds).await {
+                    Ok(_) => {
+                        let want_stereo = body.stereo_stream_enabled.unwrap_or(prev_mask & 2 != 0)
+                            && st.core.config.read().await.enable_stereo
+                            && !st.core.config.read().await.stereo_on_demand;
+                        let target_mask = if want_stereo { 3 } else { 1 };
+                        let ver = if target_mask & 2 != 0 { 2 } else { 1 };
+                        let _ = st.core.set_preview(ver, true, target_mask).await;
+                        data = st.core.video_settings_snapshot().await;
+                        if let Some(obj) = data.as_object_mut() {
+                            obj.insert("reconnected".into(), json!(true));
+                        }
+                    }
+                    Err(e) => {
+                        return Err(api_err(
+                            StatusCode::BAD_GATEWAY,
+                            format!("参数已保存，但重新连接机器人失败: {e:#}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(json!({ "ok": true, "data": data })))
 }
 
 async fn get_odom(State(st): State<Arc<AppState>>) -> Json<Value> {

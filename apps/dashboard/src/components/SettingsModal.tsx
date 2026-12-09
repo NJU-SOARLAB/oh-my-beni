@@ -26,6 +26,7 @@ import {
 import { QrCodeSvg } from "./QrCodeSvg";
 import { GatekeeperMailboxSection } from "./GatekeeperMailboxSection";
 import { MicDeviceSettingsCard } from "./MicDevicePicker";
+import { VideoQualityControlsBody } from "./VideoQualityControl";
 import { VoiceprintSection } from "./VoiceprintSection";
 import {
   extractAcousticFrames,
@@ -4362,6 +4363,23 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       onToggle={() => setZigzagStatus((v) => !v)}
                     />
                   </div>
+
+                  {!readOnly && (
+                    <div className="vq-settings-card">
+                      <div className="vq-settings-card-head">
+                        <div className="row" style={{ gap: 6 }}>
+                          <Icon name="sliders" size={14} />
+                          <strong>图传画质、码率与双目流控制</strong>
+                        </div>
+                        <span className="text-xs muted">可即时关闭双目、调目标码率或提升本地渲染画质</span>
+                      </div>
+                      <VideoQualityControlsBody
+                        connected={connected}
+                        role={role}
+                        notify={notify}
+                      />
+                    </div>
+                  )}
 
                   {!readOnly && !demoMode && (() => {
                     const isMockConnected = connected && Boolean(robotAddr?.toLowerCase().includes("mock"));

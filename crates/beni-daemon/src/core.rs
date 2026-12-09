@@ -4,7 +4,10 @@
 use crate::audio::{generate_sine_tone_pcm, AudioEngine, AudioLeaseStatus, TtsConfig};
 use crate::omni_realtime::{OmniRealtimeManager, SynthesizedTts};
 use crate::tx_scheduler::{TrafficClass, TxScheduler, TxSchedulerStats};
-use crate::video::{DecodedJpegFrame, VideoDecoderHub};
+use crate::video::{
+    clamp_jpeg_quality, clamp_target_fps, contains_hevc_irap, DecodedJpegFrame, VideoDecoderHub,
+    DEFAULT_VIDEO_JPEG_QUALITY, DEFAULT_VIDEO_TARGET_FPS,
+};
 use anyhow::{anyhow, bail, Result};
 use base64::Engine as _;
 use beni_protocol::{
@@ -18,8 +21,8 @@ use beni_protocol::{
     BODY_PROTOCOL_VERSION, CH_NEUTRAL, DEFAULT_HEIGHT_NEUTRAL, DEFAULT_ROLL_NEUTRAL, PITCH_NEUTRAL,
 };
 use beni_transport::{
-    BeniClientSession, BeniCredentials, ConnectOptions, ConnectionStage, ConnectionTimeline,
-    InboundPacket, VideoTrackKind,
+    normalize_target_bitrate_kbps, BeniClientSession, BeniCredentials, ConnectOptions,
+    ConnectionStage, ConnectionTimeline, InboundPacket, VideoTrackKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -148,6 +151,16 @@ pub struct SoulSettingsView {
 pub struct DaemonConfig {
     pub companion_mode: bool,
     pub enable_stereo: bool,
+    /// When true (default), stereo streaming is enabled only while actively viewing stereo and
+    /// automatically turns back off (`stream_mask=1`) when returning to main camera so 100% of
+    /// Wi-Fi airtime and WebRTC bandwidth goes to the main H.265 stream.
+    pub stereo_on_demand: bool,
+    /// Optional WebRTC video target bitrate in kbps (`0` = auto / firmware native max, `500..=12000` = explicit).
+    pub video_bitrate_kbps: u32,
+    /// Local H.265 -> JPEG transcode quality (`60..=98`, default `90`).
+    pub video_jpeg_quality: u8,
+    /// Local display JPEG target frame rate (`10..=60`, default `30`).
+    pub video_target_fps: u8,
     pub roll_neutral: u8,
     pub height_neutral: u8,
     pub zigzag_robot_status: bool,
@@ -197,6 +210,25 @@ impl DaemonConfig {
             .as_ref()
             .and_then(|v| v.get("enable_stereo").and_then(Value::as_bool))
             .unwrap_or(true);
+        let stereo_on_demand = saved_control
+            .as_ref()
+            .and_then(|v| v.get("stereo_on_demand").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let video_bitrate_kbps = saved_control
+            .as_ref()
+            .and_then(|v| v.get("video_bitrate_kbps").and_then(Value::as_u64))
+            .and_then(|n| normalize_target_bitrate_kbps(Some(n as u32)))
+            .unwrap_or(0);
+        let video_jpeg_quality = saved_control
+            .as_ref()
+            .and_then(|v| v.get("video_jpeg_quality").and_then(Value::as_u64))
+            .map(|n| clamp_jpeg_quality(n as u8))
+            .unwrap_or(DEFAULT_VIDEO_JPEG_QUALITY);
+        let video_target_fps = saved_control
+            .as_ref()
+            .and_then(|v| v.get("video_target_fps").and_then(Value::as_u64))
+            .map(|n| clamp_target_fps(n as u8))
+            .unwrap_or(DEFAULT_VIDEO_TARGET_FPS);
         let suppress_onboard_ego = saved_control
             .as_ref()
             .and_then(|v| v.get("suppress_onboard_ego").and_then(Value::as_bool))
@@ -217,6 +249,10 @@ impl DaemonConfig {
         Self {
             companion_mode: true,
             enable_stereo,
+            stereo_on_demand,
+            video_bitrate_kbps,
+            video_jpeg_quality,
+            video_target_fps,
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
@@ -256,6 +292,25 @@ impl Default for DaemonConfig {
             .as_ref()
             .and_then(|v| v.get("enable_stereo").and_then(Value::as_bool))
             .unwrap_or(true);
+        let stereo_on_demand = saved_control
+            .as_ref()
+            .and_then(|v| v.get("stereo_on_demand").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let video_bitrate_kbps = saved_control
+            .as_ref()
+            .and_then(|v| v.get("video_bitrate_kbps").and_then(Value::as_u64))
+            .and_then(|n| normalize_target_bitrate_kbps(Some(n as u32)))
+            .unwrap_or(0);
+        let video_jpeg_quality = saved_control
+            .as_ref()
+            .and_then(|v| v.get("video_jpeg_quality").and_then(Value::as_u64))
+            .map(|n| clamp_jpeg_quality(n as u8))
+            .unwrap_or(DEFAULT_VIDEO_JPEG_QUALITY);
+        let video_target_fps = saved_control
+            .as_ref()
+            .and_then(|v| v.get("video_target_fps").and_then(Value::as_u64))
+            .map(|n| clamp_target_fps(n as u8))
+            .unwrap_or(DEFAULT_VIDEO_TARGET_FPS);
         let suppress_onboard_ego = saved_control
             .as_ref()
             .and_then(|v| v.get("suppress_onboard_ego").and_then(Value::as_bool))
@@ -281,6 +336,10 @@ impl Default for DaemonConfig {
         Self {
             companion_mode: true,
             enable_stereo,
+            stereo_on_demand,
+            video_bitrate_kbps,
+            video_jpeg_quality,
+            video_target_fps,
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
@@ -353,6 +412,52 @@ pub struct VideoMetaState {
     pub last_main_decoded_ms: Option<u64>,
     #[serde(default)]
     pub last_stereo_decoded_ms: Option<u64>,
+    /// Rolling incoming H.265 payload bitrate (kbps) on main camera.
+    #[serde(default)]
+    pub main_bitrate_kbps: u32,
+    /// Rolling incoming H.265 payload bitrate (kbps) on stereo camera.
+    #[serde(default)]
+    pub stereo_bitrate_kbps: u32,
+    /// Wire-level RTP ingress bitrate reported by str0m (kbps).
+    #[serde(default)]
+    pub main_ingress_kbps: u32,
+    #[serde(default)]
+    pub stereo_ingress_kbps: u32,
+    /// Incoming H.265 frame rate (fps) on main & stereo tracks.
+    #[serde(default)]
+    pub main_fps: f32,
+    #[serde(default)]
+    pub stereo_fps: f32,
+    /// WebRTC packet health counters from str0m.
+    #[serde(default)]
+    pub main_discontinuities: u64,
+    #[serde(default)]
+    pub stereo_discontinuities: u64,
+    #[serde(default)]
+    pub main_loss_pct: f32,
+    #[serde(default)]
+    pub main_nacks: u64,
+    #[serde(default)]
+    pub main_plis: u64,
+    /// Current active preview stream mask (`0=off, 1=main, 2=stereo, 3=both`).
+    #[serde(default)]
+    pub active_stream_mask: u8,
+    /// Whether the active WebRTC session negotiated the 2nd stereo video track.
+    #[serde(default)]
+    pub stereo_negotiated: bool,
+    /// Effective video settings mirrored in `/api/state` for instant HUD rendering.
+    #[serde(default)]
+    pub target_bitrate_kbps: u32,
+    #[serde(default)]
+    pub remb_kbps: u32,
+    #[serde(default)]
+    pub jpeg_quality: u8,
+    #[serde(default)]
+    pub target_fps: u8,
+    #[serde(default)]
+    pub stereo_on_demand: bool,
+    #[serde(default)]
+    pub enable_stereo: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -569,6 +674,8 @@ impl BeniCore {
             }
         };
         let initial_kind = initial_info.kind;
+        let initial_video_q = config.video_jpeg_quality;
+        let initial_video_fps = config.video_target_fps;
 
         let core = Arc::new(Self {
             instance_id: format!("beni-{}", uuid::Uuid::new_v4().simple()),
@@ -609,7 +716,10 @@ impl BeniCore {
             packet_log: RwLock::new(VecDeque::with_capacity(300)),
             capture_file: tokio::sync::Mutex::new(None),
             video_meta: RwLock::new(VideoMetaState::default()),
-            video_decoder: Arc::new(VideoDecoderHub::new()),
+            video_decoder: Arc::new(VideoDecoderHub::with_params(
+                initial_video_q,
+                initial_video_fps,
+            )),
             transcript: RwLock::new(VecDeque::with_capacity(120)),
             unlocked_t2: AtomicBool::new(false),
             unlocked_t3: AtomicBool::new(false),
@@ -802,11 +912,26 @@ impl BeniCore {
 
     /// Toggle SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
     async fn persist_control_config(&self) {
-        let (path, enable_stereo, sup, sway, silent_loop, robot_name) = {
+        let (
+            path,
+            enable_stereo,
+            stereo_on_demand,
+            video_bitrate_kbps,
+            video_jpeg_quality,
+            video_target_fps,
+            sup,
+            sway,
+            silent_loop,
+            robot_name,
+        ) = {
             let cfg = self.config.read().await;
             (
                 cfg.control_config_path.clone(),
                 cfg.enable_stereo,
+                cfg.stereo_on_demand,
+                cfg.video_bitrate_kbps,
+                cfg.video_jpeg_quality,
+                cfg.video_target_fps,
                 cfg.suppress_onboard_ego,
                 cfg.speech_body_sway,
                 cfg.silent_action_loop,
@@ -818,6 +943,10 @@ impl BeniCore {
         }
         let body = json!({
             "enable_stereo": enable_stereo,
+            "stereo_on_demand": stereo_on_demand,
+            "video_bitrate_kbps": video_bitrate_kbps,
+            "video_jpeg_quality": video_jpeg_quality,
+            "video_target_fps": video_target_fps,
             "suppress_onboard_ego": sup,
             "speech_body_sway": sway,
             "silent_action_loop": silent_loop,
@@ -835,6 +964,137 @@ impl BeniCore {
             cfg.enable_stereo = enabled;
         }
         self.persist_control_config().await;
+    }
+
+    /// Return current persisted + live video settings and telemetry summary.
+    pub async fn video_settings_snapshot(&self) -> Value {
+        let cfg = self.config.read().await.clone();
+        let vm = self.video_meta.read().await.clone();
+        let rtc_stats = self.current_session().await.map(|s| s.rtc_stats());
+        let cam_status = self
+            .latest_topics
+            .read()
+            .await
+            .get("device/status/camera/status")
+            .map(|t| t.data.clone());
+        let fw_vt_bitrate_kbps = cam_status
+            .as_ref()
+            .and_then(|d| d.get("vt_bitrate").and_then(Value::as_u64))
+            .unwrap_or(0) as u32;
+        let fw_vt_width = cam_status
+            .as_ref()
+            .and_then(|d| d.get("vt_width").and_then(Value::as_u64))
+            .unwrap_or(0) as u32;
+        let fw_vt_height = cam_status
+            .as_ref()
+            .and_then(|d| d.get("vt_height").and_then(Value::as_u64))
+            .unwrap_or(0) as u32;
+        let fw_vt_fps = cam_status
+            .as_ref()
+            .and_then(|d| d.get("vt_frame_rate").and_then(Value::as_u64))
+            .unwrap_or(0) as u32;
+        json!({
+            "enable_stereo": cfg.enable_stereo,
+            "stereo_on_demand": cfg.stereo_on_demand,
+            "video_bitrate_kbps": cfg.video_bitrate_kbps,
+            "video_jpeg_quality": cfg.video_jpeg_quality,
+            "video_target_fps": cfg.video_target_fps,
+            "active_stream_mask": vm.active_stream_mask,
+            "stereo_negotiated": vm.stereo_negotiated,
+            "main_bitrate_kbps": vm.main_bitrate_kbps,
+            "stereo_bitrate_kbps": vm.stereo_bitrate_kbps,
+            "main_ingress_kbps": rtc_stats.as_ref().map(|r| r.main_ingress_kbps).unwrap_or(0),
+            "stereo_ingress_kbps": rtc_stats.as_ref().map(|r| r.stereo_ingress_kbps).unwrap_or(0),
+            "main_fps": vm.main_fps,
+            "stereo_fps": vm.stereo_fps,
+            "main_loss_pct": rtc_stats.as_ref().map(|r| r.main_loss_pct).unwrap_or(0.0),
+            "main_discontinuities": rtc_stats.as_ref().map(|r| r.main_discontinuities).unwrap_or(0),
+            "remb_kbps": rtc_stats.as_ref().map(|r| r.remb_kbps).unwrap_or(0),
+            "firmware_vt_bitrate_kbps": fw_vt_bitrate_kbps,
+            "firmware_vt_width": fw_vt_width,
+            "firmware_vt_height": fw_vt_height,
+            "firmware_vt_fps": fw_vt_fps,
+        })
+    }
+
+    /// Update video bitrate / JPEG quality / FPS / stereo policy, persisting to `secrets/control_config.json`
+    /// and applying immediately to the live WebRTC session & decoder without requiring reconnect where possible.
+    pub async fn update_video_settings(
+        &self,
+        enable_stereo: Option<bool>,
+        stereo_on_demand: Option<bool>,
+        video_bitrate_kbps: Option<u32>,
+        video_jpeg_quality: Option<u8>,
+        video_target_fps: Option<u8>,
+        stereo_stream_enabled: Option<bool>,
+    ) -> Result<Value> {
+        let mut sdp_changed = false;
+        let (q, fps, target_kbps) = {
+            let mut cfg = self.config.write().await;
+            if let Some(es) = enable_stereo {
+                if cfg.enable_stereo != es {
+                    sdp_changed = true;
+                }
+                cfg.enable_stereo = es;
+            }
+            if let Some(od) = stereo_on_demand {
+                cfg.stereo_on_demand = od;
+            }
+            if let Some(br) = video_bitrate_kbps {
+                let normalized = normalize_target_bitrate_kbps(Some(br)).unwrap_or(0);
+                if cfg.video_bitrate_kbps != normalized {
+                    sdp_changed = true;
+                }
+                cfg.video_bitrate_kbps = normalized;
+            }
+            if let Some(jq) = video_jpeg_quality {
+                cfg.video_jpeg_quality = clamp_jpeg_quality(jq);
+            }
+            if let Some(tf) = video_target_fps {
+                cfg.video_target_fps = clamp_target_fps(tf);
+            }
+            (cfg.video_jpeg_quality, cfg.video_target_fps, cfg.video_bitrate_kbps)
+        };
+
+        self.persist_control_config().await;
+        self.video_decoder.set_encode_params(q, fps).await;
+
+        let mut live_remb_applied = false;
+        let mut live_preview_rsp: Option<Value> = None;
+        if let Some(sess) = self.current_session().await {
+            if video_bitrate_kbps.is_some() {
+                sess.set_target_bitrate_kbps(normalize_target_bitrate_kbps(Some(target_kbps)))
+                    .await;
+                live_remb_applied = true;
+            }
+            if let Some(want_stereo) = stereo_stream_enabled {
+                let cur_mask = self.video_meta.read().await.active_stream_mask;
+                if want_stereo {
+                    if cur_mask & 2 == 0 {
+                        match self.set_preview(2, true, 3).await {
+                            Ok(r) => live_preview_rsp = Some(r),
+                            Err(e) => tracing::warn!("Live enable stereo preview failed: {e:#}"),
+                        }
+                    }
+                } else if cur_mask & 2 != 0 || cur_mask == 0 {
+                    // Turning off stereo switches cleanly to main-only (v1, stream_mask=1)
+                    match self.set_preview(1, true, 1).await {
+                        Ok(r) => live_preview_rsp = Some(r),
+                        Err(e) => tracing::warn!("Live disable stereo preview failed: {e:#}"),
+                    }
+                }
+            }
+        }
+
+        let mut snap = self.video_settings_snapshot().await;
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("live_remb_applied".into(), json!(live_remb_applied));
+            obj.insert("reconnect_recommended".into(), json!(sdp_changed && self.current_session().await.is_some()));
+            if let Some(r) = live_preview_rsp {
+                obj.insert("preview_rsp".into(), r);
+            }
+        }
+        Ok(snap)
     }
 
     /// Enable or disable SDK-side suppression of Beni's onboard biological/lifelike idle behaviors
@@ -1046,6 +1306,7 @@ impl BeniCore {
 
     /// Connect to a real Beni robot or M2 Mock Beni robot.
     pub async fn connect(self: &Arc<Self>, creds: BeniCredentials) -> Result<ConnectionTimeline> {
+        let had_session = self.session.read().await.is_some();
         self.disconnect().await;
 
         {
@@ -1060,15 +1321,37 @@ impl BeniCore {
         let cfg = self.config.read().await.clone();
         let opts = ConnectOptions {
             enable_stereo: cfg.enable_stereo,
+            target_bitrate_kbps: normalize_target_bitrate_kbps(Some(cfg.video_bitrate_kbps)),
             zigzag_robot_status: cfg.zigzag_robot_status,
             ..Default::default()
         };
 
-        let sess = match BeniClientSession::connect_with_timeline(&creds, opts).await {
-            Ok(s) => Arc::new(s),
-            Err((e, failed_tl)) => {
-                *self.timeline.write().await = failed_tl;
-                return Err(e);
+        // Beni robot closes TCP 1024 while a WebRTC session is active and re-opens it 1–4 s
+        // after the previous peer disconnects. Retry ConnectionRefused cleanly on reconnects.
+        let is_real_reconnect = had_session && !creds.local_ip.starts_with("127.");
+        if is_real_reconnect {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        let max_attempts = if is_real_reconnect { 12 } else { 1 };
+        let mut attempt = 0usize;
+        let sess = loop {
+            attempt += 1;
+            match BeniClientSession::connect_with_timeline(&creds, opts.clone()).await {
+                Ok(s) => break Arc::new(s),
+                Err((e, failed_tl)) => {
+                    let msg = format!("{e:#}");
+                    let transient = msg.contains("Connection refused")
+                        || msg.contains("os error 61")
+                        || msg.contains("timed out")
+                        || msg.contains("deadline has elapsed");
+                    if attempt < max_attempts && transient {
+                        debug!(attempt, max_attempts, error = %msg, "Robot TCP 1024 still reopening after disconnect; retrying...");
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    *self.timeline.write().await = failed_tl;
+                    return Err(e);
+                }
             }
         };
 
@@ -1076,6 +1359,11 @@ impl BeniCore {
         *self.timeline.write().await = tl_snap.clone();
         *self.session.write().await = Some(sess.clone());
         self.hms.write().await.reset_for_new_session();
+        {
+            let mut vm = self.video_meta.write().await;
+            vm.stereo_negotiated = cfg.enable_stereo;
+            vm.active_stream_mask = 0;
+        }
 
         // Spawn inbound packet & video consumers
         let mut tasks = self.active_session_tasks.lock().await;
@@ -1096,32 +1384,138 @@ impl BeniCore {
         }));
 
         let core_vid = self.clone();
+        let sess_vid = sess.clone();
         let mut rx_vid = sess.subscribe_video();
         tasks.push(tokio::spawn(async move {
+            const RATE_WINDOW_MS: u64 = 2_000;
+            let mut main_win: VecDeque<(u64, usize)> = VecDeque::with_capacity(160);
+            let mut stereo_win: VecDeque<(u64, usize)> = VecDeque::with_capacity(96);
+            let mut main_win_bytes: usize = 0;
+            let mut stereo_win_bytes: usize = 0;
+            let mut needs_irap_main = false;
+            let mut needs_irap_stereo = false;
+
             loop {
                 match rx_vid.recv().await {
                     Ok(au) => {
+                        let ts = au.recv_unix_ms;
+                        let sz = au.annexb_au.len();
+                        let is_irap = contains_hevc_irap(&au.annexb_au);
+
+                        // Update rolling 2s bitrate & incoming FPS counters
+                        let (win, sum_bytes, br_kbps, fps) = match au.track {
+                            VideoTrackKind::Main => {
+                                main_win.push_back((ts, sz));
+                                main_win_bytes += sz;
+                                while let Some(&(old_ts, old_sz)) = main_win.front() {
+                                    if ts.saturating_sub(old_ts) > RATE_WINDOW_MS {
+                                        main_win.pop_front();
+                                        main_win_bytes = main_win_bytes.saturating_sub(old_sz);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                let span_ms = main_win
+                                    .front()
+                                    .map(|&(f, _)| ts.saturating_sub(f))
+                                    .unwrap_or(0)
+                                    .max(250);
+                                let kbps = if main_win.len() >= 2 {
+                                    ((main_win_bytes as u64 * 8) / span_ms).min(u32::MAX as u64) as u32
+                                } else {
+                                    0
+                                };
+                                let fps = if main_win.len() >= 2 {
+                                    ((main_win.len().saturating_sub(1)) as f32 * 1000.0) / (span_ms as f32)
+                                } else {
+                                    0.0
+                                };
+                                (&main_win, main_win_bytes, kbps, fps)
+                            }
+                            VideoTrackKind::Stereo => {
+                                stereo_win.push_back((ts, sz));
+                                stereo_win_bytes += sz;
+                                while let Some(&(old_ts, old_sz)) = stereo_win.front() {
+                                    if ts.saturating_sub(old_ts) > RATE_WINDOW_MS {
+                                        stereo_win.pop_front();
+                                        stereo_win_bytes = stereo_win_bytes.saturating_sub(old_sz);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                let span_ms = stereo_win
+                                    .front()
+                                    .map(|&(f, _)| ts.saturating_sub(f))
+                                    .unwrap_or(0)
+                                    .max(250);
+                                let kbps = if stereo_win.len() >= 2 {
+                                    ((stereo_win_bytes as u64 * 8) / span_ms).min(u32::MAX as u64) as u32
+                                } else {
+                                    0
+                                };
+                                let fps = if stereo_win.len() >= 2 {
+                                    ((stereo_win.len().saturating_sub(1)) as f32 * 1000.0) / (span_ms as f32)
+                                } else {
+                                    0.0
+                                };
+                                (&stereo_win, stereo_win_bytes, kbps, fps)
+                            }
+                        };
+                        let _ = (win, sum_bytes);
+
                         {
                             let mut vm = core_vid.video_meta.write().await;
                             match au.track {
                                 VideoTrackKind::Main => {
                                     vm.main_frames += 1;
-                                    vm.last_main_ms = Some(au.recv_unix_ms);
-                                    vm.last_main_size = au.annexb_au.len();
+                                    vm.last_main_ms = Some(ts);
+                                    vm.last_main_size = sz;
+                                    vm.main_bitrate_kbps = br_kbps;
+                                    vm.main_fps = (fps * 10.0).round() / 10.0;
+                                    vm.active_stream_mask |= 1;
                                 }
                                 VideoTrackKind::Stereo => {
                                     vm.stereo_frames += 1;
-                                    vm.last_stereo_ms = Some(au.recv_unix_ms);
-                                    vm.last_stereo_size = au.annexb_au.len();
+                                    vm.last_stereo_ms = Some(ts);
+                                    vm.last_stereo_size = sz;
+                                    vm.stereo_bitrate_kbps = br_kbps;
+                                    vm.stereo_fps = (fps * 10.0).round() / 10.0;
+                                    vm.active_stream_mask |= 2;
                                     if let Some(sei) = au.sei.or_else(|| parse_stereo_sei(&au.annexb_au)) {
                                         vm.last_sei = Some(sei);
                                     }
                                 }
                             }
                         }
+
+                        // Clean IRAP discontinuity gate: if str0m flagged an RTP gap (`!au.contiguous`)
+                        // or broadcast lagged, drop orphaned inter-predicted P-frames until the next
+                        // IRAP keyframe arrives (rtc.rs already fired RTCP PLI) so VideoToolbox/FFmpeg
+                        // never suffer `-12909` cascades or macroblock smearing.
+                        let gate = match au.track {
+                            VideoTrackKind::Main => &mut needs_irap_main,
+                            VideoTrackKind::Stereo => &mut needs_irap_stereo,
+                        };
+                        if !au.contiguous {
+                            *gate = true;
+                        }
+                        if *gate {
+                            if is_irap {
+                                *gate = false;
+                            } else {
+                                continue;
+                            }
+                        }
+
                         core_vid.video_decoder.push_annexb(au.track, au.annexb_au).await;
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        debug!(skipped, "Video AU subscriber lagged; gating decoder until next IRAP");
+                        needs_irap_main = true;
+                        needs_irap_stereo = true;
+                        sess_vid.request_keyframe(VideoTrackKind::Main).await;
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -2598,16 +2992,41 @@ impl BeniCore {
             bail!("Robot rejected sdk_preview_req (ret_code={ret_code}): {:?}", rsp.data);
         }
 
-        if enabled {
-            sess.request_keyframe(VideoTrackKind::Main).await;
-            let req_stereo = stream_mask & 2 != 0;
+        let effective_mask = rsp
+            .data
+            .get("stream_mask")
+            .and_then(Value::as_u64)
+            .map(|v| v as u8)
+            .unwrap_or_else(|| if enabled { if try_v2 { stream_mask } else { 1 } } else { 0 });
+
+        {
+            let mut vm = self.video_meta.write().await;
+            vm.active_stream_mask = effective_mask;
+            if effective_mask & 2 == 0 {
+                vm.stereo_bitrate_kbps = 0;
+                vm.stereo_fps = 0.0;
+            }
+            if effective_mask & 1 == 0 {
+                vm.main_bitrate_kbps = 0;
+                vm.main_fps = 0.0;
+            }
+        }
+
+        if enabled && effective_mask != 0 {
+            let req_main = effective_mask & 1 != 0;
+            let req_stereo = effective_mask & 2 != 0;
+            if req_main {
+                sess.request_keyframe(VideoTrackKind::Main).await;
+            }
             if req_stereo {
                 sess.request_keyframe(VideoTrackKind::Stereo).await;
             }
             let sess_pli = sess.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(250)).await;
-                sess_pli.request_keyframe(VideoTrackKind::Main).await;
+                if req_main {
+                    sess_pli.request_keyframe(VideoTrackKind::Main).await;
+                }
                 if req_stereo {
                     sess_pli.request_keyframe(VideoTrackKind::Stereo).await;
                 }
@@ -2621,6 +3040,11 @@ impl BeniCore {
             vm.last_stereo_ms = None;
             vm.last_main_size = 0;
             vm.last_stereo_size = 0;
+            vm.main_bitrate_kbps = 0;
+            vm.stereo_bitrate_kbps = 0;
+            vm.main_fps = 0.0;
+            vm.stereo_fps = 0.0;
+            vm.active_stream_mask = 0;
         }
         Ok(Value::Object(std::mem::take(&mut rsp.data)))
     }
@@ -4136,6 +4560,11 @@ impl BeniCore {
         // Auto-start camera preview when connected and wait for a brand-new live JPEG frame!
         if self.current_session().await.is_some() {
             let stream_mask = if camera == "stereo" { 3 } else { 1 };
+            let prev_mask = self.video_meta.read().await.active_stream_mask;
+            let restore_main_only = camera == "stereo"
+                && self.config.read().await.stereo_on_demand
+                && (prev_mask & 2 == 0)
+                && self.video_decoder.subscriber_count(VideoTrackKind::Stereo) == 0;
             let (_, mut rx) = self.video_decoder.subscribe(track).await;
             let preview_was_stale = prev_frame
                 .as_ref()
@@ -4152,6 +4581,7 @@ impl BeniCore {
                 900
             });
             let deadline = tokio::time::Instant::now() + wait_budget;
+            let mut fresh_frame: Option<DecodedJpegFrame> = None;
             loop {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
@@ -4159,18 +4589,27 @@ impl BeniCore {
                 }
                 match tokio::time::timeout(remaining, rx.recv()).await {
                     Ok(Ok(frame)) if frame.seq > prev_seq => {
-                        return BodyImageFrameWire {
-                            camera: camera.to_string(),
-                            media_type: "image/jpeg".into(),
-                            data_base64: base64::engine::general_purpose::STANDARD.encode(frame.bytes.as_slice()),
-                            width: frame.width,
-                            height: frame.height,
-                            captured_at_ms: Some(frame.decoded_ms),
-                        };
+                        fresh_frame = Some(frame);
+                        break;
                     }
                     Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                     _ => break,
                 }
+            }
+            if restore_main_only && preview_was_stale {
+                // Agent only needed a one-shot stereo snapshot — turn stereo back off right away
+                // so it doesn't silently stay on and contend with main camera bandwidth.
+                let _ = self.set_preview(1, true, 1).await;
+            }
+            if let Some(frame) = fresh_frame {
+                return BodyImageFrameWire {
+                    camera: camera.to_string(),
+                    media_type: "image/jpeg".into(),
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(frame.bytes.as_slice()),
+                    width: frame.width,
+                    height: frame.height,
+                    captured_at_ms: Some(frame.decoded_ms),
+                };
             }
             // Fall back to the newest cached decoded frame only if stream did not emit a newer frame within budget
             if let Some(frame) = self.video_decoder.latest_frame(track).await {
@@ -4318,15 +4757,49 @@ impl BeniCore {
             (o.estimate(), o.config(), o.active_info(), o.available_modules())
         };
 
+        let cfg_snap = self.config.read().await.clone();
+        let rtc_stats = self.current_session().await.map(|s| s.rtc_stats());
+        let now = now_ms();
         let mut video = self.video_meta.read().await.clone();
         video.main_decoded_frames = self.video_decoder.decoded_count(VideoTrackKind::Main);
         video.stereo_decoded_frames = self.video_decoder.decoded_count(VideoTrackKind::Stereo);
         video.last_main_decoded_ms = self.video_decoder.last_decoded_ms(VideoTrackKind::Main);
         video.last_stereo_decoded_ms = self.video_decoder.last_decoded_ms(VideoTrackKind::Stereo);
+        let main_stale = video
+            .last_main_ms
+            .is_none_or(|t| now.saturating_sub(t) > 2_500);
+        let stereo_stale = video
+            .last_stereo_ms
+            .is_none_or(|t| now.saturating_sub(t) > 2_500);
+        if main_stale {
+            video.main_bitrate_kbps = 0;
+            video.main_fps = 0.0;
+            video.active_stream_mask &= !1;
+        }
+        if stereo_stale {
+            video.stereo_bitrate_kbps = 0;
+            video.stereo_fps = 0.0;
+            video.active_stream_mask &= !2;
+        }
+        if let Some(rs) = rtc_stats {
+            video.main_discontinuities = rs.main_discontinuities;
+            video.stereo_discontinuities = rs.stereo_discontinuities;
+            video.main_ingress_kbps = if main_stale { 0 } else { rs.main_ingress_kbps };
+            video.stereo_ingress_kbps = if stereo_stale { 0 } else { rs.stereo_ingress_kbps };
+            video.main_loss_pct = rs.main_loss_pct;
+            video.main_nacks = rs.main_nacks;
+            video.main_plis = rs.main_plis;
+            video.remb_kbps = rs.remb_kbps;
+        }
+        video.target_bitrate_kbps = cfg_snap.video_bitrate_kbps;
+        video.jpeg_quality = cfg_snap.video_jpeg_quality;
+        video.target_fps = cfg_snap.video_target_fps;
+        video.stereo_on_demand = cfg_snap.stereo_on_demand;
+        video.enable_stereo = cfg_snap.enable_stereo;
 
         DashboardSnapshot {
             instance_id: self.instance_id.clone(),
-            companion_mode: self.config.read().await.companion_mode,
+            companion_mode: cfg_snap.companion_mode,
             unlocked_t2: self.unlocked_t2.load(Ordering::Relaxed),
             unlocked_t3: self.unlocked_t3.load(Ordering::Relaxed),
             body_state: self.body_state().await,
@@ -4942,6 +5415,47 @@ mod led_tests {
         core.set_enable_stereo(true).await;
         let reloaded_on = DaemonConfig::for_data_dir(&dir);
         assert!(reloaded_on.enable_stereo);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn video_settings_persist_and_sync_decoder_params() {
+        let dir = std::env::temp_dir().join(format!(
+            "beni-video-cfg-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DaemonConfig::for_data_dir(&dir);
+        assert!(cfg.stereo_on_demand);
+        assert_eq!(cfg.video_bitrate_kbps, 0);
+        assert_eq!(cfg.video_jpeg_quality, 90);
+        assert_eq!(cfg.video_target_fps, 30);
+
+        let core = BeniCore::new(cfg);
+        assert_eq!(core.video_decoder.encode_params(), (90, 30));
+
+        let snap = core
+            .update_video_settings(Some(false), Some(false), Some(6000), Some(96), Some(60), None)
+            .await
+            .unwrap();
+        assert_eq!(snap["enable_stereo"], false);
+        assert_eq!(snap["stereo_on_demand"], false);
+        assert_eq!(snap["video_bitrate_kbps"], 6000);
+        assert_eq!(snap["video_jpeg_quality"], 96);
+        assert_eq!(snap["video_target_fps"], 60);
+        assert_eq!(core.video_decoder.encode_params(), (96, 60));
+
+        let reloaded = DaemonConfig::for_data_dir(&dir);
+        assert!(!reloaded.enable_stereo);
+        assert!(!reloaded.stereo_on_demand);
+        assert_eq!(reloaded.video_bitrate_kbps, 6000);
+        assert_eq!(reloaded.video_jpeg_quality, 96);
+        assert_eq!(reloaded.video_target_fps, 60);
+
+        // HEVC IRAP detector sanity
+        assert!(contains_hevc_irap(&[0, 0, 0, 1, 19 << 1, 1, 0xaa])); // IDR_W_RADL
+        assert!(!contains_hevc_irap(&[0, 0, 0, 1, 1 << 1, 1, 0xbb])); // TRAIL_R P-frame
 
         let _ = std::fs::remove_dir_all(&dir);
     }

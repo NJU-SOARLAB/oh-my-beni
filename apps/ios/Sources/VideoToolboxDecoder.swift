@@ -23,6 +23,7 @@ import os.log
 final class VideoToolboxDecoder: @unchecked Sendable {
     typealias DecodedJpegHandler = @Sendable (_ camera: String, _ jpeg: Data, _ width: UInt32, _ height: UInt32, _ tsMs: UInt64) -> Void
     typealias KeyframeRequestHandler = @Sendable (_ camera: String) -> Void
+    typealias EncodeParamsProvider = @Sendable () -> (jpegQuality: CGFloat, targetFps: Int)
 
     private struct UncheckedSendable<T>: @unchecked Sendable {
         let value: T
@@ -30,6 +31,8 @@ final class VideoToolboxDecoder: @unchecked Sendable {
 
     private final class CameraPipeline {
         let camera: String
+        let encodeQueue: DispatchQueue
+        let ciContext: CIContext
         var vps: Data?
         var sps: Data?
         var pps: Data?
@@ -51,6 +54,14 @@ final class VideoToolboxDecoder: @unchecked Sendable {
 
         init(camera: String) {
             self.camera = camera
+            self.encodeQueue = DispatchQueue(
+                label: "com.soarlab.ohmybeni.videotoolbox.jpeg.\(camera)",
+                qos: .userInitiated
+            )
+            self.ciContext = CIContext(options: [
+                .useSoftwareRenderer: false,
+                .cacheIntermediates: false,
+            ])
         }
 
         deinit {
@@ -62,10 +73,7 @@ final class VideoToolboxDecoder: @unchecked Sendable {
 
     private let logger = Logger(subsystem: "com.soarlab.ohmybeni", category: "VideoToolbox")
     private let queue = DispatchQueue(label: "com.soarlab.ohmybeni.videotoolbox.decode", qos: .userInteractive)
-    private let encodeQueue = DispatchQueue(label: "com.soarlab.ohmybeni.videotoolbox.jpeg", qos: .userInitiated)
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
-    private let minFrameInterval: CFAbsoluteTime = 1.0 / 24.0
     private let maxEmergencyBacklog = 120
     private let keyframeRequestInterval: CFAbsoluteTime = 1.2
     private var pipelines: [String: CameraPipeline] = [:]
@@ -75,13 +83,16 @@ final class VideoToolboxDecoder: @unchecked Sendable {
     private var encodingCameras: Set<String> = []
     private let onDecodedJpeg: DecodedJpegHandler
     private let onRequestKeyframe: KeyframeRequestHandler?
+    private let encodeParamsProvider: EncodeParamsProvider?
 
     init(
         onDecodedJpeg: @escaping DecodedJpegHandler,
-        onRequestKeyframe: KeyframeRequestHandler? = nil
+        onRequestKeyframe: KeyframeRequestHandler? = nil,
+        encodeParamsProvider: EncodeParamsProvider? = nil
     ) {
         self.onDecodedJpeg = onDecodedJpeg
         self.onRequestKeyframe = onRequestKeyframe
+        self.encodeParamsProvider = encodeParamsProvider
     }
 
     func decodeAnnexB(camera: String, annexB: Data, tsMs: UInt64) {
@@ -317,7 +328,7 @@ final class VideoToolboxDecoder: @unchecked Sendable {
             self.queue.async { [weak self] in
                 self?.pipelines[camera]?.diagDecodedOk += 1
             }
-            self.enqueueDecodedPixelBuffer(pixelBuffer, camera: camera, tsMs: tsMs)
+            self.enqueueDecodedPixelBuffer(pixelBuffer, pipe: pipe, camera: camera, tsMs: tsMs)
         }
 
         if decodeStatus != noErr {
@@ -371,12 +382,17 @@ final class VideoToolboxDecoder: @unchecked Sendable {
     }
 
     /// Release VideoToolbox's internal callback thread in <0.1ms and hold at most 1 CVPixelBuffer
-    /// per camera on `encodeQueue` so IOSurface pools never starve under 60fps load.
-    private func enqueueDecodedPixelBuffer(_ pixelBuffer: CVImageBuffer, camera: String, tsMs: UInt64) {
+    /// per camera on its dedicated `encodeQueue` so IOSurface pools never starve under 60fps load.
+    private func enqueueDecodedPixelBuffer(_ pixelBuffer: CVImageBuffer, pipe: CameraPipeline, camera: String, tsMs: UInt64) {
+        let params = encodeParamsProvider?() ?? (jpegQuality: 0.90, targetFps: 30)
+        let clampedFps = max(10, min(60, params.targetFps))
+        let clampedQuality = max(0.60, min(0.98, params.jpegQuality))
+        let minInterval: CFAbsoluteTime = clampedFps >= 55 ? 0 : max(0, (1.0 / Double(clampedFps)) - 0.006)
+
         let now = CFAbsoluteTimeGetCurrent()
         stateLock.lock()
         let lastSent = lastJpegSentAt[camera] ?? 0
-        guard now - lastSent >= minFrameInterval, !encodingCameras.contains(camera) else {
+        guard (minInterval == 0 || now - lastSent >= minInterval), !encodingCameras.contains(camera) else {
             stateLock.unlock()
             return
         }
@@ -385,7 +401,8 @@ final class VideoToolboxDecoder: @unchecked Sendable {
         stateLock.unlock()
 
         let wrapped = UncheckedSendable(value: pixelBuffer)
-        encodeQueue.async { [weak self] in
+        let ciCtx = UncheckedSendable(value: pipe.ciContext)
+        pipe.encodeQueue.async { [weak self] in
             guard let self else { return }
             defer {
                 self.stateLock.lock()
@@ -398,9 +415,9 @@ final class VideoToolboxDecoder: @unchecked Sendable {
                 let height = UInt32(CVPixelBufferGetHeight(pb))
                 let ciImage = CIImage(cvPixelBuffer: pb)
                 let options: [CIImageRepresentationOption: Any] = [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.78,
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: clampedQuality,
                 ]
-                guard let jpeg = self.ciContext.jpegRepresentation(of: ciImage, colorSpace: self.colorSpace, options: options) else {
+                guard let jpeg = ciCtx.value.jpegRepresentation(of: ciImage, colorSpace: self.colorSpace, options: options) else {
                     return
                 }
                 self.queue.async { [weak self] in

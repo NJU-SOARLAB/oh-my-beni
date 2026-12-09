@@ -3,6 +3,7 @@ import { apiRequest, type DashboardSnapshot, type UiRole } from "../api";
 import { useGamepadDrive } from "../hooks/useGamepadDrive";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { LiveCameraView } from "./LiveCameraView";
+import { VideoQualityPopoverButton } from "./VideoQualityControl";
 import { Icon, Segmented, Sheet, StatusDot, type ColorMode } from "./ui";
 
 interface DriveVideoTabProps {
@@ -185,16 +186,30 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
         title="相机预览与视觉追踪"
         subtitle={connected ? `主摄 ${snap.video.main_frames} 帧 · 双目 ${snap.video.stereo_frames} 帧` : "尚未连接机器人"}
         actions={
-          <Segmented<"main" | "stereo">
-            compact
-            ariaLabel="相机视图"
-            value={camera}
-            onChange={setCamera}
-            options={[
-              { value: "main", label: "主摄", disabled: !connected },
-              { value: "stereo", label: "双目", disabled: !connected },
-            ]}
-          />
+          <div className="row" style={{ gap: 8 }}>
+            {connected && (
+              <VideoQualityPopoverButton
+                variant="stage"
+                snap={snap}
+                connected={connected}
+                role={role}
+                notify={notify}
+                onForceMainView={() => setCamera("main")}
+                onStreamChanged={() => setStreamNonce((n) => n + 1)}
+                onOpenRobotSettings={onOpenSettings}
+              />
+            )}
+            <Segmented<"main" | "stereo">
+              compact
+              ariaLabel="相机视图"
+              value={camera}
+              onChange={setCamera}
+              options={[
+                { value: "main", label: "主摄", disabled: !connected },
+                { value: "stereo", label: "双目", disabled: !connected },
+              ]}
+            />
+          </div>
         }
       >
         <div className="video-stage">

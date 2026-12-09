@@ -64,6 +64,8 @@ pub struct InboundPacket {
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
     pub enable_stereo: bool,
+    /// Optional WebRTC target video bitrate in kbps (`None` or `0` = auto / firmware native max).
+    pub target_bitrate_kbps: Option<u32>,
     pub tls_timeout: Duration,
     pub signaling_timeout: Duration,
     pub datachannel_timeout: Duration,
@@ -75,6 +77,7 @@ impl Default for ConnectOptions {
     fn default() -> Self {
         Self {
             enable_stereo: true,
+            target_bitrate_kbps: None,
             tls_timeout: Duration::from_secs(3),
             signaling_timeout: Duration::from_secs(20),
             datachannel_timeout: Duration::from_secs(30),
@@ -170,7 +173,13 @@ impl BeniClientSession {
         // Step 2 (G2): Prepare local WebRTC Offer BEFORE signaling & open signaling Zenoh over TLS
         tl.stage = Some(ConnectionStage::SignalingZenoh);
         let t_sig = Instant::now();
-        let prepared_rtc = match PreparedClientRtc::create_offer(target_ip, opts.enable_stereo).await {
+        let prepared_rtc = match PreparedClientRtc::create_offer_with_bitrate(
+            target_ip,
+            opts.enable_stereo,
+            opts.target_bitrate_kbps,
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => return Err(fail(tl, e)),
         };
@@ -493,6 +502,10 @@ impl BeniClientSession {
 
     pub async fn request_keyframe(&self, track: VideoTrackKind) {
         self.rtc.request_keyframe(track).await;
+    }
+
+    pub async fn set_target_bitrate_kbps(&self, kbps: Option<u32>) {
+        self.rtc.set_target_bitrate_kbps(kbps).await;
     }
 
     /// Publish a one-way Protobuf command (`app/...`) with automatic 16-byte session attachment.

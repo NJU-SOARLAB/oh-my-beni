@@ -25,6 +25,7 @@ import { Beni3DViewport } from "./Beni3DViewport";
 import { LedRing } from "./LedRing";
 import { LiveCameraView } from "./LiveCameraView";
 import { TouchJoystick, type StickVector } from "./TouchJoystick";
+import { VideoQualityPopoverButton } from "./VideoQualityControl";
 import { Icon, Segmented, StatusDot, type ColorMode } from "./ui";
 
 interface VoiceTabProps {
@@ -1170,6 +1171,30 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     if (view !== "3d" && view !== camera) {
       setCamera(view);
       setFrameSize(null);
+      if (connected && previewLive) {
+        const activeMask = snap.video.active_stream_mask ?? 0;
+        const stereoOnDemand = snap.video.stereo_on_demand !== false;
+        if (view === "stereo") {
+          if (snap.video.stereo_negotiated === false) {
+            notify("当前连接未协商双目轨，可在「画质」面板开启双目轨并重连");
+          } else if ((activeMask & 2) === 0) {
+            void apiRequest("/api/preview", {
+              method: "POST",
+              role,
+              body: { version: 2, enabled: true, stream_mask: 3 },
+            })
+              .then(() => setStreamNonce((n) => n + 1))
+              .catch((e) => notify(`开启双目预览失败: ${(e as Error).message}`));
+          }
+        } else if (view === "main" && stereoOnDemand && (activeMask & 2) !== 0) {
+          // Automatically shut down stereo stream when returning to main view so 100% bandwidth stays on main!
+          void apiRequest("/api/preview", {
+            method: "POST",
+            role,
+            body: { version: 1, enabled: true, stream_mask: 1 },
+          }).catch(() => undefined);
+        }
+      }
     }
   };
 
@@ -2169,6 +2194,22 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 <span>{previewLive ? (displayFps ? `${displayFps}fps` : "停流") : "开流"}</span>
               </button>
             )}
+
+            {connected && !stageIs3d && (
+              <VideoQualityPopoverButton
+                variant="touch"
+                snap={snap}
+                connected={connected}
+                role={role}
+                notify={notify}
+                onForceMainView={() => {
+                  setStageView("main");
+                  setCamera("main");
+                }}
+                onStreamChanged={() => setStreamNonce((n) => n + 1)}
+                onOpenRobotSettings={onOpenSettings}
+              />
+            )}
           </div>
 
           <div className="touch-stage-group">
@@ -2450,6 +2491,22 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                       : "开启预览"}
                   </span>
                 </button>
+              )}
+
+              {connected && !stageIs3d && (
+                <VideoQualityPopoverButton
+                  variant="touch"
+                  snap={snap}
+                  connected={connected}
+                  role={role}
+                  notify={notify}
+                  onForceMainView={() => {
+                    setStageView("main");
+                    setCamera("main");
+                  }}
+                  onStreamChanged={() => setStreamNonce((n) => n + 1)}
+                  onOpenRobotSettings={onOpenSettings}
+                />
               )}
 
               {connected && (
@@ -2736,6 +2793,22 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   <Icon name={previewLive ? "stop" : "play"} size={11} />
                   <span>{previewLive ? "停止预览" : "开启预览"}</span>
                 </button>
+              )}
+
+              {connected && (
+                <VideoQualityPopoverButton
+                  variant="stage"
+                  snap={snap}
+                  connected={connected}
+                  role={role}
+                  notify={notify}
+                  onForceMainView={() => {
+                    setStageView("main");
+                    setCamera("main");
+                  }}
+                  onStreamChanged={() => setStreamNonce((n) => n + 1)}
+                  onOpenRobotSettings={onOpenSettings}
+                />
               )}
 
               <div className="stage-head-right">
@@ -3246,6 +3319,22 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               <Icon name={previewLive ? "stop" : "play"} size={11} />
               <span>{previewLive ? "停流" : "开流"}</span>
             </button>
+          )}
+
+          {connected && !stageIs3d && (
+            <VideoQualityPopoverButton
+              variant="hud"
+              snap={snap}
+              connected={connected}
+              role={role}
+              notify={notify}
+              onForceMainView={() => {
+                setStageView("main");
+                setCamera("main");
+              }}
+              onStreamChanged={() => setStreamNonce((n) => n + 1)}
+              onOpenRobotSettings={onOpenSettings}
+            />
           )}
 
           {viewport.layoutClass !== "phone" &&

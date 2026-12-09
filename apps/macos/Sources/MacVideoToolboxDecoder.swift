@@ -28,9 +28,12 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
         _ tsMs: UInt64
     ) -> Void
     typealias KeyframeRequestHandler = @Sendable (_ camera: String) -> Void
+    typealias EncodeParamsProvider = @Sendable () -> (jpegQuality: CGFloat, targetFps: Int)
 
     private final class CameraPipeline: @unchecked Sendable {
         let camera: String
+        let encodeQueue: DispatchQueue
+        let ciContext: CIContext
         var vps: Data?
         var sps: Data?
         var pps: Data?
@@ -56,6 +59,14 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
 
         init(camera: String) {
             self.camera = camera
+            self.encodeQueue = DispatchQueue(
+                label: "com.soarlab.ohmybeni.macos.videotoolbox.encode.\(camera)",
+                qos: .userInitiated
+            )
+            self.ciContext = CIContext(options: [
+                .useSoftwareRenderer: false,
+                .cacheIntermediates: false,
+            ])
         }
 
         func tryBeginEncode(minInterval: CFAbsoluteTime) -> Bool {
@@ -63,7 +74,9 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
             defer { stateLock.unlock() }
             guard !encodingInFlight else { return false }
             let now = CFAbsoluteTimeGetCurrent()
-            guard now - lastJpegSentAt >= minInterval else { return false }
+            if minInterval > 0, now - lastJpegSentAt < minInterval {
+                return false
+            }
             lastJpegSentAt = now
             encodingInFlight = true
             return true
@@ -84,10 +97,7 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
 
     private let logger = Logger(subsystem: "com.soarlab.ohmybeni.macos", category: "VideoToolbox")
     private let queue = DispatchQueue(label: "com.soarlab.ohmybeni.macos.videotoolbox", qos: .userInteractive)
-    private let encodeQueue = DispatchQueue(label: "com.soarlab.ohmybeni.macos.videotoolbox.encode", qos: .userInitiated)
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
-    private let minFrameInterval: CFAbsoluteTime = 1.0 / 24.0
     private let maxEmergencyBacklog = 120
     private let keyframeRequestInterval: CFAbsoluteTime = 1.2
 
@@ -97,13 +107,16 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
     private var pipelines: [String: CameraPipeline] = [:]
     private let onDecodedJpeg: DecodedJpegHandler
     private let onRequestKeyframe: KeyframeRequestHandler?
+    private let encodeParamsProvider: EncodeParamsProvider?
 
     init(
         onDecodedJpeg: @escaping DecodedJpegHandler,
-        onRequestKeyframe: KeyframeRequestHandler? = nil
+        onRequestKeyframe: KeyframeRequestHandler? = nil,
+        encodeParamsProvider: EncodeParamsProvider? = nil
     ) {
         self.onDecodedJpeg = onDecodedJpeg
         self.onRequestKeyframe = onRequestKeyframe
+        self.encodeParamsProvider = encodeParamsProvider
     }
 
     func decodeAnnexB(camera: String, annexB: Data, tsMs: UInt64) {
@@ -385,10 +398,16 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
     }
 
     private func handleDecodedPixelBuffer(_ pixelBuffer: CVImageBuffer, pipe: CameraPipeline, tsMs: UInt64) {
-        guard pipe.tryBeginEncode(minInterval: minFrameInterval) else { return }
+        let params = encodeParamsProvider?() ?? (jpegQuality: 0.90, targetFps: 30)
+        let clampedFps = max(10, min(60, params.targetFps))
+        let clampedQuality = max(0.60, min(0.98, params.jpegQuality))
+        // Subtract a 6 ms jitter margin so a 60 fps incoming H.265 stream hits exact ~30 fps
+        // (every 2nd frame = 33.3 ms ± jitter) instead of slipping to 20 fps.
+        let minInterval: CFAbsoluteTime = clampedFps >= 55 ? 0 : max(0, (1.0 / Double(clampedFps)) - 0.006)
+        guard pipe.tryBeginEncode(minInterval: minInterval) else { return }
 
         nonisolated(unsafe) let buffer = pixelBuffer
-        encodeQueue.async { [weak self] in
+        pipe.encodeQueue.async { [weak self] in
             defer { pipe.endEncode() }
             guard let self else { return }
             autoreleasepool {
@@ -396,9 +415,9 @@ final class MacVideoToolboxDecoder: @unchecked Sendable {
                 let height = UInt32(CVPixelBufferGetHeight(buffer))
                 let ciImage = CIImage(cvPixelBuffer: buffer)
                 let options: [CIImageRepresentationOption: Any] = [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.78,
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: clampedQuality,
                 ]
-                guard let jpeg = self.ciContext.jpegRepresentation(of: ciImage, colorSpace: self.colorSpace, options: options) else {
+                guard let jpeg = pipe.ciContext.jpegRepresentation(of: ciImage, colorSpace: self.colorSpace, options: options) else {
                     return
                 }
                 self.queue.async { [weak self] in

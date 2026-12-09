@@ -98,6 +98,13 @@ void beni_mobile_push_decoded_jpeg(
     uint64_t ts_ms
 );
 
+/// Read current target JPEG quality (`60..=98`) and target display FPS (`10..=60`) lock-free.
+void beni_mobile_get_video_encode_params(
+    const BeniMobileHandle *handle,
+    uint8_t *jpeg_quality_out,
+    uint8_t *target_fps_out
+);
+
 /// Complete an asynchronous system TTS request started via `on_tts`.
 /// Pass `error_msg == NULL` and valid `pcm48k_samples`/`sample_count` on success.
 void beni_mobile_complete_tts(

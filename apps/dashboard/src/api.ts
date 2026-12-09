@@ -171,6 +171,29 @@ export interface DashboardSnapshot {
     last_sei?: Record<string, number> | null;
     last_main_size: number;
     last_stereo_size: number;
+    main_decoded_frames?: number;
+    stereo_decoded_frames?: number;
+    last_main_decoded_ms?: number | null;
+    last_stereo_decoded_ms?: number | null;
+    main_bitrate_kbps?: number;
+    stereo_bitrate_kbps?: number;
+    main_ingress_kbps?: number;
+    stereo_ingress_kbps?: number;
+    main_fps?: number;
+    stereo_fps?: number;
+    main_discontinuities?: number;
+    stereo_discontinuities?: number;
+    main_loss_pct?: number;
+    main_nacks?: number;
+    main_plis?: number;
+    active_stream_mask?: number;
+    stereo_negotiated?: boolean;
+    target_bitrate_kbps?: number;
+    remb_kbps?: number;
+    jpeg_quality?: number;
+    target_fps?: number;
+    stereo_on_demand?: boolean;
+    enable_stereo?: boolean;
   };
   odometry?: OdomEstimate;
   odom_config?: OdomConfig;
@@ -260,10 +283,40 @@ export interface CredentialsSettingsData {
   version?: number | null;
   credential_epoch?: string | null;
   enable_stereo: boolean;
+  stereo_on_demand?: boolean;
+  video_bitrate_kbps?: number;
+  video_jpeg_quality?: number;
+  video_target_fps?: number;
   zigzag_robot_status: boolean;
   suppress_onboard_ego?: boolean;
   speech_body_sway?: boolean;
   silent_action_loop?: boolean;
+}
+
+export interface VideoSettingsData {
+  enable_stereo: boolean;
+  stereo_on_demand: boolean;
+  video_bitrate_kbps: number;
+  video_jpeg_quality: number;
+  video_target_fps: number;
+  active_stream_mask: number;
+  stereo_negotiated: boolean;
+  main_bitrate_kbps: number;
+  stereo_bitrate_kbps: number;
+  main_ingress_kbps: number;
+  stereo_ingress_kbps: number;
+  main_fps: number;
+  stereo_fps: number;
+  main_loss_pct: number;
+  main_discontinuities: number;
+  remb_kbps: number;
+  firmware_vt_bitrate_kbps: number;
+  firmware_vt_width: number;
+  firmware_vt_height: number;
+  firmware_vt_fps: number;
+  live_remb_applied?: boolean;
+  reconnect_recommended?: boolean;
+  reconnected?: boolean;
 }
 
 export interface SoulSettingsData {
