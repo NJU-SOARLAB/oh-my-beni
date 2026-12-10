@@ -53,12 +53,12 @@ const demoVideoEn = `${siteRoot}assets/oh-my-beni-demo-en.mp4`
 
 <div class="sd-video-showcase">
   <div class="sd-video-frame">
-    <video controls playsinline preload="metadata" :poster="demoPoster" aria-label="OhMyBeni 真实实验室双视角实测视频（中文版）">
+    <video controls playsinline preload="metadata" :poster="demoPoster" aria-label="OhMyBeni：给大肥鱼一个轮足身体 — 真实实验室双视角实测视频（中文版）">
       <source :src="demoVideo" type="video/mp4" />
     </video>
   </div>
   <div class="sd-video-meta">
-    <span>2:59 · 基于 OhMyBeni v0.1.1、DeepSeek Harness 0.2.2-rc.5 × DeepSeek-V4.1-Flash-1017 与千问语音，含 4 个真实 Failure Case。</span>
+    <span>3:18 · OhMyBeni：给大肥鱼一个轮足身体（南京大学智科院 SOARLAB）· 基于 OhMyBeni v0.1.1、DeepSeek Harness 0.2.2-rc.5 × DeepSeek-V4.1-Flash-1017 与千问语音，含原生涌现 VLN 与 4 个真实 Failure Case。</span>
     <span class="sd-video-links">
       <a :href="demoVideoEn" target="_blank" rel="noopener">英文版 MP4 ↗</a>
       <a :href="demoVideo" target="_blank" rel="noopener">新标签页打开 ↗</a>

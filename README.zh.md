@@ -3,7 +3,13 @@
 </p>
 
 <h1 align="center">OhMyBeni</h1>
-<h3 align="center">面向 Mondo Beni 轮足机器人的开源跨平台 Rust 底座与多端原生应用</h3>
+<h3 align="center">给大肥鱼一个轮足身体 · 面向 Mondo Beni 轮足机器人的开源机器人智能体与跨平台 Rust 底座</h3>
+
+<p align="center">
+  <a href="https://www.soar-lab.org/oh-my-beni/zh/#demo">
+    <img src="docs/site/public/cover-zh.jpg" width="100%" alt="OhMyBeni：给大肥鱼一个轮足身体 — 南京大学智能科学与技术学院 SOARLAB">
+  </a>
+</p>
 
 <p align="center">
   <a href="https://www.soar-lab.org/">

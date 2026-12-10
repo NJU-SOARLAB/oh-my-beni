@@ -3,7 +3,13 @@
 </p>
 
 <h1 align="center">OhMyBeni</h1>
-<h3 align="center">Open-Source Cross-Platform Rust Stack &amp; Native Apps for the Mondo Beni Robot</h3>
+<h3 align="center">Giving DeepSeek a Wheel-Legged Body · Open-Source Robot Agent &amp; Cross-Platform Rust Stack for Mondo Beni</h3>
+
+<p align="center">
+  <a href="https://www.soar-lab.org/oh-my-beni/#demo">
+    <img src="docs/site/public/cover-en.jpg" width="100%" alt="OhMyBeni: Giving DeepSeek a Wheel-Legged Body — SOARLAB, School of Intelligence Science and Technology, Nanjing University">
+  </a>
+</p>
 
 <p align="center">
   <a href="https://www.soar-lab.org/">

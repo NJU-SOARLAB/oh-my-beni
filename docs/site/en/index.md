@@ -53,12 +53,12 @@ const demoVideoZh = `${siteRoot}assets/oh-my-beni-demo-zh.mp4`
 
 <div class="sd-video-showcase">
   <div class="sd-video-frame">
-    <video controls playsinline preload="metadata" :poster="demoPoster" aria-label="OhMyBeni Real-Lab Dual-View Demo (English Edition)">
+    <video controls playsinline preload="metadata" :poster="demoPoster" aria-label="OhMyBeni: Giving DeepSeek a Wheel-Legged Body — Real-Lab Dual-View Demo (English Edition)">
       <source :src="demoVideo" type="video/mp4" />
     </video>
   </div>
   <div class="sd-video-meta">
-    <span>2:59 · Running OhMyBeni v0.1.1, DeepSeek Harness 0.2.2-rc.5 × DeepSeek-V4.1-Flash-1017, and Qwen Audio, including 4 real failure cases (EN narration &amp; subtitles).</span>
+    <span>3:18 · OhMyBeni: Giving DeepSeek a Wheel-Legged Body (SOARLAB, SIST, NJU) · Running OhMyBeni v0.1.1, DeepSeek Harness 0.2.2-rc.5 × DeepSeek-V4.1-Flash-1017, and Qwen Audio, with emergent VLN &amp; 4 real failure cases.</span>
     <span class="sd-video-links">
       <a :href="demoVideoZh" target="_blank" rel="noopener">Chinese MP4 ↗</a>
       <a :href="demoVideo" target="_blank" rel="noopener">Open MP4 ↗</a>
