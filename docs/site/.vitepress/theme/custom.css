@@ -65,6 +65,10 @@
 .sd-card:hover { border-color: var(--vp-c-brand-1); transform: translateY(-2px); }
 .sd-card strong { display: block; font-size: 16px; margin-bottom: 6px; }
 .sd-card span { display: block; font-size: 14px; line-height: 1.65; color: var(--vp-c-text-2); }
+.sd-citation-note { margin-top: 12px; font-size: 14px; line-height: 1.7; color: var(--vp-c-text-2); }
+.sd-citation-note strong { color: var(--vp-c-text-1); }
+.sd-citation-note a { color: var(--vp-c-brand-1); text-decoration: none; }
+.sd-citation-note a:hover { text-decoration: underline; }
 
 /* Lightbox */
 .sd-lightbox { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: color-mix(in srgb, var(--vp-c-bg) 92%, transparent); backdrop-filter: blur(8px); }

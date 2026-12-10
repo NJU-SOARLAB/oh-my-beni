@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for the Mondo Beni Robot"
+message: "If you use OhMyBeni in your research, demos, or engineering projects, please cite this repository as below."
+type: software
+authors:
+  - family-names: "Xu"
+    given-names: "Hao"
+repository-code: "https://github.com/NJU-SOARLAB/oh-my-beni"
+url: "https://www.soar-lab.org/oh-my-beni/"
+license: "LGPL-3.0-or-later"
+version: "0.1.1"
+date-released: "2026-12-07"
+keywords:
+  - "robotics"
+  - "wheel-legged robot"
+  - "Mondo Beni"
+  - "Rust"
+  - "ROS 2"
+  - "ESKF"
+  - "embodied AI"
+  - "voice companion"

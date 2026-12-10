@@ -130,4 +130,20 @@ const demoVideoEn = `${siteRoot}assets/oh-my-beni-demo-en.mp4`
   </a>
 </div>
 
+## 引用方式
+
+如果在科研、演示或工程中使用了 OhMyBeni，请引用本开源仓库（GitHub 也支持通过 [`CITATION.cff`](https://github.com/NJU-SOARLAB/oh-my-beni/blob/main/CITATION.cff) 一键引用）：
+
+```bibtex
+@misc{xu2026ohmybeni,
+  author       = {Xu, Hao},
+  title        = {{OhMyBeni}: Open-Source Cross-Platform Rust Stack and Native Apps for the {Mondo Beni} Robot},
+  year         = {2026},
+  howpublished = {\url{https://github.com/NJU-SOARLAB/oh-my-beni}},
+  note         = {Project homepage: \url{https://www.soar-lab.org/oh-my-beni/}}
+}
+```
+
+<p class="sd-citation-note"><strong>纯文本：</strong>Hao Xu, "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for the Mondo Beni Robot," GitHub repository, 2026. <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">https://github.com/NJU-SOARLAB/oh-my-beni</a></p>
+
 </div>

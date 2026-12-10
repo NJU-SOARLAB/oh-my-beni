@@ -240,3 +240,23 @@ TMPDIR=/tmp make verify
 - Link geometry constants follow [`Mondo-Robotics/Open-Beni`](https://github.com/Mondo-Robotics/Open-Beni) (MIT); wire definitions derive from [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK).
 - Embodied agent integration pairs with [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine) (`v0.2.0`, LGPL-3.0) and DeepSeek Harness `0.2.2-rc.5`; docs workflow uses [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - Licensed under **[GNU LGPL-3.0-or-later](LICENSE)** (with incorporated GPLv3 terms in [`COPYING`](COPYING)).
+
+---
+
+## Citation
+
+If you use **OhMyBeni** in your research, demos, or engineering projects, please cite this open-source repository (you can also use GitHub's **Cite this repository** button powered by [`CITATION.cff`](CITATION.cff)):
+
+```bibtex
+@misc{xu2026ohmybeni,
+  author       = {Xu, Hao},
+  title        = {{OhMyBeni}: Open-Source Cross-Platform Rust Stack and Native Apps for the {Mondo Beni} Robot},
+  year         = {2026},
+  howpublished = {\url{https://github.com/NJU-SOARLAB/oh-my-beni}},
+  note         = {Project homepage: \url{https://www.soar-lab.org/oh-my-beni/}}
+}
+```
+
+**Plain text:**
+
+> Hao Xu, "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for the Mondo Beni Robot," GitHub repository, 2026. https://github.com/NJU-SOARLAB/oh-my-beni

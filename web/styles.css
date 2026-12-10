@@ -864,6 +864,159 @@ a {
   margin-top: 28px;
 }
 
+/* Citation */
+.citation-card {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #0b1120;
+  box-shadow: 0 22px 54px -20px rgba(15, 23, 42, 0.24);
+}
+
+.citation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: rgba(15, 23, 42, 0.92);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.citation-label {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+}
+
+.citation-copy {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.72);
+  color: var(--ink-on-dark);
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+.citation-copy:hover {
+  background: rgba(51, 65, 85, 0.86);
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+.citation-copy:focus-visible,
+.citation-text-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.citation-copy svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.citation-copy .icon-check {
+  display: none;
+}
+
+.citation-copy.is-copied {
+  border-color: rgba(52, 211, 153, 0.52);
+  background: rgba(6, 95, 70, 0.42);
+  color: #6ee7b7;
+}
+
+.citation-copy.is-copied .icon-copy {
+  display: none;
+}
+
+.citation-copy.is-copied .icon-check {
+  display: block;
+}
+
+.citation-code {
+  margin: 0;
+  padding: 22px 24px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--font-mono);
+  font-size: 0.89rem;
+  line-height: 1.72;
+  color: #e2e8f0;
+}
+
+.citation-code code {
+  font-family: inherit;
+}
+
+.citation-meta {
+  margin-top: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 14px 24px;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+
+.citation-plain {
+  max-width: 78ch;
+  line-height: 1.65;
+}
+
+.citation-plain strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.citation-links {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
+.citation-links a,
+.citation-text-copy {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.citation-text-copy {
+  appearance: none;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  padding: 0;
+  transition: color 160ms var(--ease-out);
+}
+
+.citation-links a:hover,
+.citation-text-copy:hover {
+  text-decoration: underline;
+}
+
+.citation-text-copy.is-copied {
+  color: #047857;
+}
+
 /* Footer */
 .site-footer {
   padding: 44px 0;
@@ -1169,9 +1322,15 @@ body.lightbox-open {
 
   .demo-caption,
   .arch-caption,
-  .gallery-meta {
+  .gallery-meta,
+  .citation-meta {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .citation-code {
+    padding: 18px 16px;
+    font-size: 0.82rem;
   }
 
   .lightbox-stage {

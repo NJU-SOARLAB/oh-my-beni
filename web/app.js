@@ -302,4 +302,56 @@
       else if (event.key === "0") resetZoom();
     });
   }
+
+  // One-click citation copy buttons
+  const copyButtons = Array.from(document.querySelectorAll("[data-copy-target]"));
+  const copyTextToClipboard = async (text) => {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+        // Fallback below for restricted contexts
+      }
+    }
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_) {
+      ok = false;
+    }
+    document.body.removeChild(textarea);
+    return ok;
+  };
+
+  copyButtons.forEach((button) => {
+    let resetTimer = null;
+    button.addEventListener("click", async () => {
+      const targetId = button.getAttribute("data-copy-target");
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      const text = targetEl ? (targetEl.textContent || "").trim() : "";
+      if (!text) return;
+      const copied = await copyTextToClipboard(text);
+      if (!copied) return;
+      const labelEl = button.querySelector("[data-copy-label]") || button;
+      const defaultLabel = button.getAttribute("data-label-default") || labelEl.textContent || "";
+      const copiedLabel = button.getAttribute("data-label-copied") || "Copied";
+      button.classList.add("is-copied");
+      labelEl.textContent = copiedLabel;
+      if (resetTimer) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        button.classList.remove("is-copied");
+        labelEl.textContent = defaultLabel;
+        resetTimer = null;
+      }, 1800);
+    });
+  });
 })();

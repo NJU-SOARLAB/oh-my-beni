@@ -240,3 +240,23 @@ TMPDIR=/tmp make verify
 - 轮足尺寸常量参考 [`Mondo-Robotics/Open-Beni`](https://github.com/Mondo-Robotics/Open-Beni)（MIT），通信协议参考 [`Mondo-Robotics/Beni-SDK`](https://github.com/Mondo-Robotics/Beni-SDK)。
 - 具身智能体底座配套开源项目 [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine)（`v0.2.0`，LGPL-3.0）与 DeepSeek Harness `0.2.2-rc.5`；文档工作流采用 [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow)。完整第三方声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 - 本项目基于 **[GNU LGPL-3.0-or-later](LICENSE)** 协议开源（补充 GPLv3 条款见 [`COPYING`](COPYING)）。
+
+---
+
+## 引用方式
+
+如果你在科研论文、实验演示或工程项目中使用了 **OhMyBeni**，欢迎按以下方式引用本开源项目（也可直接点击 GitHub 右侧栏 **Cite this repository**，由 [`CITATION.cff`](CITATION.cff) 自动提供）：
+
+```bibtex
+@misc{xu2026ohmybeni,
+  author       = {Xu, Hao},
+  title        = {{OhMyBeni}: Open-Source Cross-Platform Rust Stack and Native Apps for the {Mondo Beni} Robot},
+  year         = {2026},
+  howpublished = {\url{https://github.com/NJU-SOARLAB/oh-my-beni}},
+  note         = {Project homepage: \url{https://www.soar-lab.org/oh-my-beni/}}
+}
+```
+
+**纯文本引用：**
+
+> Hao Xu, "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for the Mondo Beni Robot," GitHub repository, 2026. https://github.com/NJU-SOARLAB/oh-my-beni
