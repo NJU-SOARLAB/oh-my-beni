@@ -137,13 +137,13 @@ If OhMyBeni helps your research, demos, or robotics projects, please cite the op
 ```bibtex
 @misc{xu2026ohmybeni,
   author       = {Xu, Hao},
-  title        = {{OhMyBeni}: Open-Source Cross-Platform Rust Stack and Native Apps for the {Mondo Beni} Robot},
+  title        = {{OhMyBeni}: Open-Source Cross-Platform {Rust} Stack and Native Apps for Wheel-Legged Robots},
   year         = {2026},
   howpublished = {\url{https://github.com/NJU-SOARLAB/oh-my-beni}},
   note         = {Project homepage: \url{https://www.soar-lab.org/oh-my-beni/}}
 }
 ```
 
-<p class="sd-citation-note"><strong>Plain text:</strong> Hao Xu, "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for the Mondo Beni Robot," GitHub repository, 2026. <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">https://github.com/NJU-SOARLAB/oh-my-beni</a></p>
+<p class="sd-citation-note"><strong>Plain text:</strong> Hao Xu, "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for Wheel-Legged Robots," GitHub repository, 2026. <a href="https://github.com/NJU-SOARLAB/oh-my-beni" target="_blank" rel="noopener">https://github.com/NJU-SOARLAB/oh-my-beni</a></p>
 
 </div>

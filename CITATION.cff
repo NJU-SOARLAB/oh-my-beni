@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for the Mondo Beni Robot"
+title: "OhMyBeni: Open-Source Cross-Platform Rust Stack and Native Apps for Wheel-Legged Robots"
 message: "If you use OhMyBeni in your research, demos, or engineering projects, please cite this repository as below."
 type: software
 authors:
@@ -13,7 +13,7 @@ date-released: "2026-12-07"
 keywords:
   - "robotics"
   - "wheel-legged robot"
-  - "Mondo Beni"
+  - "ground robot"
   - "Rust"
   - "ROS 2"
   - "ESKF"
