@@ -419,8 +419,8 @@ const LED_PRESETS = [
 const GESTURES = [
   { id: "nod", label: t("点头", "Nod") },
   { id: "shake_head", label: t("摇头", "Shake head") },
-  { id: "tilt_curious", label: t("好奇歪头", "Curious tilt") },
-  { id: "happy_wiggle", label: t("开心摇摆", "Happy wiggle") },
+  { id: "tilt_curious", label: t("好奇歪头", "Curious tilt"), compactLabel: t("歪头", "Tilt") },
+  { id: "happy_wiggle", label: t("开心摇摆", "Happy wiggle"), compactLabel: t("摇摆", "Wiggle") },
   { id: "crouch_shy", label: t("害羞蹲低", "Shy crouch") },
 ];
 
@@ -2692,7 +2692,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                       disabled={!connected}
                       onClick={() => void post("/api/gesture", { kind: g.id, duration_ms: 1200 }, fmt("执行动作：{0}", "Run gesture: {0}", g.label))}
                     >
-                      {g.label.replace(t("好奇", "Curious"), "").replace(t("开心", "Happy"), "")}
+                      {g.compactLabel ?? g.label}
                     </button>
                   ))}
                 </div>

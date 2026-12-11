@@ -7882,7 +7882,7 @@ body.touch-cockpit-lock .ipad-floating-dock {
 }
 .ipad-shell.mode-deck {
   grid-template-columns: minmax(0, 1fr) clamp(308px, 30vw, 356px);
-  grid-template-rows: minmax(0, 1fr) 166px;
+  grid-template-rows: minmax(0, 1fr) max-content;
 }
 .ipad-shell.mode-deck.agent-hidden {
   grid-template-columns: minmax(0, 1fr);
@@ -8076,11 +8076,12 @@ body.touch-cockpit-lock .ipad-floating-dock {
 
 /* Full-width bottom cockpit deck (Left Edge Stick | Center Controls + 3D Twin | Right Edge Stick below Agent) */
 .ipad-bottom-deck {
+  --stick-column: clamp(114px, 11vw, 146px);
   grid-column: 1 / -1;
   min-width: 0;
-  min-height: 0;
+  min-height: 166px;
   display: grid;
-  grid-template-columns: 146px minmax(0, 1fr) 146px;
+  grid-template-columns: var(--stick-column) minmax(0, 1fr) var(--stick-column);
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
@@ -8097,7 +8098,7 @@ body.touch-cockpit-lock .ipad-floating-dock {
 }
 .ipad-deck-center {
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   display: flex;
   align-items: stretch;
   gap: 12px;
@@ -8106,6 +8107,7 @@ body.touch-cockpit-lock .ipad-floating-dock {
 .ipad-deck-group {
   flex: 1 1 0;
   min-width: 0;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -8119,16 +8121,14 @@ body.touch-cockpit-lock .ipad-floating-dock {
 }
 .ipad-deck-row {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
-  flex-wrap: nowrap;
   min-width: 0;
 }
 .ipad-deck-btn {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 36px;
-  padding: 0 8px;
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 4px 6px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -8140,7 +8140,9 @@ body.touch-cockpit-lock .ipad-floating-dock {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
   cursor: pointer;
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
 }
@@ -8159,8 +8161,6 @@ body.touch-cockpit-lock .ipad-floating-dock {
   color: #ffffff;
 }
 .ipad-deck-btn.boost {
-  flex: 0 0 auto;
-  padding: 0 10px;
   background: var(--warn-soft);
   border-color: var(--warn-border);
   color: var(--warn);
@@ -8177,10 +8177,9 @@ body.touch-cockpit-lock .ipad-floating-dock {
   cursor: not-allowed;
 }
 .ipad-deck-stat {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 36px;
-  padding: 0 10px;
+  flex: 2 1 auto;
+  min-height: 36px;
+  padding: 4px 6px;
   border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
@@ -8190,14 +8189,24 @@ body.touch-cockpit-lock .ipad-floating-dock {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
 }
 .ipad-deck-stat.warn {
   background: var(--warn-soft);
   border-color: var(--warn-border);
   color: var(--warn);
+}
+@container (max-width: 15rem) {
+  .ipad-deck-row {
+    flex-wrap: wrap;
+  }
+  .ipad-deck-btn,
+  .ipad-deck-stat {
+    flex-basis: min-content;
+    padding-inline: 4px;
+  }
 }
 .ipad-deck-divider {
   width: 1px;
@@ -8208,7 +8217,7 @@ body.touch-cockpit-lock .ipad-floating-dock {
 }
 .ipad-deck-3d {
   flex: none;
-  width: 158px;
+  width: clamp(112px, 12vw, 158px);
   height: 100%;
   border-radius: 12px;
   overflow: hidden;
@@ -8220,14 +8229,20 @@ body.touch-cockpit-lock .ipad-floating-dock {
 }
 
 /* iPad portrait orientation fallback */
-@media (max-width: 960px) {
+@media (max-width: 960px) and (orientation: portrait) {
   .app-root[data-layout="tablet"] .ipad-shell.mode-deck {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(240px, 44fr) minmax(220px, 38fr) 156px;
+    grid-template-rows: minmax(240px, 44fr) minmax(220px, 38fr) max-content;
   }
   .app-root[data-layout="tablet"] .ipad-shell.mode-deck.agent-hidden {
-    grid-template-rows: minmax(0, 1fr) 156px;
+    grid-template-rows: minmax(0, 1fr) max-content;
   }
+}
+@media (max-width: 960px) {
+  .ipad-bottom-deck {
+    min-height: 156px;
+  }
+  .app-root[data-layout="tablet"] .ipad-deck-divider:has(+ .ipad-deck-3d),
   .app-root[data-layout="tablet"] .ipad-deck-3d {
     display: none;
   }
