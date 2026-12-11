@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import React from "react";
 
 interface LedRingProps {
@@ -48,7 +49,7 @@ export const LedRing: React.FC<LedRingProps> = ({ pixels, onTogglePixel, size = 
         </tspan>
       </text>
       <text x={cx} y={cy + 17} textAnchor="middle" fill="var(--text-muted)" fontSize={12}>
-        {onTogglePixel ? "点按单灯" : "未连接"}
+        {onTogglePixel ? t("点按单灯", "Select an LED") : t("未连接", "Disconnected")}
       </text>
       {Array.from({ length: count }).map((_, i) => {
         const angle = (i / count) * Math.PI * 2 - Math.PI / 2;

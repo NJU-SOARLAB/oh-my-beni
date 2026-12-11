@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import { useCallback, useEffect, useState } from "react";
 import type { AudioInputTransport, NativeAudioInputDevice } from "../platformBridge";
 
@@ -96,22 +97,22 @@ export function inferAudioTransport(label: string, uid = ""): AudioInputTranspor
   return "other";
 }
 
-export function transportBadgeText(t: AudioInputTransport): string {
-  switch (t) {
+export function transportBadgeText(transport: AudioInputTransport): string {
+  switch (transport) {
     case "bluetooth":
-      return "蓝牙";
+      return t("蓝牙", "Bluetooth");
     case "built-in":
-      return "内置";
+      return t("内置", "Built-in");
     case "usb":
       return "USB";
     case "continuity":
       return "iPhone";
     case "virtual":
-      return "虚拟";
+      return t("虚拟", "Virtual");
     case "headset":
-      return "耳机";
+      return t("耳机", "Headset");
     default:
-      return "外接";
+      return t("外接", "External");
   }
 }
 
@@ -472,7 +473,7 @@ async function openWithDeviceCascade(
       }
     }
   }
-  throw lastErr ?? new Error("无法打开麦克风");
+  throw lastErr ?? new Error(t("无法打开麦克风", "Could not open microphone"));
 }
 
 /**
@@ -485,7 +486,7 @@ export async function openAudioInputStream(
 ): Promise<OpenedAudioStream> {
   ensureGlobalListeners();
   if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("当前浏览器或环境不支持麦克风音频采集");
+    throw new Error(t("当前浏览器或环境不支持麦克风音频采集", "This browser or environment does not support microphone capture"));
   }
 
   let devices = await refreshAudioInputs("devices");
@@ -550,7 +551,7 @@ export async function openAudioInputStream(
   const track = stream.getAudioTracks()[0];
   if (!track) {
     stream.getTracks().forEach((t) => t.stop());
-    throw new Error("未获取到有效麦克风音轨");
+    throw new Error(t("未获取到有效麦克风音轨", "No usable microphone audio track"));
   }
 
   // Refresh devices now that permission is definitely granted so UI shows full names immediately.
@@ -562,16 +563,16 @@ export async function openAudioInputStream(
     latestDevices.find((d) => labelsMatch(d.label, track.label)) ??
     target;
 
-  const cleanLabel = normalizeAudioLabel(track.label) || matchedOption?.label || "系统默认麦克风";
+  const cleanLabel = normalizeAudioLabel(track.label) || matchedOption?.label || t("系统默认麦克风", "System default microphone");
   const transport = matchedOption?.transport ?? inferAudioTransport(cleanLabel, matchedOption?.uid);
 
   setActiveAudioInput({ label: cleanLabel, deviceId: actualId, transport });
 
   let fallbackReason: string | undefined;
   if (pinnedMissing && pref.label) {
-    fallbackReason = `未检测到已选麦克风「${pref.label}」，已临时回退至「${cleanLabel}」`;
+    fallbackReason = fmt("未检测到已选麦克风「{0}」，已临时回退至「{1}」", "Selected microphone {0} is unavailable. Temporarily using {1}.", pref.label, cleanLabel);
   } else if (usedFallback && desiredLabel && !labelsMatch(cleanLabel, desiredLabel)) {
-    fallbackReason = `无法独占打开「${desiredLabel}」，已回退至「${cleanLabel}」`;
+    fallbackReason = fmt("无法独占打开「{0}」，已回退至「{1}」", "Could not open {0} exclusively. Using {1}.", desiredLabel, cleanLabel);
   }
 
   return {

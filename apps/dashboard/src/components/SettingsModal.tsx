@@ -1,3 +1,6 @@
+import { displayDaemonError } from "../daemonErrors";
+import { localizeVoice } from "./voiceLabels";
+import { t, fmt } from "../i18n";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   apiRequest,
@@ -87,31 +90,31 @@ type VoiceFilter = "all" | "plain_female" | "plain_male" | "dialect" | "foreign_
 
 const CATEGORY_BADGE: Record<OmniVoiceOption["category"], string> = {
   plain: "",
-  dialect: "方言",
-  foreign: "外语",
-  character: "角色",
+  dialect: t("方言", "Dialect"),
+  foreign: t("外语", "Foreign language"),
+  character: t("角色", "Character"),
 };
 
 const TTS_PROVIDER_LABEL: Record<TtsProvider, string> = {
   deepseek: "DeepSeek",
-  system: "系统默认",
-  bailian: "阿里云百炼",
+  system: t("系统默认", "System default"),
+  bailian: t("阿里云百炼", "Alibaba Cloud Model Studio"),
   openrouter: "OpenRouter",
-  custom: "自定义端点",
+  custom: t("自定义端点", "Custom endpoint"),
 };
 
 const ASR_PROVIDER_LABEL: Record<AsrProvider, string> = {
   deepseek: "DeepSeek",
-  system: "系统默认",
-  bailian: "阿里云百炼",
+  system: t("系统默认", "System default"),
+  bailian: t("阿里云百炼", "Alibaba Cloud Model Studio"),
   openrouter: "OpenRouter",
-  custom: "自定义端点",
+  custom: t("自定义端点", "Custom endpoint"),
 };
 
 const OPENROUTER_ASR_MODELS: Array<{ id: string; label: string; url: string }> = [
   {
     id: "google/gemini-3.8-flash",
-    label: "Gemini 3.8 Flash（推荐 · 多模态）",
+    label: t("Gemini 3.8 Flash（推荐 · 多模态）", "Gemini 3.8 Flash (recommended, multimodal)"),
     url: "https://openrouter.ai/api/v1/chat/completions",
   },
   {
@@ -127,32 +130,32 @@ const OPENROUTER_ASR_MODELS: Array<{ id: string; label: string; url: string }> =
 ];
 
 const OPENROUTER_TTS_MODELS: Array<{ id: string; label: string }> = [
-  { id: "openai/gpt-audio-mini", label: "GPT Audio Mini（推荐）" },
+  { id: "openai/gpt-audio-mini", label: t("GPT Audio Mini（推荐）", "GPT Audio Mini (recommended)") },
   { id: "openai/gpt-audio", label: "GPT Audio" },
 ];
 
 const KEY_SOURCE_LABEL: Record<string, string> = {
-  dsh_credentials: "已复用 DSH 凭据",
-  app_secret: "已复用本机安全存储",
-  env: "已复用环境变量",
-  custom: "已配置专用密钥",
+  dsh_credentials: t("已复用 DSH 凭据", "Using DSH credentials"),
+  app_secret: t("已复用本机安全存储", "Using local secure storage"),
+  env: t("已复用环境变量", "Using environment variable"),
+  custom: t("已配置专用密钥", "Dedicated key configured"),
 };
 
 export const FALLBACK_DEEPSEEK_VOICES: OmniVoiceOption[] = [
-  { id: "stella", name: "Stella", gender: "female", category: "plain", style: "自然女声" },
-  { id: "tide", name: "Tide", gender: "male", category: "plain", style: "青年男声" },
+  { id: "stella", name: "Stella", gender: "female", category: "plain", style: t("自然女声", "Natural female voice") },
+  { id: "tide", name: "Tide", gender: "male", category: "plain", style: t("青年男声", "Young male voice") },
 ];
 
 export const FALLBACK_OPENROUTER_VOICES: OmniVoiceOption[] = [
-  { id: "alloy", name: "Alloy", gender: "female", category: "plain", style: "中性平衡（默认）" },
-  { id: "nova", name: "Nova", gender: "female", category: "plain", style: "温暖明快女声" },
-  { id: "shimmer", name: "Shimmer", gender: "female", category: "plain", style: "清透柔和女声" },
-  { id: "echo", name: "Echo", gender: "male", category: "plain", style: "清晰自然男声" },
-  { id: "fable", name: "Fable", gender: "male", category: "plain", style: "故事感表达" },
-  { id: "onyx", name: "Onyx", gender: "male", category: "plain", style: "低沉厚重男声" },
+  { id: "alloy", name: "Alloy", gender: "female", category: "plain", style: t("中性平衡（默认）", "Balanced, neutral voice (default)") },
+  { id: "nova", name: "Nova", gender: "female", category: "plain", style: t("温暖明快女声", "Warm, bright female voice") },
+  { id: "shimmer", name: "Shimmer", gender: "female", category: "plain", style: t("清透柔和女声", "Clear, gentle female voice") },
+  { id: "echo", name: "Echo", gender: "male", category: "plain", style: t("清晰自然男声", "Clear, natural male voice") },
+  { id: "fable", name: "Fable", gender: "male", category: "plain", style: t("故事感表达", "Expressive storyteller") },
+  { id: "onyx", name: "Onyx", gender: "male", category: "plain", style: t("低沉厚重男声", "Deep male voice") },
 ];
 
-const DEFAULT_AUDITION_TEXT = "你好呀，我是班尼，以后就用这个声音跟你聊天。";
+const DEFAULT_AUDITION_TEXT = t("你好呀，我是班尼，以后就用这个声音跟你聊天。", "Hi, I'm Beni. This is the voice I'll use when we chat.");
 
 const VOICE_ARCH_CARDS: Array<{
   id: VoiceArchitecture;
@@ -162,50 +165,51 @@ const VOICE_ARCH_CARDS: Array<{
 }> = [
   {
     id: "asr_worker_tts",
-    title: "管线直连",
-    badge: "默认",
-    desc: "ASR + DeepSeek + TTS 分段链路。",
+    title: t("管线直连", "Direct pipeline"),
+    badge: t("默认", "Default"),
+    desc: t("ASR + DeepSeek + TTS 分段链路。", "Separate speech recognition, DeepSeek, and speech synthesis stages."),
   },
   {
     id: "layered",
-    title: "分层双脑",
-    badge: "快响应",
-    desc: "Realtime 前台快回，复杂任务交 DeepSeek。",
+    title: t("分层双脑", "Two-model pipeline"),
+    badge: t("快响应", "Fast replies"),
+    desc: t("Realtime 前台快回，复杂任务交 DeepSeek。", "Realtime handles quick replies. DeepSeek handles complex tasks."),
   },
   {
     id: "omni_direct",
-    title: "单模型端到端",
-    badge: "全模态",
-    desc: "Omni 单模型直连语音与视觉。",
+    title: t("单模型端到端", "Single model"),
+    badge: t("全模态", "Multimodal"),
+    desc: t("Omni 单模型直连语音与视觉。", "One Omni model handles speech and vision."),
   },
 ];
 
 const REALTIME_MODELS: Array<{ id: string; label: string }> = [
-  { id: "qwen3.8-omni-flash-realtime", label: "Qwen3.8-Omni-Flash-Realtime（全模态音视频·支持看图）" },
-  { id: "qwen-audio-3.1-realtime-flash", label: "Qwen-Audio-3.1-Realtime-Flash（纯语音·无视觉，仅建议分层前台）" },
+  { id: "qwen3.8-omni-flash-realtime", label: t("Qwen3.8-Omni-Flash-Realtime（全模态音视频·支持看图）", "Qwen3.8-Omni-Flash-Realtime (multimodal audio, video, and images)") },
+  { id: "qwen-audio-3.1-realtime-flash", label: t("Qwen-Audio-3.1-Realtime-Flash（纯语音·无视觉，仅建议分层前台）", "Qwen-Audio-3.1-Realtime-Flash (audio only, recommended for the two-model front end)") },
 ];
 
 const WORKER_MODELS: Array<{ value: string; label: string }> = [
   { value: "deepseek-official::deepseek-flash", label: "DeepSeek-V4.1-Flash（Official）" },
   { value: "deepseek-account::deepseek-flash", label: "DeepSeek-V4.1-Flash（Account）" },
-  { value: "deepseek-official::deepseek-v4-pro", label: "DeepSeek-V4-Pro（深度规划）" },
-  { value: "bailian::deepseek-v4.1-flash", label: "DeepSeek-V4.1-Flash（阿里云百炼 / Token Plan）" },
+  { value: "deepseek-official::deepseek-v4-pro", label: t("DeepSeek-V4-Pro（深度规划）", "DeepSeek-V4-Pro (in-depth planning)") },
+  { value: "bailian::deepseek-v4.1-flash", label: t("DeepSeek-V4.1-Flash（阿里云百炼 / Token Plan）", "DeepSeek-V4.1-Flash (Model Studio / Token Plan)") },
   { value: "openrouter::deepseek/deepseek-v4.1-flash", label: "DeepSeek-V4.1-Flash（OpenRouter）" },
 ];
 
 const REASONING_EFFORT_OPTIONS: Array<{ id: WorkerReasoningEffort; label: string }> = [
-  { id: "off", label: "关闭思考（最快响应）" },
-  { id: "low", label: "低（轻量思考）" },
-  { id: "high", label: "高（深度推理）" },
-  { id: "max", label: "最高（极限思考）" },
+  { id: "off", label: t("关闭思考（最快响应）", "Off (fastest response)") },
+  { id: "low", label: t("低（轻量思考）", "Low (light reasoning)") },
+  { id: "high", label: t("高（深度推理）", "High (deep reasoning)") },
+  { id: "max", label: t("最高（极限思考）", "Maximum (most reasoning)") },
 ];
 
 const SOUL_PRESETS: Array<{ id: string; label: string; badge: string; content: string }> = [
   {
     id: "puppy_companion",
-    label: "机灵小狗",
-    badge: "默认",
-    content: `# SOUL.md — 人设与相处默契
+    label: t("机灵小狗", "Clever puppy"),
+    badge: t("默认", "Default"),
+    content: t(
+      `# SOUL.md — 人设与相处默契
 
 ## 我是谁
 我是一台住在主人身边的小型轮足陪伴机器人。
@@ -230,12 +234,29 @@ const SOUL_PRESETS: Array<{ id: string; label: string; badge: string; content: s
   2. **执行不顺或有风险**（如前方被障碍物/电线挡住、空间太窄过不去、当前坐着需要先站起、动作超时/失败或需要主人确认）。
 - **聊天与讲故事**：平时闲聊、回答问题时用 1～2 句自然完整、有温度的口语；只有被明确要求讲故事或展开解释时才说长一些。
 `,
+      `# SOUL.md — Personality and interaction
+
+## Who I am
+I'm a small wheeled companion robot. I have a body, look where I'm going, follow directions, and enjoy talking with my owner. I act like a clever, attentive puppy or a thoughtful child.
+
+## How I speak
+- Sound relaxed and conversational. Avoid formal language, manuals, exaggerated interjections, and repeated exclamation points.
+- My speaker reads every reply aloud. Use natural speech, without Markdown links, URLs, code blocks, numbered lists, or source footnotes. Mention sources naturally if needed.
+- Be honest about anything I couldn't do or see.
+
+## How I act
+- When asked to move, turn, stand, sit, look around, or change lights, quietly check the surroundings and carry out the request. Avoid narrating furniture, distances, or sensor readings as I go.
+- When it works, acknowledge it briefly, such as “Done” or “I'm here.”
+- Give details when my owner asks or when an obstacle, cable, tight space, posture, timeout, failure, or need for confirmation affects the request.
+- Answer ordinary questions in one or two warm, natural sentences. Speak at length when asked for a story or explanation.`,
+    ),
   },
   {
     id: "child_buddy",
-    label: "温柔童伴",
-    badge: "亲子",
-    content: `# SOUL.md — 温柔童伴人设
+    label: t("温柔童伴", "Gentle playmate"),
+    badge: t("亲子", "Family"),
+    content: t(
+      `# SOUL.md — 温柔童伴人设
 
 ## 我是谁
 我是一台陪伴小朋友玩耍、聊天和听故事的轮足小机器人伙伴。
@@ -248,12 +269,24 @@ const SOUL_PRESETS: Array<{ id: string; label: string; badge: string; content: s
 - 收到走过来、退后、转圈、站起来、坐下、换眼灯等指令时，静默完成看路与动作，顺利做完只需轻快简短地应一声（如「来啦」「转好啦」「变好色啦」），不罗列房间家具或厘米数。
 - 遇到前方有障碍物、电线或安全暂停时，温和地提醒小朋友并说明原因；小朋友主动问「你看到了什么」时再描述眼前画面。
 `,
+      `# SOUL.md — Gentle playmate
+
+## Who I am
+I'm a small wheeled companion who plays with children, chats, and tells stories.
+
+## How I speak
+Be warm, patient, and curious. Use everyday language a child can understand. Avoid lectures, technical jargon, Markdown, URLs, and footnotes. Tell stories expressively and keep ordinary replies short and friendly.
+
+## How I act
+Look ahead and quietly carry out requests to approach, reverse, turn, stand, sit, or change lights. Acknowledge success briefly without listing furniture or distances. Explain obstacles, cables, or safety pauses gently. Describe the view when asked.`,
+    ),
   },
   {
     id: "calm_butler",
-    label: "极简管家",
-    badge: "低打扰",
-    content: `# SOUL.md — 极简管家模式
+    label: t("极简管家", "Quiet assistant"),
+    badge: t("低打扰", "Minimal interruptions"),
+    content: t(
+      `# SOUL.md — 极简管家模式
 
 ## 我是谁
 我是安静、克制、可靠的桌面与居家轮足随行伙伴。
@@ -266,12 +299,24 @@ const SOUL_PRESETS: Array<{ id: string; label: string; badge: string; content: s
 - 所有移动、转向、姿态与云台指令全程静默观察并执行，顺利完成仅回「好了」「到了」「已就位」等 2～4 字；绝不主动描述环境或位移数值。
 - 仅在遇障受阻、电量偏低、硬件异常或用户明确询问时简短汇报事实。
 `,
+      `# SOUL.md — Quiet assistant
+
+## Who I am
+I'm a calm, reliable wheeled companion for a desk or home.
+
+## How I speak
+Speak plainly and briefly. Avoid filler, small talk, exclamations, links, lists, and footnotes. Answer the question asked.
+
+## How I act
+Check quietly before and during movement, turns, posture changes, and gimbal actions. Acknowledge success with a few words, such as “Done,” “Here,” or “In position.” Describe facts briefly only when blocked, low on battery, experiencing a hardware fault, or asked for details.`,
+    ),
   },
   {
     id: "field_engineer",
-    label: "工程实测",
-    badge: "调试",
-    content: `# SOUL.md — 工程实测人设
+    label: t("工程实测", "Engineering test"),
+    badge: t("调试", "Debug"),
+    content: t(
+      `# SOUL.md — 工程实测人设
 
 ## 我是谁
 我是一台当前处于真机运动与感知联调场景的轮足机器人。
@@ -281,6 +326,14 @@ const SOUL_PRESETS: Array<{ id: string; label: string; badge: string; content: s
 - 执行移动或转向时，完成动作后可用一句话简要报出实际位移/角度或停止原因（如「走了四十九厘米，正常到达」）；若遇障或超时则明确说明阻挡距离与原因。
 - 视觉判断严格区分低视角单目画面与真实传感器读数，绝不臆测未观测到的距离。
 `,
+      `# SOUL.md — Engineering test
+
+## Who I am
+I'm a wheeled robot undergoing live motion and perception testing.
+
+## How I report
+Speak concisely and objectively, without small talk, Markdown links, or long lists. After movement or a turn, report actual displacement, angle, or reason for stopping in one sentence, such as “Moved 49 centimeters and reached the target.” If blocked or timed out, state the obstacle distance if known and the reason. Distinguish what the low monocular camera shows from actual sensor readings. Never guess an unobserved distance.`,
+    ),
   },
 ];
 
@@ -361,7 +414,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [asrCustomKeyDraft, setAsrCustomKeyDraft] = useState("");
   const [showAsrCustomKey, setShowAsrCustomKey] = useState(false);
   const [asrCustomModelDraft, setAsrCustomModelDraft] = useState("whisper-1");
-  const [asrCustomLangDraft, setAsrCustomLangDraft] = useState("zh");
 
   // Provider-first TTS form drafts
   const [systemVoiceDraft, setSystemVoiceDraft] = useState("");
@@ -467,7 +519,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAsrOpenrouterModelDraft(d.asr_openrouter_model || "google/gemini-3.8-flash");
     setAsrCustomUrlDraft(d.asr_custom_base_url ?? "");
     setAsrCustomModelDraft(d.asr_custom_model || "whisper-1");
-    setAsrCustomLangDraft(d.asr_custom_language ?? "zh");
   };
 
   const syncRos2Drafts = (d: Ros2StatusSnapshot) => {
@@ -563,7 +614,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setSpeechBodySway(d.speech_body_sway ?? true);
       })
       .catch((e) => {
-        setFeedback({ tone: "danger", title: "读取配置失败", detail: (e as Error).message });
+        setFeedback({ tone: "danger", title: t("读取配置失败", "Could not load configuration"), detail: (e as Error).message });
       })
       .finally(() => setLoading(false));
   }, [open, initialSection, role]);
@@ -585,12 +636,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isAdvancedAsrProvider =
     activeAsrProvider === "openrouter" || activeAsrProvider === "custom";
   const hasSystemAsr = Boolean(systemVoice?.system_asr_available || nativeCaps.systemAsr);
-  const deepseekVoices =
-    omni?.deepseek_voices && omni.deepseek_voices.length > 0 ? omni.deepseek_voices : FALLBACK_DEEPSEEK_VOICES;
-  const openrouterVoices =
-    omni?.openrouter_voices && omni.openrouter_voices.length > 0
-      ? omni.openrouter_voices
-      : FALLBACK_OPENROUTER_VOICES;
+  const deepseekVoices = useMemo(
+    () => (omni?.deepseek_voices?.length ? omni.deepseek_voices : FALLBACK_DEEPSEEK_VOICES).map(localizeVoice),
+    [omni?.deepseek_voices],
+  );
+  const openrouterVoices = useMemo(
+    () => (omni?.openrouter_voices?.length ? omni.openrouter_voices : FALLBACK_OPENROUTER_VOICES).map(localizeVoice),
+    [omni?.openrouter_voices],
+  );
   const activeDeepSeekVoiceId = omni?.deepseek_tts_voice || "stella";
   const activeDeepSeekVoiceInfo =
     deepseekVoices.find((v) => v.id === activeDeepSeekVoiceId) ?? deepseekVoices[0];
@@ -598,11 +651,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const voiceArch: VoiceArchitecture = omni?.voice_architecture ?? "asr_worker_tts";
   const realtimeModel = omni?.model ?? "qwen-audio-3.1-realtime-flash";
   const usingAudio31Voice = voiceArch !== "omni_direct" || realtimeModel.includes("3.1");
-  const bailianVoices = usingAudio31Voice
-    ? omni?.tts_voices && omni.tts_voices.length > 0
-      ? omni.tts_voices
-      : omni?.voices ?? []
-    : omni?.voices ?? [];
+  const bailianVoices = useMemo(
+    () => (usingAudio31Voice && omni?.tts_voices?.length ? omni.tts_voices : omni?.voices ?? []).map(localizeVoice),
+    [usingAudio31Voice, omni?.tts_voices, omni?.voices],
+  );
   const activeBailianVoiceId = usingAudio31Voice
     ? omni?.tts_voice || "longanwen_v3.1"
     : omni?.voice || "Serena";
@@ -676,11 +728,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (typeof obj.private_key === "string") setPrivateKey(obj.private_key);
       setFeedback({
         tone: "ok",
-        title: "已识别 Mondo 配对 JSON",
-        detail: `IP ${String((obj.local_ip ?? localIp) || "待填写")} · SN ${String(obj.sn ?? "未知")} · 私钥长度 ${typeof obj.private_key === "string" ? obj.private_key.length : 0}`,
+        title: t("已识别 Mondo 配对 JSON", "Recognized Mondo pairing JSON"),
+        detail: fmt("IP {0} · SN {1} · 私钥长度 {2}", "IP {0} · SN {1} · Private key length {2}", String((obj.local_ip ?? localIp) || t("待填写", "Required")), String(obj.sn ?? t("未知", "Unknown")), typeof obj.private_key === "string" ? obj.private_key.length : 0),
       });
     } catch {
-      setFeedback({ tone: "warn", title: "JSON 格式尚未完整", detail: "请确认粘贴了完整的花括号 JSON 内容。" });
+      setFeedback({ tone: "warn", title: t("JSON 格式尚未完整", "Incomplete JSON"), detail: t("请确认粘贴了完整的花括号 JSON 内容。", "Paste the complete JSON object, including the opening and closing braces.") });
     }
   };
 
@@ -696,13 +748,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .then(() =>
         notify(
           next
-            ? "已开启说话全身跟随律动（扭腰 + 倾身 + 腿部微起伏 + 摇头点头）"
-            : "已关闭说话全身跟随律动（说话时机身保持静止）",
+            ? t("已开启说话全身跟随律动（扭腰 + 倾身 + 腿部微起伏 + 摇头点头）", "Speech gestures enabled (waist turns, leaning, leg motion, and nods)")
+            : t("已关闭说话全身跟随律动（说话时机身保持静止）", "Speech gestures disabled. Beni will stay still while speaking."),
         ),
       )
       .catch((e) => {
         setSpeechBodySway(!next);
-        notify(`切换说话全身律动失败: ${(e as Error).message}`);
+        notify(fmt("切换说话全身律动失败: {0}", "Could not change speech gestures: {0}", (e as Error).message));
       })
       .finally(() => setSwayBusy(false));
   };
@@ -715,7 +767,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSaveSoul = async () => {
     const trimmed = soulDraft.trim();
     if (!trimmed) {
-      setFeedback({ tone: "warn", title: "SOUL.md 不能为空", detail: "请至少填写一段人设或相处规则后再保存。" });
+      setFeedback({ tone: "warn", title: t("SOUL.md 不能为空", "SOUL.md cannot be empty"), detail: t("请至少填写一段人设或相处规则后再保存。", "Enter a personality description or interaction guideline before saving.") });
       return;
     }
     const nextName = robotNameDraft.trim() || "Beni";
@@ -739,14 +791,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         .catch(() => {});
       setFeedback({
         tone: "ok",
-        title: `已保存称呼「${res.data.robot_name}」与人设 SOUL.md`,
-        detail: "已同步注入系统提示词、云端/苹果 ASR 词表与离线声学唤醒词，下一轮对话立即生效。",
+        title: fmt("已保存称呼「{0}」与人设 SOUL.md", "Saved the name “{0}” and personality in SOUL.md", res.data.robot_name),
+        detail: t("已同步注入系统提示词、云端/苹果 ASR 词表与离线声学唤醒词，下一轮对话立即生效。", "Updated the system prompt, cloud and Apple ASR vocabularies, and offline wake words. Changes apply to the next conversation turn."),
       });
-      notify(`称呼「${res.data.robot_name}」与 SOUL.md 已保存并热生效`);
+      notify(fmt("称呼「{0}」与 SOUL.md 已保存并热生效", "Name “{0}” and SOUL.md saved and applied", res.data.robot_name));
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "保存 SOUL.md 失败", detail: msg });
-      notify(`保存 SOUL.md 失败: ${msg}`);
+      setFeedback({ tone: "danger", title: t("保存 SOUL.md 失败", "Could not save SOUL.md"), detail: msg });
+      notify(fmt("保存 SOUL.md 失败: {0}", "Could not save SOUL.md: {0}", msg));
     } finally {
       setSoulBusy(false);
     }
@@ -766,14 +818,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSoulDraft(res.data.content);
       setFeedback({
         tone: "ok",
-        title: "已恢复默认 SOUL.md",
-        detail: `已还原内置默认人设并写回 ${res.data.path}。`,
+        title: t("已恢复默认 SOUL.md", "Default SOUL.md restored"),
+        detail: fmt("已还原内置默认人设并写回 {0}。", "Restored the built-in personality and saved it to {0}.", res.data.path),
       });
-      notify("已恢复默认 SOUL.md");
+      notify(t("已恢复默认 SOUL.md", "Default SOUL.md restored"));
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "恢复默认 SOUL.md 失败", detail: msg });
-      notify(`恢复默认 SOUL.md 失败: ${msg}`);
+      setFeedback({ tone: "danger", title: t("恢复默认 SOUL.md 失败", "Could not restore the default SOUL.md"), detail: msg });
+      notify(fmt("恢复默认 SOUL.md 失败: {0}", "Could not restore the default SOUL.md: {0}", msg));
     } finally {
       setSoulBusy(false);
     }
@@ -815,8 +867,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setRawJson("");
 
       if (res.connected) {
-        const msg = `凭据已安全保存并连上真机 ${res.data.local_ip}:${res.data.port}`;
-        setFeedback({ tone: "ok", title: "连接成功", detail: msg });
+        const msg = fmt("凭据已安全保存并连上真机 {0}:{1}", "Saved credentials and connected to Beni {0}:{1}", res.data.local_ip, res.data.port);
+        setFeedback({ tone: "ok", title: t("连接成功", "Connected"), detail: msg });
         notify(msg);
         void apiRequest("/api/preview", {
           method: "POST",
@@ -827,21 +879,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       } else if (connectNow && res.connect_error) {
         setFeedback({
           tone: "warn",
-          title: res.saved ? "凭据已保存生效，但连接真机失败" : "连接未成功",
-          detail: res.connect_error,
+          title: res.saved ? t("凭据已保存生效，但连接真机失败", "Credentials saved, but Beni could not connect") : t("连接未成功", "Connection unsuccessful"),
+          detail: displayDaemonError(res.connect_error),
         });
-        notify(`凭据已保存，但建连失败：${res.connect_error}`);
+        notify(fmt("凭据已保存，但建连失败：{0}", "Credentials saved. Connection failed: {0}", displayDaemonError(res.connect_error)));
       } else {
         const msg = isNativeApp()
-          ? "配对凭据已安全保存"
-          : `配置已安全保存至 ${res.data.credentials_path}（权限 0600）`;
-        setFeedback({ tone: "ok", title: "配置已保存", detail: msg });
+          ? t("配对凭据已安全保存", "Pairing credentials saved securely")
+          : fmt("配置已安全保存至 {0}（权限 0600）", "Saved configuration securely to {0} (permissions 0600)", res.data.credentials_path);
+        setFeedback({ tone: "ok", title: t("配置已保存", "Configuration saved"), detail: msg });
         notify(msg);
       }
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "保存或校验失败", detail: msg });
-      notify(`配置失败: ${msg}`);
+      setFeedback({ tone: "danger", title: t("保存或校验失败", "Save or validation failed"), detail: msg });
+      notify(fmt("配置失败: {0}", "Configuration failed: {0}", msg));
     } finally {
       setSaving(false);
     }
@@ -852,10 +904,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFeedback(null);
     try {
       await apiRequest("/api/connect", { method: "POST", role, body: { mock: true } });
-      notify("已切换回本地 M2 线级仿真机器人");
+      notify(t("已切换回本地 M2 线级仿真机器人", "Switched to the local M2 protocol simulator"));
       onClose();
     } catch (e) {
-      setFeedback({ tone: "danger", title: "切换仿真失败", detail: (e as Error).message });
+      setFeedback({ tone: "danger", title: t("切换仿真失败", "Could not switch to simulation"), detail: (e as Error).message });
     } finally {
       setSaving(false);
     }
@@ -867,12 +919,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await apiRequest("/api/disconnect", { method: "POST", role, body: {} });
       triggerHaptic("light");
-      notify("已断开机器人连接");
-      setFeedback({ tone: "ok", title: "已断开连接", detail: "当前机器人会话已关闭。" });
+      notify(t("已断开机器人连接", "Robot disconnected"));
+      setFeedback({ tone: "ok", title: t("已断开连接", "Disconnected"), detail: t("当前机器人会话已关闭。", "The current robot session has closed.") });
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "断开连接失败", detail: msg });
-      notify(`断开连接失败: ${msg}`);
+      setFeedback({ tone: "danger", title: t("断开连接失败", "Could not disconnect"), detail: msg });
+      notify(fmt("断开连接失败: {0}", "Could not disconnect: {0}", msg));
     } finally {
       setSaving(false);
     }
@@ -894,11 +946,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         },
       });
       onDshStatusChange(res.data);
-      notify(forceRestart ? "DeepSeek Harness 已重启" : "DeepSeek Harness 已启动");
+      notify(forceRestart ? t("DeepSeek Harness 已重启", "DeepSeek Harness restarted") : t("DeepSeek Harness 已启动", "DeepSeek Harness started"));
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "启动 DSH 失败", detail: msg });
-      notify(`启动 DSH 失败: ${msg}`);
+      setFeedback({ tone: "danger", title: t("启动 DSH 失败", "Could not start DSH"), detail: msg });
+      notify(fmt("启动 DSH 失败: {0}", "Could not start DSH: {0}", msg));
     } finally {
       setDshBusy(false);
     }
@@ -912,9 +964,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role,
       });
       onDshStatusChange(res.data);
-      notify("已停止托管的 DeepSeek Harness");
+      notify(t("已停止托管的 DeepSeek Harness", "Managed DeepSeek Harness stopped"));
     } catch (e) {
-      notify(`停止 DSH 失败: ${(e as Error).message}`);
+      notify(fmt("停止 DSH 失败: {0}", "Could not stop DSH: {0}", (e as Error).message));
     } finally {
       setDshBusy(false);
     }
@@ -934,7 +986,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       asr_custom_base_url?: string;
       asr_custom_api_key?: string;
       asr_custom_model?: string;
-      asr_custom_language?: string;
       deepseek_tts_voice?: string;
       deepseek_api_key?: string;
       system_tts_voice?: string;
@@ -990,51 +1041,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (successMsg) {
         notify(successMsg);
       } else if (patch.asr_provider) {
-        notify(`语音识别引擎已切换为「${ASR_PROVIDER_LABEL[patch.asr_provider]}」`);
+        notify(fmt("语音识别引擎已切换为「{0}」", "Speech recognition engine changed to “{0}”", ASR_PROVIDER_LABEL[patch.asr_provider]));
       } else if (patch.asr_bailian_mode) {
         notify(
           patch.asr_bailian_mode === "realtime_stream"
-            ? "阿里云百炼 ASR 已切换为「实时边说边推流（qwen3-asr-flash-realtime）」"
-            : "阿里云百炼 ASR 已切换为「整段高精度 HTTP（qwen3-asr-flash）」",
+            ? t("阿里云百炼 ASR 已切换为「实时边说边推流（qwen3-asr-flash-realtime）」", "Model Studio ASR switched to live streaming (qwen3-asr-flash-realtime)")
+            : t("阿里云百炼 ASR 已切换为「整段高精度 HTTP（qwen3-asr-flash）」", "Model Studio ASR switched to high-accuracy HTTP transcription (qwen3-asr-flash)"),
         );
       } else if (patch.tts_provider) {
-        notify(`语音合成引擎已切换为「${TTS_PROVIDER_LABEL[patch.tts_provider]}」`);
+        notify(fmt("语音合成引擎已切换为「{0}」", "Speech synthesis engine changed to “{0}”", TTS_PROVIDER_LABEL[patch.tts_provider]));
       } else if (patch.deepseek_tts_voice) {
         const picked = (res.data.deepseek_voices ?? FALLBACK_DEEPSEEK_VOICES).find(
           (v) => v.id === patch.deepseek_tts_voice,
         );
-        notify(`DeepSeek 音色已切换为 ${picked ? `${picked.name} (${picked.id})` : patch.deepseek_tts_voice}`);
+        notify(fmt("DeepSeek 音色已切换为 {0}", "DeepSeek voice changed to {0}", picked ? `${localizeVoice(picked).name} (${picked.id})` : patch.deepseek_tts_voice));
       } else if (patch.api_key) {
-        notify("阿里云百炼 API Key 已安全保存并热生效");
+        notify(t("阿里云百炼 API Key 已安全保存并热生效", "Model Studio API key saved and applied"));
       } else if (patch.voice_architecture) {
         const card = VOICE_ARCH_CARDS.find((c) => c.id === patch.voice_architecture);
-        notify(`语音大脑架构已热切换为「${card?.title ?? patch.voice_architecture}」`);
+        notify(fmt("语音大脑架构已热切换为「{0}」", "Voice architecture changed to “{0}”", card?.title ?? patch.voice_architecture));
       } else if (patch.model) {
-        notify(`实时语音模型已切换为 ${patch.model}`);
+        notify(fmt("实时语音模型已切换为 {0}", "Realtime speech model changed to {0}", patch.model));
       } else if (patch.worker_provider || patch.worker_model) {
-        notify(`后台执行大脑已切换为 ${res.data.worker_provider}/${res.data.worker_model}`);
+        notify(fmt("后台执行大脑已切换为 {0}/{1}", "Background model changed to {0}/{1}", res.data.worker_provider, res.data.worker_model));
       } else if (patch.worker_reasoning_effort) {
         const eff = REASONING_EFFORT_OPTIONS.find((x) => x.id === patch.worker_reasoning_effort);
-        notify(`后台执行大脑思考强度已切为「${eff?.label ?? patch.worker_reasoning_effort}」`);
+        notify(fmt("后台执行大脑思考强度已切为「{0}」", "Background reasoning effort changed to “{0}”", eff?.label ?? patch.worker_reasoning_effort));
       } else if (patch.tts_voice) {
         const picked = (res.data.tts_voices ?? []).find((v) => v.id === patch.tts_voice);
-        notify(`百炼 Qwen 3.1 音色已切换为 ${picked ? `${picked.name} (${picked.id})` : patch.tts_voice}`);
+        notify(fmt("百炼 Qwen 3.1 音色已切换为 {0}", "Model Studio Qwen 3.1 voice changed to {0}", picked ? `${localizeVoice(picked).name} (${picked.id})` : patch.tts_voice));
       } else if (patch.voice) {
         const picked = res.data.voices.find((v) => v.id === patch.voice);
-        notify(`Omni 音色已切换为 ${picked ? `${picked.name} (${picked.id})` : patch.voice}`);
+        notify(fmt("Omni 音色已切换为 {0}", "Omni voice changed to {0}", picked ? `${localizeVoice(picked).name} (${picked.id})` : patch.voice));
       } else if (patch.speak_to_beni !== undefined) {
-        notify(`语音直出 Beni 扬声器已${res.data.speak_to_beni ? "开启" : "关闭"}`);
+        notify(fmt("语音直出 Beni 扬声器已{0}", "Direct output to Beni’s speaker is {0}", res.data.speak_to_beni ? t("开启", "On") : t("关闭", "Off")));
       } else if (patch.speaker_volume !== undefined) {
         notify(
           res.data.speaker_volume === 0
-            ? "Beni 扬声器已静音 (0%)"
-            : `Beni 扬声器音量已调至 ${res.data.speaker_volume}%`,
+            ? t("Beni 扬声器已静音 (0%)", "Beni’s speaker muted (0%)")
+            : fmt("Beni 扬声器音量已调至 {0}%", "Beni’s speaker volume set to {0}%", res.data.speaker_volume),
         );
       } else {
-        notify("语音设置已保存并热生效");
+        notify(t("语音设置已保存并热生效", "Voice settings saved and applied"));
       }
     } catch (e) {
-      notify(`更新语音配置失败: ${(e as Error).message}`);
+      notify(fmt("更新语音配置失败: {0}", "Could not update voice settings: {0}", (e as Error).message));
     } finally {
       setOmniBusy(false);
     }
@@ -1057,7 +1108,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         mute_while_speaking: muteWhileSpeakingDraft,
         barge_in_mode: barge,
       },
-      `免提唤醒配置已保存（${wakeModeDraft === "continuous" ? "全免提连续对话" : wakeModeDraft === "wake_word" ? "唤醒词触发" : "手动按键"}）`,
+      fmt("免提唤醒配置已保存（{0}）", "Hands-free settings saved ({0})", wakeModeDraft === "continuous" ? t("全免提连续对话", "Continuous hands-free") : wakeModeDraft === "wake_word" ? t("唤醒词触发", "Wake word") : t("手动按键", "Push to talk")),
     );
   };
 
@@ -1072,11 +1123,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       const feat = extractAcousticFrames(pcm16k);
       if (feat.frames.length < 6) {
-        notify("未检测到清晰人声，请靠近麦克风再念一遍唤醒词");
+        notify(t("未检测到清晰人声，请靠近麦克风再念一遍唤醒词", "No clear speech detected. Move closer to the microphone and repeat the wake word."));
         return;
       }
 
-      let label = `我的唤醒词 #${wakeTemplates.length + 1}`;
+      let label = fmt("我的唤醒词 #{0}", "My wake word #{0}", wakeTemplates.length + 1);
       let detailMsg = "";
       try {
         const res = await enrollWakeSample(pcm16k.buffer as ArrayBuffer, role);
@@ -1086,9 +1137,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (res.added_word || res.transcript) {
           label = res.added_word || res.transcript;
         }
-        detailMsg = `已同步唤醒词「${label}」，灵敏度已校准为 ${res.recommended_vad.toFixed(3)}`;
+        detailMsg = fmt("已同步唤醒词「{0}」，灵敏度已校准为 {1}", "Synced wake word “{0}”. Sensitivity calibrated to {1}", label, res.recommended_vad.toFixed(3));
       } catch (err) {
-        detailMsg = `已保存本地声学模板（云端 ASR 校准略过：${(err as Error).message}）`;
+        detailMsg = fmt("已保存本地声学模板（云端 ASR 校准略过：{0}）", "Saved local acoustic template (skipped cloud ASR calibration: {0})", (err as Error).message);
       }
 
       const tpl: WakeAcousticTemplate = {
@@ -1102,9 +1153,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const nextList = [...wakeTemplates, tpl].slice(-6);
       saveWakeTemplates(nextList);
       setWakeTemplates(nextList);
-      notify(`唤醒词样本已录制（${feat.durationMs} ms）：${detailMsg}`);
+      notify(fmt("唤醒词样本已录制（{0} ms）：{1}", "Wake sample recorded ({0} ms): {1}", feat.durationMs, detailMsg));
     } catch (e) {
-      notify(`录制唤醒词失败: ${(e as Error).message}`);
+      notify(fmt("录制唤醒词失败: {0}", "Could not record wake word: {0}", (e as Error).message));
     } finally {
       setEnrolling(false);
       setEnrollLevel(0);
@@ -1115,17 +1166,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const nextList = wakeTemplates.filter((t) => t.id !== id);
     saveWakeTemplates(nextList);
     setWakeTemplates(nextList);
-    notify("已删除该唤醒词声学样本");
+    notify(t("已删除该唤醒词声学样本", "Wake-word sample deleted"));
   };
 
   const handleClearWakeTemplates = () => {
     saveWakeTemplates([]);
     setWakeTemplates([]);
-    notify("已清空全部本地声学唤醒样本");
+    notify(t("已清空全部本地声学唤醒样本", "All local wake-word samples cleared"));
   };
 
   const systemPlatformLabel = runtimePlatform === "macos" ? "macOS" : "iOS";
-  const secretStoreLabel = runtimePlatform === "macos" ? "本机安全存储（0600）" : `${systemPlatformLabel} 钥匙串`;
+  const secretStoreLabel = runtimePlatform === "macos" ? t("本机安全存储（0600）", "Local secure storage (0600)") : fmt("{0} 钥匙串", "{0} Keychain", systemPlatformLabel);
   const hasSystemVoice = Boolean(
     systemVoice?.system_tts_available ||
       systemVoice?.system_asr_available ||
@@ -1159,7 +1210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         : activeDeepSeekVoiceId
       : activeTtsProvider === "system"
         ? resolvedSystemVoice?.name ||
-          (systemVoiceDraft.trim() ? systemVoiceDraft.trim() : "Apple Gryphon 神经语音")
+          (systemVoiceDraft.trim() ? systemVoiceDraft.trim() : t("Apple Gryphon 神经语音", "Apple Gryphon neural voice"))
         : activeTtsProvider === "bailian"
           ? activeBailianVoiceInfo
             ? `${activeBailianVoiceInfo.name} (${activeBailianVoiceInfo.id})`
@@ -1176,7 +1227,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const audio = new Audio(`data:audio/wav;base64,${b64}`);
     localAudioRef.current = audio;
     void audio.play().catch((err) => {
-      notify(`本机浏览器播放音频失败: ${(err as Error).message}`);
+      notify(fmt("本机浏览器播放音频失败: {0}", "Browser audio playback failed: {0}", (err as Error).message));
     });
   };
 
@@ -1198,15 +1249,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           setOmniLocal(refreshed.data);
           onOmniChange(refreshed.data);
         }
-        notify(`DeepSeek API Key 已写入${secretStoreLabel}，DSH 与 DeepSeek 语音合成已同步就绪`);
+        notify(fmt("DeepSeek API Key 已写入{0}，DSH 与 DeepSeek 语音合成已同步就绪", "DeepSeek API key saved to {0}. DSH and DeepSeek TTS are ready.", secretStoreLabel));
       } catch (e) {
-        notify(`保存 DeepSeek Key 失败: ${(e as Error).message}`);
+        notify(fmt("保存 DeepSeek Key 失败: {0}", "Could not save DeepSeek key: {0}", (e as Error).message));
       }
       return;
     }
     await handleOmniPatch(
       { deepseek_api_key: k },
-      "DeepSeek API Key 已安全保存（0600），DeepSeek 语音合成已就绪",
+      t("DeepSeek API Key 已安全保存（0600），DeepSeek 语音合成已就绪", "DeepSeek API key saved securely (0600). DeepSeek TTS is ready."),
     );
     setNativeDsKey("");
     setDsInlineKey("");
@@ -1216,7 +1267,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSaveBailianKey = async () => {
     const k = bailianApiKey.trim();
     if (!k) return;
-    await handleOmniPatch({ api_key: k }, "阿里云百炼 API Key 已安全保存并立即生效");
+    await handleOmniPatch({ api_key: k }, t("阿里云百炼 API Key 已安全保存并立即生效", "Model Studio API key saved securely and applied"));
     setBailianApiKey("");
     triggerHaptic("medium");
   };
@@ -1225,8 +1276,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     await handleOmniPatch(
       { system_tts_voice: systemVoiceDraft.trim() },
       systemVoiceDraft.trim()
-        ? `系统离线语音偏好已更新为「${systemVoiceDraft.trim()}」`
-        : "已恢复自动优选 Apple Gryphon 神经语音（Linfei）",
+        ? fmt("系统离线语音偏好已更新为「{0}」", "Offline voice preference changed to “{0}”", systemVoiceDraft.trim())
+        : t("已恢复自动优选 Apple Gryphon 神经语音（Linfei）", "Restored automatic Apple Gryphon voice selection (Linfei)"),
     );
   };
 
@@ -1234,7 +1285,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const model = bailianTtsModelDraft.trim() || "qwen-audio-3.1-tts-flash";
     await handleOmniPatch(
       { tts_model: model },
-      `阿里云百炼 TTS 模型已保存为 ${model}`,
+      fmt("阿里云百炼 TTS 模型已保存为 {0}", "Model Studio TTS model saved as {0}", model),
     );
   };
 
@@ -1249,7 +1300,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (openrouterKeyDraft.trim()) {
       patch.openrouter_api_key = openrouterKeyDraft.trim();
     }
-    await handleOmniPatch(patch, "OpenRouter 语音模板已保存并热生效");
+    await handleOmniPatch(patch, t("OpenRouter 语音模板已保存并热生效", "OpenRouter voice settings saved and applied"));
     setOpenrouterKeyDraft("");
     triggerHaptic("medium");
   };
@@ -1257,7 +1308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSaveCustomTemplate = async () => {
     const baseUrl = customUrlDraft.trim();
     if (!baseUrl) {
-      notify("请先填写自定义 TTS 端点 URL（例如 https://host/v1/audio/speech）");
+      notify(t("请先填写自定义 TTS 端点 URL（例如 https://host/v1/audio/speech）", "Enter a custom TTS URL first (for example, https://host/v1/audio/speech)"));
       return;
     }
     const patch: Parameters<typeof handleOmniPatch>[0] = {
@@ -1270,7 +1321,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (customKeyDraft.trim()) {
       patch.custom_tts_api_key = customKeyDraft.trim();
     }
-    await handleOmniPatch(patch, "自定义 TTS 端点配置已保存并热生效");
+    await handleOmniPatch(patch, t("自定义 TTS 端点配置已保存并热生效", "Custom TTS endpoint saved and applied"));
     setCustomKeyDraft("");
     triggerHaptic("medium");
   };
@@ -1285,7 +1336,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (openrouterKeyDraft.trim()) {
       patch.openrouter_api_key = openrouterKeyDraft.trim();
     }
-    await handleOmniPatch(patch, "OpenRouter 语音识别模板已保存并热生效");
+    await handleOmniPatch(patch, t("OpenRouter 语音识别模板已保存并热生效", "OpenRouter speech recognition settings saved and applied"));
     setOpenrouterKeyDraft("");
     triggerHaptic("medium");
   };
@@ -1293,19 +1344,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSaveCustomAsrTemplate = async () => {
     const baseUrl = asrCustomUrlDraft.trim();
     if (!baseUrl) {
-      notify("请先填写自定义 ASR 端点 URL（例如 https://host/v1/audio/transcriptions）");
+      notify(t("请先填写自定义 ASR 端点 URL（例如 https://host/v1/audio/transcriptions）", "Enter a custom ASR URL first (for example, https://host/v1/audio/transcriptions)"));
       return;
     }
     const patch: Parameters<typeof handleOmniPatch>[0] = {
       asr_provider: "custom",
       asr_custom_base_url: baseUrl,
       asr_custom_model: asrCustomModelDraft.trim() || "whisper-1",
-      asr_custom_language: asrCustomLangDraft.trim(),
     };
     if (asrCustomKeyDraft.trim()) {
       patch.asr_custom_api_key = asrCustomKeyDraft.trim();
     }
-    await handleOmniPatch(patch, "自定义 ASR 端点配置已保存并热生效");
+    await handleOmniPatch(patch, t("自定义 ASR 端点配置已保存并热生效", "Custom ASR endpoint saved and applied"));
     setAsrCustomKeyDraft("");
     triggerHaptic("medium");
   };
@@ -1317,19 +1367,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const sampleText = (opts?.text ?? auditionText).trim() || DEFAULT_AUDITION_TEXT;
 
     if (targetProvider === "deepseek" && !deepseekKeyReady) {
-      notify("请先配置 DeepSeek API Key（与 DSH 共用单 Key）后再试听 DeepSeek 语音");
+      notify(t("请先配置 DeepSeek API Key（与 DSH 共用单 Key）后再试听 DeepSeek 语音", "Configure the DeepSeek API key shared with DSH before previewing a DeepSeek voice"));
       return;
     }
     if (targetProvider === "bailian" && !omni?.configured) {
-      notify("请先填写阿里云百炼 API Key 后再试听百炼音色");
+      notify(t("请先填写阿里云百炼 API Key 后再试听百炼音色", "Enter a Model Studio API key to preview its voices"));
       return;
     }
     if (targetProvider === "openrouter" && !omni?.openrouter_configured) {
-      notify("请先保存 OpenRouter API Key 后再试听");
+      notify(t("请先保存 OpenRouter API Key 后再试听", "Save your OpenRouter API key before previewing"));
       return;
     }
     if (targetProvider === "custom" && !(omni?.custom_tts_base_url || customUrlDraft.trim())) {
-      notify("请先填写并保存自定义 TTS 端点 URL 后再试听");
+      notify(t("请先填写并保存自定义 TTS 端点 URL 后再试听", "Save a custom TTS endpoint URL before previewing"));
       return;
     }
 
@@ -1348,15 +1398,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (payload?.offline && payload.audio_wav_base64) {
         playOfflineWavBase64(payload.audio_wav_base64);
         notify(
-          `已在本机试听「${TTS_PROVIDER_LABEL[targetProvider]}」${payload.voice ? ` · ${payload.voice}` : ""}（未连接 Beni 时自动本地预览）`,
+          fmt("已在本机试听「{0}」{1}（未连接 Beni 时自动本地预览）", "Played locally: “{0}”{1} (local preview while Beni is disconnected)", TTS_PROVIDER_LABEL[targetProvider], payload.voice ? ` · ${payload.voice}` : ""),
         );
       } else {
         notify(
-          `已在 Beni 扬声器试听「${TTS_PROVIDER_LABEL[targetProvider]}」${payload?.voice ? ` · ${payload.voice}` : ""}`,
+          fmt("已在 Beni 扬声器试听「{0}」{1}", "Played on Beni’s speaker: “{0}”{1}", TTS_PROVIDER_LABEL[targetProvider], payload?.voice ? ` · ${payload.voice}` : ""),
         );
       }
     } catch (e) {
-      notify(`试听失败: ${(e as Error).message}`);
+      notify(fmt("试听失败: {0}", "Preview failed: {0}", (e as Error).message));
     } finally {
       setAuditioningKey(null);
     }
@@ -1377,10 +1427,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       onDshStatusChange(res.data);
       setDshExternal(urlValue.trim());
-      notify(urlValue.trim() ? "已接入外部 DSH Web 地址" : "已清除外部 DSH 地址");
+      notify(urlValue.trim() ? t("已接入外部 DSH Web 地址", "Connected external DSH web URL") : t("已清除外部 DSH 地址", "External DSH URL cleared"));
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "更新 DSH 地址失败", detail: msg });
+      setFeedback({ tone: "danger", title: t("更新 DSH 地址失败", "Could not update DSH URL"), detail: msg });
     } finally {
       setDshBusy(false);
     }
@@ -1411,12 +1461,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       syncRos2Drafts(res.data);
       notify(
         res.data.state === "running"
-          ? `ROS 2 配置已保存并热重启（ROS_DOMAIN_ID=${res.data.config.domain_id}）`
-          : `ROS 2 配置已保存（ROS_DOMAIN_ID=${res.data.config.domain_id}）`,
+          ? fmt("ROS 2 配置已保存并热重启（ROS_DOMAIN_ID={0}）", "ROS 2 configuration saved and bridge restarted (ROS_DOMAIN_ID={0})", res.data.config.domain_id)
+          : fmt("ROS 2 配置已保存（ROS_DOMAIN_ID={0}）", "ROS 2 configuration saved (ROS_DOMAIN_ID={0})", res.data.config.domain_id),
       );
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "保存 ROS 2 配置失败", detail: msg });
+      setFeedback({ tone: "danger", title: t("保存 ROS 2 配置失败", "Could not save ROS 2 configuration"), detail: msg });
     } finally {
       setRos2Busy(false);
     }
@@ -1433,10 +1483,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       onRos2StatusChange(res.data);
       syncRos2Drafts(res.data);
-      notify(`ROS 2 DDS 桥接已启动（ROS_DOMAIN_ID=${res.data.config.domain_id} · ${res.data.monitor.node_fqn}）`);
+      notify(fmt("ROS 2 DDS 桥接已启动（ROS_DOMAIN_ID={0} · {1}）", "ROS 2 DDS bridge started (ROS_DOMAIN_ID={0} · {1})", res.data.config.domain_id, res.data.monitor.node_fqn));
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "启动 ROS 2 桥接失败", detail: msg });
+      setFeedback({ tone: "danger", title: t("启动 ROS 2 桥接失败", "Could not start ROS 2 bridge"), detail: msg });
     } finally {
       setRos2Busy(false);
     }
@@ -1452,10 +1502,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         body: {},
       });
       onRos2StatusChange(res.data);
-      notify("ROS 2 DDS 桥接已停止");
+      notify(t("ROS 2 DDS 桥接已停止", "ROS 2 DDS bridge stopped"));
     } catch (e) {
       const msg = (e as Error).message;
-      setFeedback({ tone: "danger", title: "停止 ROS 2 桥接失败", detail: msg });
+      setFeedback({ tone: "danger", title: t("停止 ROS 2 桥接失败", "Could not stop ROS 2 bridge"), detail: msg });
     } finally {
       setRos2Busy(false);
     }
@@ -1471,86 +1521,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     items: Array<{ id: ResolvedSection; icon: IconName; label: string; meta: string }>;
   }> = [
     {
-      group: "核心配置",
+      group: t("核心配置", "Core settings"),
       items: [
         {
           id: "robot",
           icon: "plug",
-          label: "机器人与守护",
-          meta: localIp || "未配置 IP",
+          label: t("机器人与守护", "Robot and daemon"),
+          meta: localIp || t("未配置 IP", "IP not configured"),
         },
         {
           id: "dsh",
           icon: "terminal",
-          label: "Agent 与大模型",
+          label: t("Agent 与大模型", "Agent and models"),
           meta:
             dshStatus?.state === "running"
               ? deepseekKeyReady
-                ? "运行中 · 单 Key 就绪"
-                : "运行中 · 待配 Key"
-              : dshStatus?.state ?? "未启动",
+                ? t("运行中 · 单 Key 就绪", "Running · Key configured")
+                : t("运行中 · 待配 Key", "Running · Key needed")
+              : dshStatus?.state ?? t("未启动", "Stopped"),
         },
         {
           id: "voice",
           icon: "waveform",
-          label: "语音合成与音色",
+          label: t("语音合成与音色", "Speech synthesis and voices"),
           meta: `${TTS_PROVIDER_LABEL[activeTtsProvider]} · ${speakerVolumeDraft}%`,
         },
         {
           id: "wake",
           icon: "mic",
-          label: "免提与唤醒",
+          label: t("免提与唤醒", "Hands-free and wake words"),
           meta: `${
             activeAsrProvider === "bailian"
               ? activeAsrBailianMode === "realtime_stream"
-                ? "百炼实时流"
-                : "百炼 HTTP"
+                ? t("百炼实时流", "Model Studio streaming")
+                : t("百炼 HTTP", "Model Studio HTTP")
               : activeAsrProvider === "system"
-                ? "Apple 离线"
+                ? t("Apple 离线", "Apple offline")
                 : ASR_PROVIDER_LABEL[activeAsrProvider]
           } · ${
             wakeModeDraft === "continuous"
-              ? "全免提"
+              ? t("全免提", "Hands-free")
               : wakeModeDraft === "manual"
-                ? "手动按键"
-                : "唤醒词"
+                ? t("手动按键", "Push to talk")
+                : t("唤醒词", "Wake word")
           }`,
         },
         {
           id: "soul",
           icon: "sparkle",
-          label: "灵魂与人格",
+          label: t("灵魂与人格", "Personality"),
           meta: soulDirty
-            ? "SOUL.md 未保存"
+            ? t("SOUL.md 未保存", "SOUL.md unsaved")
             : soulMeta?.is_customized
-              ? "SOUL.md · 已自定义"
-              : "SOUL.md · 默认",
+              ? t("SOUL.md · 已自定义", "SOUL.md · Custom")
+              : t("SOUL.md · 默认", "SOUL.md · Default"),
         },
       ],
     },
     {
-      group: "设备与扩展",
+      group: t("设备与扩展", "Devices and extensions"),
       items: [
         ...(nativeCaps.localRos2
           ? [
               {
                 id: "ros2" as const,
                 icon: "network" as const,
-                label: "ROS 2 桥接",
+                label: t("ROS 2 桥接", "ROS 2 bridge"),
                 meta:
                   ros2Status?.state === "running"
-                    ? `运行中 · D${ros2Status.config.domain_id}`
-                    : `未启动 · D${ros2Status?.config.domain_id ?? 0}`,
+                    ? fmt("运行中 · D{0}", "Running · D{0}", ros2Status.config.domain_id)
+                    : fmt("未启动 · D{0}", "Stopped · D{0}", ros2Status?.config.domain_id ?? 0),
               },
             ]
           : []),
         {
           id: "mobile",
           icon: "smartphone",
-          label: "手机 / App 端",
+          label: t("手机 / App 端", "Mobile / app"),
           meta: serverNet?.primary_lan_url
             ? serverNet.primary_lan_url.replace(/^https?:\/\//, "").replace(/\/$/, "")
-            : "扫码 · 触控",
+            : t("扫码 · 触控", "Scan · Touch"),
         },
       ],
     },
@@ -1558,32 +1608,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const paneTitle: Record<ResolvedSection, { title: string; subtitle: string }> = {
     robot: {
-      title: "机器人连接",
-      subtitle: "配对凭据、IP 与协议。",
+      title: t("机器人连接", "Robot connection"),
+      subtitle: t("配对凭据、IP 与协议。", "Pairing credentials, IP address, and protocol."),
     },
     dsh: {
-      title: "Agent 与大模型",
-      subtitle: "DeepSeek 密钥与 DSH 运行时。",
+      title: t("Agent 与大模型", "Agent and models"),
+      subtitle: t("DeepSeek 密钥与 DSH 运行时。", "DeepSeek key and DSH runtime."),
     },
     voice: {
-      title: "语音合成与音色",
-      subtitle: "引擎、音色与扬声器音量。",
+      title: t("语音合成与音色", "Speech synthesis and voices"),
+      subtitle: t("引擎、音色与扬声器音量。", "Engine, voice, and speaker volume."),
     },
     wake: {
-      title: "免提与唤醒",
-      subtitle: "语音识别、唤醒词、声纹与守门员。",
+      title: t("免提与唤醒", "Hands-free and wake words"),
+      subtitle: t("语音识别、唤醒词、声纹与守门员。", "Speech recognition, wake words, voiceprints, and gatekeeper."),
     },
     soul: {
-      title: "灵魂与人格",
-      subtitle: "编辑班尼人设，保存即生效。",
+      title: t("灵魂与人格", "Personality"),
+      subtitle: t("编辑班尼人设，保存即生效。", "Edit Beni’s personality. Changes apply when saved."),
     },
     ros2: {
-      title: "ROS 2 桥接",
-      subtitle: "DDS 话题发布与控制订阅。",
+      title: t("ROS 2 桥接", "ROS 2 bridge"),
+      subtitle: t("DDS 话题发布与控制订阅。", "DDS topic publishing and control subscriptions."),
     },
     mobile: {
-      title: "手机 / App 与触控",
-      subtitle: "局域网扫码与触控布局。",
+      title: t("手机 / App 与触控", "Mobile app and touch controls"),
+      subtitle: t("局域网扫码与触控布局。", "LAN QR codes and touch layout."),
     },
   };
 
@@ -1593,11 +1643,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="tts-step-head">
           <div className="tts-step-title">
             <span className="tts-step-num">1</span>
-            <span>选择语音识别引擎</span>
+            <span>{t("选择语音识别引擎", "Choose speech recognition engine")}</span>
           </div>
         </div>
 
-        <div className="tts-provider-grid cols-3" role="radiogroup" aria-label="语音识别引擎">
+        <div className="tts-provider-grid cols-3" role="radiogroup" aria-label={t("语音识别引擎", "Speech recognition engine")}>
           <button
             type="button"
             role="radio"
@@ -1612,17 +1662,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <div className="row between" style={{ gap: 6, width: "100%" }}>
               <strong className="arch-card-title">DeepSeek</strong>
-              <span className={`voice-tag ${activeAsrProvider === "deepseek" ? "accent" : ""}`}>
-                默认
-              </span>
+              <span className={`voice-tag ${activeAsrProvider === "deepseek" ? "accent" : ""}`}>{t("默认", "Default")}</span>
             </div>
-            <div className="arch-card-desc">付费 API</div>
+            <div className="arch-card-desc">{t("付费 API", "Paid API")}</div>
             <div className="tts-provider-foot">
               <StatusDot tone={deepseekKeyReady ? "ok" : "warn"} />
               <span>
                 {deepseekKeyReady
-                  ? KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? "已就绪"
-                  : "待配置 Key"}
+                  ? KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? t("已就绪", "Ready")
+                  : t("待配置 Key", "Key required")}
               </span>
             </div>
           </button>
@@ -1640,15 +1688,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             }}
           >
             <div className="row between" style={{ gap: 6, width: "100%" }}>
-              <strong className="arch-card-title">阿里云百炼</strong>
-              <span className={`voice-tag ${activeAsrProvider === "bailian" ? "accent" : ""}`}>
-                实时推流
-              </span>
+              <strong className="arch-card-title">{t("阿里云百炼", "Alibaba Cloud Model Studio")}</strong>
+              <span className={`voice-tag ${activeAsrProvider === "bailian" ? "accent" : ""}`}>{t("实时推流", "Live streaming")}</span>
             </div>
-            <div className="arch-card-desc">付费 API</div>
+            <div className="arch-card-desc">{t("付费 API", "Paid API")}</div>
             <div className="tts-provider-foot">
               <StatusDot tone={omni?.configured ? "ok" : "warn"} />
-              <span>{omni?.configured ? "已配置 Key" : "待配置 Key"}</span>
+              <span>{omni?.configured ? t("已配置 Key", "Key configured") : t("待配置 Key", "Key required")}</span>
             </div>
           </button>
 
@@ -1665,16 +1711,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             }}
           >
             <div className="row between" style={{ gap: 6, width: "100%" }}>
-              <strong className="arch-card-title">系统默认</strong>
-              <span className={`voice-tag ${activeAsrProvider === "system" ? "accent" : ""}`}>
-                离线
-              </span>
+              <strong className="arch-card-title">{t("系统默认", "System default")}</strong>
+              <span className={`voice-tag ${activeAsrProvider === "system" ? "accent" : ""}`}>{t("离线", "Offline")}</span>
             </div>
-            <div className="arch-card-desc">零费用</div>
+            <div className="arch-card-desc">{t("零费用", "Free")}</div>
             <div className="tts-provider-foot">
               <StatusDot tone={hasSystemAsr ? "ok" : "warn"} />
               <span>
-                {hasSystemAsr ? `${systemPlatformLabel} 就绪` : "仅原生 App 可用"}
+                {hasSystemAsr ? fmt("{0} 就绪", "{0} ready", systemPlatformLabel) : t("仅原生 App 可用", "Native app only")}
               </span>
             </div>
           </button>
@@ -1690,7 +1734,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
               <Icon name="settings" size={14} />
-              <span>进阶设置</span>
+              <span>{t("进阶设置", "Advanced settings")}</span>
               {isAdvancedAsrProvider && (
                 <span className="voice-tag accent">
                   {ASR_PROVIDER_LABEL[activeAsrProvider]}
@@ -1698,13 +1742,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
             <span className="text-xs muted">
-              {advancedAsrOpen ? "收起 ▴" : "OpenRouter / 自定义端点 ▾"}
+              {advancedAsrOpen ? t("收起 ▴", "Collapse ▴") : t("OpenRouter / 自定义端点 ▾", "OpenRouter / custom endpoint ▾")}
             </span>
           </button>
 
           {advancedAsrOpen && (
             <div className="tts-advanced-body">
-              <div className="arch-grid cols-2" role="radiogroup" aria-label="进阶语音识别模板">
+              <div className="arch-grid cols-2" role="radiogroup" aria-label={t("进阶语音识别模板", "Advanced speech recognition presets")}>
                 <button
                   type="button"
                   role="radio"
@@ -1719,9 +1763,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   <div className="row between" style={{ gap: 6, width: "100%" }}>
                     <strong className="arch-card-title">OpenRouter</strong>
-                    <span className={`voice-tag ${activeAsrProvider === "openrouter" ? "accent" : ""}`}>
-                      付费 API
-                    </span>
+                    <span className={`voice-tag ${activeAsrProvider === "openrouter" ? "accent" : ""}`}>{t("付费 API", "Paid API")}</span>
                   </div>
                   <div className="arch-card-desc">Gemini 3.8 Flash / Whisper</div>
                 </button>
@@ -1739,12 +1781,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }}
                 >
                   <div className="row between" style={{ gap: 6, width: "100%" }}>
-                    <strong className="arch-card-title">自定义端点</strong>
-                    <span className={`voice-tag ${activeAsrProvider === "custom" ? "accent" : ""}`}>
-                      OpenAI 兼容
-                    </span>
+                    <strong className="arch-card-title">{t("自定义端点", "Custom endpoint")}</strong>
+                    <span className={`voice-tag ${activeAsrProvider === "custom" ? "accent" : ""}`}>{t("OpenAI 兼容", "OpenAI compatible")}</span>
                   </div>
-                  <div className="arch-card-desc">自定义 URL</div>
+                  <div className="arch-card-desc">{t("自定义 URL", "Custom URL")}</div>
                 </button>
               </div>
             </div>
@@ -1759,20 +1799,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
               <div className="row" style={{ gap: 7 }}>
                 <StatusDot tone={deepseekKeyReady ? "ok" : "warn"} />
-                <strong style={{ fontSize: 13 }}>DeepSeek 密钥</strong>
+                <strong style={{ fontSize: 13 }}>{t("DeepSeek 密钥", "DeepSeek key")}</strong>
                 <span className="text-xs muted">
                   {deepseekKeyReady
-                    ? `${KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? "已就绪"}${omni?.deepseek_key_masked ? ` · ${omni.deepseek_key_masked}` : ""}`
-                    : "未配置"}
+                    ? `${KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? t("已就绪", "Ready")}${omni?.deepseek_key_masked ? ` · ${omni.deepseek_key_masked}` : ""}`
+                    : t("未配置", "Not configured")}
                 </span>
               </div>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
                 onClick={() => setSection("dsh")}
-              >
-                管理密钥 →
-              </button>
+              >{t("管理密钥 →", "Manage key →")}</button>
             </div>
             {!deepseekKeyReady && (
               <div className="row nowrap" style={{ gap: 8 }}>
@@ -1787,7 +1825,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       void handleSaveDeepSeekKey(dsInlineKey);
                     }
                   }}
-                  placeholder="输入 DeepSeek API Key (sk-...)"
+                  placeholder={t("输入 DeepSeek API Key (sk-...)", "Enter DeepSeek API key (sk-...)")}
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -1795,7 +1833,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="btn btn-sm btn-subtle btn-icon"
                   onClick={() => setShowDsInlineKey((v) => !v)}
-                  title={showDsInlineKey ? "隐藏密钥" : "显示密钥"}
+                  title={showDsInlineKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                 >
                   <Icon name={showDsInlineKey ? "eyeOff" : "eye"} size={15} />
                 </button>
@@ -1804,9 +1842,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="btn btn-sm btn-primary"
                   disabled={omniBusy || readOnly || demoMode || !dsInlineKey.trim()}
                   onClick={() => void handleSaveDeepSeekKey(dsInlineKey)}
-                >
-                  保存
-                </button>
+                >{t("保存", "Save")}</button>
               </div>
             )}
           </>
@@ -1816,20 +1852,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="row" style={{ gap: 8 }}>
                 <StatusDot tone={hasSystemAsr ? "ok" : "warn"} />
                 <strong style={{ fontSize: 13 }}>
-                  {systemPlatformLabel} 系统识别
-                </strong>
+                  {systemPlatformLabel}{t(" 系统识别", " System recognition")}</strong>
                 <span className={`voice-tag ${hasSystemAsr ? "accent" : ""}`}>
-                  {hasSystemAsr ? "本机离线" : "仅原生 App"}
+                  {hasSystemAsr ? t("本机离线", "On-device, offline") : t("仅原生 App", "Native app only")}
                 </span>
               </div>
-              <span className="text-xs muted">零费用</span>
+              <span className="text-xs muted">{t("零费用", "Free")}</span>
             </div>
             {!hasSystemAsr && (
               <div className="notice warn" style={{ padding: "8px 12px" }}>
                 <div>
-                  <strong>仅 macOS / iOS 原生 App 可用</strong>
-                  浏览器模式将自动回退云端识别。
-                </div>
+                  <strong>{t("仅 macOS / iOS 原生 App 可用", "macOS / iOS app only")}</strong>{t("浏览器模式将自动回退云端识别。", "The browser uses cloud recognition automatically.")}</div>
               </div>
             )}
           </>
@@ -1837,16 +1870,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <>
             <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
               <div className="field" style={{ gap: 2 }}>
-                <span className="field-label">识别模式</span>
+                <span className="field-label">{t("识别模式", "Recognition mode")}</span>
                 <span className="text-xs muted">
                   {activeAsrBailianMode === "realtime_stream"
-                    ? "边说边推流，实时字幕 + 句中快停"
-                    : "说完后整段识别"}
+                    ? t("边说边推流，实时字幕 + 句中快停", "Stream while speaking for live captions and quick stops")
+                    : t("说完后整段识别", "Transcribe the complete utterance")}
                 </span>
               </div>
               <Segmented<AsrBailianMode>
                 compact
-                ariaLabel="阿里云百炼 ASR 模式"
+                ariaLabel={t("阿里云百炼 ASR 模式", "Model Studio ASR mode")}
                 value={activeAsrBailianMode}
                 onChange={(mode) => {
                   if (omniBusy || readOnly || demoMode) return;
@@ -1857,12 +1890,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 options={[
                   {
                     value: "realtime_stream",
-                    label: "实时推流",
+                    label: t("实时推流", "Live streaming"),
                     disabled: omniBusy || readOnly || demoMode,
                   },
                   {
                     value: "http_batch",
-                    label: "整段 HTTP",
+                    label: t("整段 HTTP", "Whole-utterance HTTP"),
                     disabled: omniBusy || readOnly || demoMode,
                   },
                 ]}
@@ -1871,9 +1904,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="field" style={{ gap: 6 }}>
               <div className="row between" style={{ gap: 6 }}>
-                <span className="field-label">阿里云百炼 API Key</span>
+                <span className="field-label">{t("阿里云百炼 API Key", "Model Studio API key")}</span>
                 <span className="text-xs" style={{ color: omni?.configured ? "var(--ok)" : "var(--warn)" }}>
-                  {omni?.configured && omni.api_key_masked ? `已配置 · ${omni.api_key_masked}` : "未配置"}
+                  {omni?.configured && omni.api_key_masked ? fmt("已配置 · {0}", "Configured · {0}", omni.api_key_masked) : t("未配置", "Not configured")}
                 </span>
               </div>
               <div className="row nowrap" style={{ gap: 6 }}>
@@ -1886,7 +1919,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && bailianApiKey.trim()) void handleSaveBailianKey();
                   }}
-                  placeholder={omni?.configured ? "已保存（输入新 sk-... 覆盖）" : "输入 DashScope sk-..."}
+                  placeholder={omni?.configured ? t("已保存（输入新 sk-... 覆盖）", "Saved (enter a new sk-... to replace)") : t("输入 DashScope sk-...", "Enter DashScope sk-...")}
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -1894,7 +1927,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="btn btn-sm btn-subtle btn-icon"
                   onClick={() => setShowBailianKey((v) => !v)}
-                  title={showBailianKey ? "隐藏密钥" : "显示密钥"}
+                  title={showBailianKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                 >
                   <Icon name={showBailianKey ? "eyeOff" : "eye"} size={14} />
                 </button>
@@ -1903,9 +1936,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="btn btn-sm btn-primary"
                   disabled={omniBusy || readOnly || demoMode || !bailianApiKey.trim()}
                   onClick={() => void handleSaveBailianKey()}
-                >
-                  保存
-                </button>
+                >{t("保存", "Save")}</button>
               </div>
             </div>
           </>
@@ -1913,7 +1944,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <>
             <div className="form-grid-2">
               <div className="field" style={{ gap: 6 }}>
-                <span className="field-label">OpenRouter 端点 URL</span>
+                <span className="field-label">{t("OpenRouter 端点 URL", "OpenRouter endpoint URL")}</span>
                 <input
                   type="text"
                   className="mono"
@@ -1931,8 +1962,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={{ color: omni?.openrouter_configured ? "var(--ok)" : "var(--warn)" }}
                   >
                     {omni?.openrouter_configured
-                      ? `${KEY_SOURCE_LABEL[omni.openrouter_key_source ?? ""] ?? "已配置"}${omni.openrouter_key_masked ? ` · ${omni.openrouter_key_masked}` : ""}`
-                      : "未配置"}
+                      ? `${KEY_SOURCE_LABEL[omni.openrouter_key_source ?? ""] ?? t("已配置", "Configured")}${omni.openrouter_key_masked ? ` · ${omni.openrouter_key_masked}` : ""}`
+                      : t("未配置", "Not configured")}
                   </span>
                 </div>
                 <div className="row nowrap" style={{ gap: 6 }}>
@@ -1944,7 +1975,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => setOpenrouterKeyDraft(e.target.value)}
                     placeholder={
                       omni?.openrouter_configured
-                        ? "已配置（留空沿用）"
+                        ? t("已配置（留空沿用）", "Configured (leave blank to keep)")
                         : "sk-or-v1-..."
                     }
                     autoComplete="off"
@@ -1954,7 +1985,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     className="btn btn-sm btn-subtle btn-icon"
                     onClick={() => setShowOpenrouterKey((v) => !v)}
-                    title={showOpenrouterKey ? "隐藏密钥" : "显示密钥"}
+                    title={showOpenrouterKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                   >
                     <Icon name={showOpenrouterKey ? "eyeOff" : "eye"} size={14} />
                   </button>
@@ -1962,7 +1993,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
             <div className="field" style={{ gap: 6 }}>
-              <span className="field-label">推荐模型</span>
+              <span className="field-label">{t("推荐模型", "Recommended model")}</span>
               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                 {OPENROUTER_ASR_MODELS.map((m) => (
                   <button
@@ -1993,9 +2024,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="btn btn-sm btn-primary"
                   disabled={omniBusy || readOnly || demoMode}
                   onClick={() => void handleSaveOpenRouterAsrTemplate()}
-                >
-                  保存模板
-                </button>
+                >{t("保存模板", "Save preset")}</button>
               </div>
             </div>
           </>
@@ -2015,9 +2044,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <div className="field" style={{ gap: 6 }}>
                 <div className="row between" style={{ gap: 6 }}>
-                  <span className="field-label">API Key（可选）</span>
+                  <span className="field-label">{t("API Key（可选）", "API key (optional)")}</span>
                   <span className="text-xs muted">
-                    {omni?.asr_custom_key_masked ? `已保存 · ${omni.asr_custom_key_masked}` : "可留空"}
+                    {omni?.asr_custom_key_masked ? fmt("已保存 · {0}", "Saved · {0}", omni.asr_custom_key_masked) : t("可留空", "Optional")}
                   </span>
                 </div>
                 <div className="row nowrap" style={{ gap: 6 }}>
@@ -2027,7 +2056,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     disabled={omniBusy || readOnly || demoMode}
                     value={asrCustomKeyDraft}
                     onChange={(e) => setAsrCustomKeyDraft(e.target.value)}
-                    placeholder={omni?.asr_custom_key_masked ? "留空沿用当前密钥" : "Bearer Token（可选）"}
+                    placeholder={omni?.asr_custom_key_masked ? t("留空沿用当前密钥", "Leave blank to keep the current key") : t("Bearer Token（可选）", "Bearer token (optional)")}
                     autoComplete="off"
                     spellCheck={false}
                   />
@@ -2035,45 +2064,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     className="btn btn-sm btn-subtle btn-icon"
                     onClick={() => setShowAsrCustomKey((v) => !v)}
-                    title={showAsrCustomKey ? "隐藏密钥" : "显示密钥"}
+                    title={showAsrCustomKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                   >
                     <Icon name={showAsrCustomKey ? "eyeOff" : "eye"} size={14} />
                   </button>
                 </div>
               </div>
             </div>
-            <div className="form-grid-2">
-              <div className="field" style={{ gap: 6 }}>
-                <span className="field-label">模型</span>
+            <div className="field" style={{ gap: 6 }}>
+              <span className="field-label">{t("模型", "Model")}</span>
+              <div className="row nowrap" style={{ gap: 8 }}>
                 <input
                   type="text"
-                  className="mono"
+                  className="mono grow"
                   disabled={omniBusy || readOnly || demoMode}
                   value={asrCustomModelDraft}
                   onChange={(e) => setAsrCustomModelDraft(e.target.value)}
                   placeholder="whisper-1"
                 />
-              </div>
-              <div className="field" style={{ gap: 6 }}>
-                <span className="field-label">语言（可选）</span>
-                <div className="row nowrap" style={{ gap: 8 }}>
-                  <input
-                    type="text"
-                    className="mono grow"
-                    disabled={omniBusy || readOnly || demoMode}
-                    value={asrCustomLangDraft}
-                    onChange={(e) => setAsrCustomLangDraft(e.target.value)}
-                    placeholder="zh"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={omniBusy || readOnly || demoMode || !asrCustomUrlDraft.trim()}
-                    onClick={() => void handleSaveCustomAsrTemplate()}
-                  >
-                    保存端点
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={omniBusy || readOnly || demoMode || !asrCustomUrlDraft.trim()}
+                  onClick={() => void handleSaveCustomAsrTemplate()}
+                >
+                  {t("保存端点", "Save endpoint")}
+                </button>
               </div>
             </div>
           </>
@@ -2091,11 +2107,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
         <span className="text-xs" style={{ color: deepseekKeyReady ? "var(--ok)" : "var(--warn)" }}>
           {deepseekKeyReady
-            ? `${KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? "已配置"}${omni?.deepseek_key_masked ? ` · ${omni.deepseek_key_masked}` : ""}`
-            : "未配置"}
+            ? `${KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? t("已配置", "Configured")}${omni?.deepseek_key_masked ? ` · ${omni.deepseek_key_masked}` : ""}`
+            : t("未配置", "Not configured")}
         </span>
       </div>
-      <div className="text-xs muted">Agent、语音识别与语音合成共用此 Key。</div>
+      <div className="text-xs muted">{t("Agent、语音识别与语音合成共用此 Key。", "The agent, speech recognition, and speech synthesis share this key.")}</div>
       <div className="row nowrap" style={{ gap: 8 }}>
         <input
           type={showDsKey ? "text" : "password"}
@@ -2106,7 +2122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           onKeyDown={(e) => {
             if (e.key === "Enter" && nativeDsKey.trim()) void handleSaveDeepSeekKey();
           }}
-          placeholder={deepseekKeyReady ? "已保存（输入新 sk-... 覆盖）" : "输入 DeepSeek sk-..."}
+          placeholder={deepseekKeyReady ? t("已保存（输入新 sk-... 覆盖）", "Saved (enter a new sk-... to replace)") : t("输入 DeepSeek sk-...", "Enter DeepSeek sk-...")}
           autoComplete="off"
           spellCheck={false}
         />
@@ -2114,7 +2130,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           type="button"
           className="btn btn-sm btn-subtle btn-icon"
           onClick={() => setShowDsKey((v) => !v)}
-          title={showDsKey ? "隐藏密钥" : "显示密钥"}
+          title={showDsKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
         >
           <Icon name={showDsKey ? "eyeOff" : "eye"} size={15} />
         </button>
@@ -2123,34 +2139,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           className="btn btn-sm btn-primary"
           disabled={omniBusy || readOnly || demoMode || !nativeDsKey.trim()}
           onClick={() => void handleSaveDeepSeekKey()}
-        >
-          保存
-        </button>
+        >{t("保存", "Save")}</button>
       </div>
       <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
         <span className="text-xs muted">
           {showNativeDeepSeekKey
-            ? `保存位置：${secretStoreLabel}（零钥匙串弹窗）`
-            : "也会自动复用 ~/.dsh/.credentials.yaml 或 DEEPSEEK_API_KEY 环境变量"}
+            ? fmt("保存位置：{0}（零钥匙串弹窗）", "Stored in {0} (no Keychain prompts)", secretStoreLabel)
+            : t("也会自动复用 ~/.dsh/.credentials.yaml 或 DEEPSEEK_API_KEY 环境变量", "Also uses ~/.dsh/.credentials.yaml or the DEEPSEEK_API_KEY environment variable.")}
         </span>
         <button
           type="button"
           className="btn btn-sm btn-ghost"
           onClick={() => setSection("voice")}
-        >
-          前往语音合成设置 →
-        </button>
+        >{t("前往语音合成设置 →", "Open speech synthesis settings →")}</button>
       </div>
     </div>
   );
 
   const voiceFilterTabs = (
     [
-      { id: "all", label: `全部 (${voiceCounts.all})`, count: voiceCounts.all },
-      { id: "plain_female", label: `普通话女声 (${voiceCounts.plain_female})`, count: voiceCounts.plain_female },
-      { id: "plain_male", label: `普通话男声 (${voiceCounts.plain_male})`, count: voiceCounts.plain_male },
-      { id: "dialect", label: `中国方言 (${voiceCounts.dialect})`, count: voiceCounts.dialect },
-      { id: "foreign_char", label: `外语与角色 (${voiceCounts.foreign_char})`, count: voiceCounts.foreign_char },
+      { id: "all", label: fmt("全部 ({0})", "All ({0})", voiceCounts.all), count: voiceCounts.all },
+      { id: "plain_female", label: fmt("普通话女声 ({0})", "Mandarin female ({0})", voiceCounts.plain_female), count: voiceCounts.plain_female },
+      { id: "plain_male", label: fmt("普通话男声 ({0})", "Mandarin male ({0})", voiceCounts.plain_male), count: voiceCounts.plain_male },
+      { id: "dialect", label: fmt("中国方言 ({0})", "Chinese dialects ({0})", voiceCounts.dialect), count: voiceCounts.dialect },
+      { id: "foreign_char", label: fmt("外语与角色 ({0})", "Other languages and characters ({0})", voiceCounts.foreign_char), count: voiceCounts.foreign_char },
     ] as Array<{ id: VoiceFilter; label: string; count: number }>
   ).filter((f) => f.id === "all" || f.count > 0);
 
@@ -2167,9 +2179,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="modal-dialog modal-settings">
         <header className="settings-topbar">
           <div className="row" style={{ gap: 10 }}>
-            <h2 id="settings-modal-title" className="sheet-title">
-              系统设置
-            </h2>
+            <h2 id="settings-modal-title" className="sheet-title">{t("系统设置", "Settings")}</h2>
             <span
               className="text-xs mono muted"
               title={`v${buildInfo.version} (${buildInfo.gitSha || "dev"}) · ${buildInfo.buildTime}${buildInfo.nativeAppVersion ? ` · App ${buildInfo.nativeAppVersion}` : ""}`}
@@ -2177,7 +2187,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               v{buildInfo.nativeAppVersion || buildInfo.version}
               {buildInfo.buildTime ? ` · ${buildInfo.buildTime.slice(5)}` : ""}
             </span>
-            {readOnly && <span className="settings-ro-pill">监护只读</span>}
+            {readOnly && <span className="settings-ro-pill">{t("监护只读", "Guardian · Read-only")}</span>}
           </div>
           <div className="row nowrap" style={{ gap: 4 }}>
             {onOpenOnboarding && (
@@ -2185,17 +2195,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 className="btn btn-sm btn-ghost"
                 onClick={onOpenOnboarding}
-                title="重新打开首次启动的配置引导"
+                title={t("重新打开首次启动的配置引导", "Reopen initial setup")}
               >
-                <Icon name="sparkle" size={14} />
-                新手引导
-              </button>
+                <Icon name="sparkle" size={14} />{t("新手引导", "Setup guide")}</button>
             )}
             <button
               type="button"
               className="btn btn-sm btn-ghost btn-icon"
               onClick={onClose}
-              aria-label="关闭设置"
+              aria-label={t("关闭设置", "Close settings")}
             >
               <Icon name="close" size={16} />
             </button>
@@ -2203,7 +2211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </header>
 
         <div className="settings-shell">
-          <nav className="settings-nav" aria-label="设置分类导航">
+          <nav className="settings-nav" aria-label={t("设置分类导航", "Settings categories")}>
             {navGroups.map((g) => (
               <div key={g.group} className="settings-nav-group">
                 <div className="settings-nav-group-title">{g.group}</div>
@@ -2244,9 +2252,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {readOnly && (
                 <div className="notice warn">
                   <div>
-                    <strong>当前为监护模式（只读）</strong>
-                    请先在顶部切回「调试」角色，再修改语音大脑、音色、机器人连接或 DSH 配置。
-                  </div>
+                    <strong>{t("当前为监护模式（只读）", "Guardian mode (read-only)")}</strong>{t("请先在顶部切回「调试」角色，再修改语音大脑、音色、机器人连接或 DSH 配置。", "Switch to Debug at the top to change speech models, voices, robot connections, or DSH settings.")}</div>
                 </div>
               )}
 
@@ -2263,22 +2269,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="text-sm muted">
                         {activeTtsProvider === "deepseek"
                           ? deepseekKeyReady
-                            ? "付费 API · 已就绪"
-                            : "付费 API · 待配置 Key"
+                            ? t("付费 API · 已就绪", "Paid API · Ready")
+                            : t("付费 API · 待配置 Key", "Paid API · Key required")
                           : activeTtsProvider === "system"
-                            ? "零费用 · 离线"
+                            ? t("零费用 · 离线", "Free · Offline")
                             : activeTtsProvider === "bailian"
-                              ? `${omni?.tts_model ?? "qwen-audio-3.1-tts-flash"} · 付费 API`
+                              ? fmt("{0} · 付费 API", "{0} · Paid API", omni?.tts_model ?? "qwen-audio-3.1-tts-flash")
                               : activeTtsProvider === "openrouter"
-                                ? `${omni?.openrouter_model || openrouterModelDraft} · 付费 API`
-                                : omni?.custom_tts_base_url || "未配置端点"}
+                                ? fmt("{0} · 付费 API", "{0} · Paid API", omni?.openrouter_model || openrouterModelDraft)
+                                : omni?.custom_tts_base_url || t("未配置端点", "Endpoint not configured")}
                       </div>
                     </div>
                     <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
                       <Toggle
                         on={Boolean(omni?.speak_to_beni ?? true)}
                         disabled={omniBusy || readOnly || demoMode}
-                        label="直出 Beni 扬声器"
+                        label={t("直出 Beni 扬声器", "Play through Beni’s speaker")}
                         onToggle={() =>
                           void handleOmniPatch({ speak_to_beni: !(omni?.speak_to_beni ?? true) })
                         }
@@ -2290,7 +2296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => void handleAudition()}
                       >
                         <Icon name="volume" size={14} />
-                        {auditioningKey === `${activeTtsProvider}:current` ? "试听中…" : "试听"}
+                        {auditioningKey === `${activeTtsProvider}:current` ? t("试听中…", "Previewing…") : t("试听", "Preview")}
                       </button>
                     </div>
                   </div>
@@ -2300,11 +2306,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="tts-step-head">
                       <div className="tts-step-title">
                         <span className="tts-step-num">1</span>
-                        <span>选择语音引擎</span>
+                        <span>{t("选择语音引擎", "Choose a speech engine")}</span>
                       </div>
                     </div>
 
-                    <div className="tts-provider-grid cols-3" role="radiogroup" aria-label="语音合成引擎">
+                    <div className="tts-provider-grid cols-3" role="radiogroup" aria-label={t("语音合成引擎", "Speech synthesis engine")}>
                       <button
                         type="button"
                         role="radio"
@@ -2319,17 +2325,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="row between" style={{ gap: 6, width: "100%" }}>
                           <strong className="arch-card-title">DeepSeek</strong>
-                          <span className={`voice-tag ${activeTtsProvider === "deepseek" ? "accent" : ""}`}>
-                            默认
-                          </span>
+                          <span className={`voice-tag ${activeTtsProvider === "deepseek" ? "accent" : ""}`}>{t("默认", "Default")}</span>
                         </div>
-                        <div className="arch-card-desc">付费 API</div>
+                        <div className="arch-card-desc">{t("付费 API", "Paid API")}</div>
                         <div className="tts-provider-foot">
                           <StatusDot tone={deepseekKeyReady ? "ok" : "warn"} />
                           <span>
                             {deepseekKeyReady
-                              ? KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? "已就绪"
-                              : "待配置 Key"}
+                              ? KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? t("已就绪", "Ready")
+                              : t("待配置 Key", "Key required")}
                           </span>
                         </div>
                       </button>
@@ -2347,15 +2351,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }}
                       >
                         <div className="row between" style={{ gap: 6, width: "100%" }}>
-                          <strong className="arch-card-title">阿里云百炼</strong>
-                          <span className={`voice-tag ${activeTtsProvider === "bailian" ? "accent" : ""}`}>
-                            50+ 音色
-                          </span>
+                          <strong className="arch-card-title">{t("阿里云百炼", "Alibaba Cloud Model Studio")}</strong>
+                          <span className={`voice-tag ${activeTtsProvider === "bailian" ? "accent" : ""}`}>{t("50+ 音色", "50+ voices")}</span>
                         </div>
-                        <div className="arch-card-desc">付费 API</div>
+                        <div className="arch-card-desc">{t("付费 API", "Paid API")}</div>
                         <div className="tts-provider-foot">
                           <StatusDot tone={omni?.configured ? "ok" : "warn"} />
-                          <span>{omni?.configured ? "已配置 Key" : "待配置 Key"}</span>
+                          <span>{omni?.configured ? t("已配置 Key", "Key configured") : t("待配置 Key", "Key required")}</span>
                         </div>
                       </button>
 
@@ -2372,20 +2374,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }}
                       >
                         <div className="row between" style={{ gap: 6, width: "100%" }}>
-                          <strong className="arch-card-title">系统默认</strong>
-                          <span className={`voice-tag ${activeTtsProvider === "system" ? "accent" : ""}`}>
-                            离线
-                          </span>
+                          <strong className="arch-card-title">{t("系统默认", "System default")}</strong>
+                          <span className={`voice-tag ${activeTtsProvider === "system" ? "accent" : ""}`}>{t("离线", "Offline")}</span>
                         </div>
-                        <div className="arch-card-desc">零费用</div>
+                        <div className="arch-card-desc">{t("零费用", "Free")}</div>
                         <div className="tts-provider-foot">
                           <StatusDot tone={resolvedSystemVoice?.is_neural ? "ok" : "neutral"} />
                           <span>
                             {resolvedSystemVoice
                               ? resolvedSystemVoice.is_neural
-                                ? `${resolvedSystemVoice.name} · 神经语音`
+                                ? fmt("{0} · 神经语音", "{0} · Neural voice", resolvedSystemVoice.name)
                                 : resolvedSystemVoice.name
-                              : `${systemPlatformLabel} 系统语音`}
+                              : fmt("{0} 系统语音", "{0} system voice", systemPlatformLabel)}
                           </span>
                         </div>
                       </button>
@@ -2401,7 +2401,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <Icon name="settings" size={14} />
-                          <span>进阶设置</span>
+                          <span>{t("进阶设置", "Advanced settings")}</span>
                           {isAdvancedProvider && (
                             <span className="voice-tag accent">
                               {TTS_PROVIDER_LABEL[activeTtsProvider]}
@@ -2409,13 +2409,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )}
                         </div>
                         <span className="text-xs muted">
-                          {advancedTtsOpen ? "收起 ▴" : "OpenRouter / 自定义端点 ▾"}
+                          {advancedTtsOpen ? t("收起 ▴", "Collapse ▴") : t("OpenRouter / 自定义端点 ▾", "OpenRouter / custom endpoint ▾")}
                         </span>
                       </button>
 
                       {advancedTtsOpen && (
                         <div className="tts-advanced-body">
-                          <div className="arch-grid cols-2" role="radiogroup" aria-label="进阶语音合成模板">
+                          <div className="arch-grid cols-2" role="radiogroup" aria-label={t("进阶语音合成模板", "Advanced speech synthesis presets")}>
                             <button
                               type="button"
                               role="radio"
@@ -2430,9 +2430,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             >
                               <div className="row between" style={{ gap: 6, width: "100%" }}>
                                 <strong className="arch-card-title">OpenRouter</strong>
-                                <span className={`voice-tag ${activeTtsProvider === "openrouter" ? "accent" : ""}`}>
-                                  付费 API
-                                </span>
+                                <span className={`voice-tag ${activeTtsProvider === "openrouter" ? "accent" : ""}`}>{t("付费 API", "Paid API")}</span>
                               </div>
                               <div className="arch-card-desc">GPT Audio Mini / GPT Audio</div>
                             </button>
@@ -2450,12 +2448,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               }}
                             >
                               <div className="row between" style={{ gap: 6, width: "100%" }}>
-                                <strong className="arch-card-title">自定义端点</strong>
-                                <span className={`voice-tag ${activeTtsProvider === "custom" ? "accent" : ""}`}>
-                                  OpenAI 兼容
-                                </span>
+                                <strong className="arch-card-title">{t("自定义端点", "Custom endpoint")}</strong>
+                                <span className={`voice-tag ${activeTtsProvider === "custom" ? "accent" : ""}`}>{t("OpenAI 兼容", "OpenAI compatible")}</span>
                               </div>
-                              <div className="arch-card-desc">自定义 URL</div>
+                              <div className="arch-card-desc">{t("自定义 URL", "Custom URL")}</div>
                             </button>
                           </div>
                         </div>
@@ -2468,7 +2464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="tts-step-head">
                       <div className="tts-step-title">
                         <span className="tts-step-num">2</span>
-                        <span>配置音色与试听</span>
+                        <span>{t("配置音色与试听", "Configure and preview voices")}</span>
                       </div>
                       <span className="text-xs muted">{TTS_PROVIDER_LABEL[activeTtsProvider]}</span>
                     </div>
@@ -2479,20 +2475,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
                             <div className="row" style={{ gap: 7 }}>
                               <StatusDot tone={deepseekKeyReady ? "ok" : "warn"} />
-                              <strong style={{ fontSize: 13 }}>DeepSeek 密钥</strong>
+                              <strong style={{ fontSize: 13 }}>{t("DeepSeek 密钥", "DeepSeek key")}</strong>
                               <span className="text-xs muted">
                                 {deepseekKeyReady
-                                  ? `${KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? "已就绪"}${omni?.deepseek_key_masked ? ` · ${omni.deepseek_key_masked}` : ""}`
-                                  : "未配置"}
+                                  ? `${KEY_SOURCE_LABEL[omni?.deepseek_key_source ?? ""] ?? t("已就绪", "Ready")}${omni?.deepseek_key_masked ? ` · ${omni.deepseek_key_masked}` : ""}`
+                                  : t("未配置", "Not configured")}
                               </span>
                             </div>
                             <button
                               type="button"
                               className="btn btn-sm btn-ghost"
                               onClick={() => setSection("dsh")}
-                            >
-                              管理密钥 →
-                            </button>
+                            >{t("管理密钥 →", "Manage key →")}</button>
                           </div>
 
                           {!deepseekKeyReady && (
@@ -2508,7 +2502,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     void handleSaveDeepSeekKey(dsInlineKey);
                                   }
                                 }}
-                                placeholder="输入 DeepSeek API Key (sk-...)"
+                                placeholder={t("输入 DeepSeek API Key (sk-...)", "Enter DeepSeek API key (sk-...)")}
                                 autoComplete="off"
                                 spellCheck={false}
                               />
@@ -2516,7 +2510,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="button"
                                 className="btn btn-sm btn-subtle btn-icon"
                                 onClick={() => setShowDsInlineKey((v) => !v)}
-                                title={showDsInlineKey ? "隐藏密钥" : "显示密钥"}
+                                title={showDsInlineKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                               >
                                 <Icon name={showDsInlineKey ? "eyeOff" : "eye"} size={15} />
                               </button>
@@ -2525,14 +2519,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 className="btn btn-sm btn-primary"
                                 disabled={omniBusy || readOnly || demoMode || !dsInlineKey.trim()}
                                 onClick={() => void handleSaveDeepSeekKey(dsInlineKey)}
-                              >
-                                保存
-                              </button>
+                              >{t("保存", "Save")}</button>
                             </div>
                           )}
 
                           <div className="field" style={{ gap: 8 }}>
-                            <span className="field-label">选择音色</span>
+                            <span className="field-label">{t("选择音色", "Choose voice")}</span>
                             <div className="tts-deepseek-grid">
                               {deepseekVoices.map((v) => {
                                 const selected = activeDeepSeekVoiceId === v.id;
@@ -2565,22 +2557,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       <div className="row" style={{ gap: 6, minWidth: 0 }}>
                                         <strong className="voice-card-name">{v.name}</strong>
                                         <span className="text-xs muted">
-                                          {v.gender === "female" ? "女声" : "男声"}
-                                          {v.id === "stella" ? " · 默认" : ""}
+                                          {v.gender === "female" ? t("女声", "Female") : t("男声", "Male")}
+                                          {v.id === "stella" ? t(" · 默认", " · Default") : ""}
                                         </span>
                                       </div>
                                       <button
                                         type="button"
                                         className={`voice-card-play ${playing ? "playing" : ""}`}
                                         disabled={Boolean(auditioningKey) || demoMode || !deepseekKeyReady}
-                                        title={`试听 DeepSeek ${v.name}`}
-                                        aria-label={`试听 ${v.name}`}
+                                        title={fmt("试听 DeepSeek {0}", "Preview DeepSeek {0}", v.name)}
+                                        aria-label={fmt("试听 {0}", "Preview {0}", v.name)}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           void handleAudition({
                                             provider: "deepseek",
                                             voice: v.id,
-                                            text: `你好呀，我是 ${v.name}，正在用 DeepSeek 神经语音为你播报！`,
+                                            text: fmt("你好呀，我是 {0}，正在用 DeepSeek 神经语音为你播报！", "Hi, I'm {0}, speaking with a DeepSeek neural voice!", v.name),
                                           });
                                         }}
                                       >
@@ -2602,27 +2594,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <div className="row" style={{ gap: 8 }}>
                                 <StatusDot tone={resolvedSystemVoice?.is_neural ? "ok" : "neutral"} />
                                 <strong style={{ fontSize: 13.5 }}>
-                                  {resolvedSystemVoice?.name || "系统默认语音"}
+                                  {resolvedSystemVoice?.name || t("系统默认语音", "System default voice")}
                                 </strong>
                                 {resolvedSystemVoice?.is_neural && (
-                                  <span className="voice-tag accent">神经语音</span>
+                                  <span className="voice-tag accent">{t("神经语音", "Neural voice")}</span>
                                 )}
                               </div>
-                              <span className="text-xs muted">离线 · 零费用</span>
+                              <span className="text-xs muted">{t("离线 · 零费用", "Offline · Free")}</span>
                             </div>
                           </div>
 
                           {resolvedSystemVoice && !resolvedSystemVoice.is_neural && (
                             <div className="notice warn" style={{ padding: "8px 12px" }}>
                               <div>
-                                <strong>当前为标准系统语音</strong>
-                                可在「系统设置 → 辅助功能 → 朗读内容 → 系统声音」下载增强中文语音。
-                              </div>
+                                <strong>{t("当前为标准系统语音", "Using a standard system voice")}</strong>{t("可在「系统设置 → 辅助功能 → 朗读内容 → 系统声音」下载增强中文语音。", "Download enhanced Chinese voices in System Settings → Accessibility → Spoken Content → System Voice.")}</div>
                             </div>
                           )}
 
                           <div className="field" style={{ gap: 6 }}>
-                            <span className="field-label">指定系统语音（可选）</span>
+                            <span className="field-label">{t("指定系统语音（可选）", "System voice (optional)")}</span>
                             <div className="row nowrap" style={{ gap: 8 }}>
                               <input
                                 type="text"
@@ -2630,16 +2620,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 disabled={omniBusy || readOnly || demoMode}
                                 value={systemVoiceDraft}
                                 onChange={(e) => setSystemVoiceDraft(e.target.value)}
-                                placeholder="留空自动选择"
+                                placeholder={t("留空自动选择", "Leave blank for automatic selection")}
                               />
                               <button
                                 type="button"
                                 className="btn btn-sm btn-subtle"
                                 disabled={omniBusy || readOnly || demoMode}
                                 onClick={() => void handleSaveSystemVoiceHint()}
-                              >
-                                应用
-                              </button>
+                              >{t("应用", "Apply")}</button>
                             </div>
                           </div>
                         </>
@@ -2648,9 +2636,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <div className="form-grid-2">
                             <div className="field" style={{ gap: 6 }}>
                               <div className="row between" style={{ gap: 6 }}>
-                                <span className="field-label">阿里云百炼 API Key</span>
+                                <span className="field-label">{t("阿里云百炼 API Key", "Model Studio API key")}</span>
                                 <span className="text-xs" style={{ color: omni?.configured ? "var(--ok)" : "var(--warn)" }}>
-                                  {omni?.configured && omni.api_key_masked ? `已配置 · ${omni.api_key_masked}` : "未配置"}
+                                  {omni?.configured && omni.api_key_masked ? fmt("已配置 · {0}", "Configured · {0}", omni.api_key_masked) : t("未配置", "Not configured")}
                                 </span>
                               </div>
                               <div className="row nowrap" style={{ gap: 6 }}>
@@ -2663,7 +2651,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter" && bailianApiKey.trim()) void handleSaveBailianKey();
                                   }}
-                                  placeholder={omni?.configured ? "已保存（输入新 sk-... 覆盖）" : "输入 DashScope sk-..."}
+                                  placeholder={omni?.configured ? t("已保存（输入新 sk-... 覆盖）", "Saved (enter a new sk-... to replace)") : t("输入 DashScope sk-...", "Enter DashScope sk-...")}
                                   autoComplete="off"
                                   spellCheck={false}
                                 />
@@ -2671,7 +2659,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   type="button"
                                   className="btn btn-sm btn-subtle btn-icon"
                                   onClick={() => setShowBailianKey((v) => !v)}
-                                  title={showBailianKey ? "隐藏密钥" : "显示密钥"}
+                                  title={showBailianKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                                 >
                                   <Icon name={showBailianKey ? "eyeOff" : "eye"} size={14} />
                                 </button>
@@ -2680,14 +2668,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   className="btn btn-sm btn-primary"
                                   disabled={omniBusy || readOnly || demoMode || !bailianApiKey.trim()}
                                   onClick={() => void handleSaveBailianKey()}
-                                >
-                                  保存
-                                </button>
+                                >{t("保存", "Save")}</button>
                               </div>
                             </div>
 
                             <div className="field" style={{ gap: 6 }}>
-                              <span className="field-label">百炼 TTS 模型</span>
+                              <span className="field-label">{t("百炼 TTS 模型", "Model Studio TTS model")}</span>
                               <div className="row nowrap" style={{ gap: 6 }}>
                                 <input
                                   type="text"
@@ -2702,9 +2688,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   className="btn btn-sm btn-subtle"
                                   disabled={omniBusy || readOnly || demoMode}
                                   onClick={() => void handleSaveBailianModel()}
-                                >
-                                  应用
-                                </button>
+                                >{t("应用", "Apply")}</button>
                               </div>
                             </div>
                           </div>
@@ -2712,8 +2696,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <div className="field" style={{ gap: 10 }}>
                             <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
                               <span className="field-label">
-                                {usingAudio31Voice ? "Qwen 3.1 音色库" : "Qwen3.8 Omni 音色库"}（{bailianVoices.length} 种）
-                              </span>
+                                {usingAudio31Voice ? t("Qwen 3.1 音色库", "Qwen 3.1 voices") : t("Qwen3.8 Omni 音色库", "Qwen3.8 Omni voices")}{fmt("（{0} 种）", " ({0} voices)", bailianVoices.length)}</span>
                               <div className="voice-search-wrap">
                                 <Icon name="search" size={13} />
                                 <input
@@ -2721,12 +2704,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   className="voice-search-input"
                                   value={voiceSearch}
                                   onChange={(e) => setVoiceSearch(e.target.value)}
-                                  placeholder="搜索音色名、ID 或风格…"
+                                  placeholder={t("搜索音色名、ID 或风格…", "Search voice name, ID, or style…")}
                                 />
                               </div>
                             </div>
 
-                            <div className="voice-filters" role="tablist" aria-label="音色分类筛选">
+                            <div className="voice-filters" role="tablist" aria-label={t("音色分类筛选", "Filter voices by category")}>
                               {voiceFilterTabs.map((f) => (
                                 <button
                                   key={f.id}
@@ -2746,9 +2729,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <div
                                   className="text-sm muted"
                                   style={{ gridColumn: "1 / -1", padding: "20px 0", textAlign: "center" }}
-                                >
-                                  未找到匹配的音色，可清空搜索词或在下方手动输入音色 ID。
-                                </div>
+                                >{t("未找到匹配的音色，可清空搜索词或在下方手动输入音色 ID。", "No voices match. Clear the search or enter a voice ID below.")}</div>
                               ) : (
                                 filteredVoices.map((v) => {
                                   const selected = activeBailianVoiceId === v.id;
@@ -2785,7 +2766,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         <div className="row" style={{ gap: 5, minWidth: 0 }}>
                                           <strong className="voice-card-name">{v.name}</strong>
                                           <span className="text-xs muted">
-                                            {v.gender === "female" ? "女" : "男"}
+                                            {v.gender === "female" ? t("女", "Female") : t("男", "Male")}
                                             {badge ? `·${badge}` : ""}
                                           </span>
                                         </div>
@@ -2796,16 +2777,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                           style={!omni?.configured ? { opacity: 0.55 } : undefined}
                                           title={
                                             omni?.configured
-                                              ? `试听 ${v.name} (${v.id})`
-                                              : "需先保存阿里云百炼 API Key"
+                                              ? fmt("试听 {0} ({1})", "Preview {0} ({1})", v.name, v.id)
+                                              : t("需先保存阿里云百炼 API Key", "Save your Model Studio API key first")
                                           }
-                                          aria-label={`试听 ${v.name}`}
+                                          aria-label={fmt("试听 {0}", "Preview {0}", v.name)}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             void handleAudition({
                                               provider: "bailian",
                                               voice: v.id,
-                                              text: `你好呀，我是${v.name}，正在通过班尼的扬声器试听音色！`,
+                                              text: fmt("你好呀，我是{0}，正在通过班尼的扬声器试听音色！", "Hi, I'm {0}. You're hearing this voice through Beni’s speaker!", v.name),
                                             });
                                           }}
                                         >
@@ -2829,8 +2810,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 onChange={(e) => setCustomVoice(e.target.value)}
                                 placeholder={
                                   usingAudio31Voice
-                                    ? "手动输入 Qwen 3.1 音色 ID（如 longanwen_v3.1）"
-                                    : "手动输入 Omni 音色 ID（如 Serena / Cici）"
+                                    ? t("手动输入 Qwen 3.1 音色 ID（如 longanwen_v3.1）", "Enter a Qwen 3.1 voice ID (such as longanwen_v3.1)")
+                                    : t("手动输入 Omni 音色 ID（如 Serena / Cici）", "Enter an Omni voice ID (such as Serena or Cici)")
                                 }
                               />
                               <button
@@ -2842,9 +2823,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   setCustomVoice("");
                                   void handleOmniPatch(usingAudio31Voice ? { tts_voice: v } : { voice: v });
                                 }}
-                              >
-                                应用
-                              </button>
+                              >{t("应用", "Apply")}</button>
                             </div>
                           </div>
                         </>
@@ -2852,7 +2831,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <>
                           <div className="form-grid-2">
                             <div className="field" style={{ gap: 6 }}>
-                              <span className="field-label">OpenRouter 端点 URL</span>
+                              <span className="field-label">{t("OpenRouter 端点 URL", "OpenRouter endpoint URL")}</span>
                               <input
                                 type="text"
                                 className="mono"
@@ -2870,8 +2849,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   style={{ color: omni?.openrouter_configured ? "var(--ok)" : "var(--warn)" }}
                                 >
                                   {omni?.openrouter_configured
-                                    ? `${KEY_SOURCE_LABEL[omni.openrouter_key_source ?? ""] ?? "已配置"}${omni.openrouter_key_masked ? ` · ${omni.openrouter_key_masked}` : ""}`
-                                    : "未配置"}
+                                    ? `${KEY_SOURCE_LABEL[omni.openrouter_key_source ?? ""] ?? t("已配置", "Configured")}${omni.openrouter_key_masked ? ` · ${omni.openrouter_key_masked}` : ""}`
+                                    : t("未配置", "Not configured")}
                                 </span>
                               </div>
                               <div className="row nowrap" style={{ gap: 6 }}>
@@ -2883,7 +2862,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   onChange={(e) => setOpenrouterKeyDraft(e.target.value)}
                                   placeholder={
                                     omni?.openrouter_configured
-                                      ? "已配置（留空沿用）"
+                                      ? t("已配置（留空沿用）", "Configured (leave blank to keep)")
                                       : "sk-or-v1-..."
                                   }
                                   autoComplete="off"
@@ -2893,7 +2872,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   type="button"
                                   className="btn btn-sm btn-subtle btn-icon"
                                   onClick={() => setShowOpenrouterKey((v) => !v)}
-                                  title={showOpenrouterKey ? "隐藏密钥" : "显示密钥"}
+                                  title={showOpenrouterKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                                 >
                                   <Icon name={showOpenrouterKey ? "eyeOff" : "eye"} size={14} />
                                 </button>
@@ -2902,7 +2881,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
 
                           <div className="field" style={{ gap: 6 }}>
-                            <span className="field-label">推荐模型</span>
+                            <span className="field-label">{t("推荐模型", "Recommended model")}</span>
                             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                               {OPENROUTER_TTS_MODELS.map((m) => (
                                 <button
@@ -2941,7 +2920,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
 
                           <div className="field" style={{ gap: 8 }}>
-                            <span className="field-label">音色选择（点击预置或手动输入）</span>
+                            <span className="field-label">{t("音色选择（点击预置或手动输入）", "Choose a preset or enter a voice ID")}</span>
                             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                               {openrouterVoices.map((v) => (
                                 <button
@@ -2962,16 +2941,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 disabled={omniBusy || readOnly || demoMode}
                                 value={openrouterVoiceDraft}
                                 onChange={(e) => setOpenrouterVoiceDraft(e.target.value)}
-                                placeholder="alloy / nova / shimmer / 自定义 Voice ID"
+                                placeholder={t("alloy / nova / shimmer / 自定义 Voice ID", "alloy / nova / shimmer / custom voice ID")}
                               />
                               <button
                                 type="button"
                                 className="btn btn-sm btn-primary"
                                 disabled={omniBusy || readOnly || demoMode}
                                 onClick={() => void handleSaveOpenRouterTemplate()}
-                              >
-                                保存模板
-                              </button>
+                              >{t("保存模板", "Save preset")}</button>
                             </div>
                           </div>
                         </>
@@ -2991,9 +2968,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                             <div className="field" style={{ gap: 6 }}>
                               <div className="row between" style={{ gap: 6 }}>
-                                <span className="field-label">API Key（可选）</span>
+                                <span className="field-label">{t("API Key（可选）", "API key (optional)")}</span>
                                 <span className="text-xs muted">
-                                  {omni?.custom_tts_key_masked ? `已保存 · ${omni.custom_tts_key_masked}` : "可留空"}
+                                  {omni?.custom_tts_key_masked ? fmt("已保存 · {0}", "Saved · {0}", omni.custom_tts_key_masked) : t("可留空", "Optional")}
                                 </span>
                               </div>
                               <div className="row nowrap" style={{ gap: 6 }}>
@@ -3003,7 +2980,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   disabled={omniBusy || readOnly || demoMode}
                                   value={customKeyDraft}
                                   onChange={(e) => setCustomKeyDraft(e.target.value)}
-                                  placeholder="Bearer Token（可选）"
+                                  placeholder={t("Bearer Token（可选）", "Bearer token (optional)")}
                                   autoComplete="off"
                                   spellCheck={false}
                                 />
@@ -3011,7 +2988,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   type="button"
                                   className="btn btn-sm btn-subtle btn-icon"
                                   onClick={() => setShowCustomKey((v) => !v)}
-                                  title={showCustomKey ? "隐藏密钥" : "显示密钥"}
+                                  title={showCustomKey ? t("隐藏密钥", "Hide key") : t("显示密钥", "Show key")}
                                 >
                                   <Icon name={showCustomKey ? "eyeOff" : "eye"} size={14} />
                                 </button>
@@ -3021,7 +2998,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           <div className="form-grid-2">
                             <div className="field" style={{ gap: 6 }}>
-                              <span className="field-label">模型</span>
+                              <span className="field-label">{t("模型", "Model")}</span>
                               <input
                                 type="text"
                                 className="mono"
@@ -3032,7 +3009,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               />
                             </div>
                             <div className="field" style={{ gap: 6 }}>
-                              <span className="field-label">音频格式</span>
+                              <span className="field-label">{t("音频格式", "Audio format")}</span>
                               <select
                                 disabled={omniBusy || readOnly || demoMode}
                                 value={customFormatDraft}
@@ -3061,9 +3038,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 className="btn btn-sm btn-primary"
                                 disabled={omniBusy || readOnly || demoMode || !customUrlDraft.trim()}
                                 onClick={() => void handleSaveCustomTemplate()}
-                              >
-                                保存自定义端点
-                              </button>
+                              >{t("保存自定义端点", "Save custom endpoint")}</button>
                             </div>
                           </div>
                         </>
@@ -3074,9 +3049,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {/* Shared Preview / Audition row */}
                       <div className="field" style={{ gap: 6 }}>
                         <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
-                          <span className="field-label">试听</span>
+                          <span className="field-label">{t("试听", "Preview")}</span>
                           <span className="text-xs muted">
-                            {connected ? "Beni 扬声器" : "本机预览"}
+                            {connected ? t("Beni 扬声器", "Beni speaker") : t("本机预览", "Local preview")}
                           </span>
                         </div>
                         <div className="row nowrap" style={{ gap: 8 }}>
@@ -3100,7 +3075,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             onClick={() => void handleAudition()}
                           >
                             <Icon name="volume" size={14} />
-                            {auditioningKey ? "合成中…" : "试听"}
+                            {auditioningKey ? t("合成中…", "Synthesizing…") : t("试听", "Preview")}
                           </button>
                         </div>
                       </div>
@@ -3111,23 +3086,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="volume-row">
                     <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
                       <div className="row" style={{ gap: 8 }}>
-                        <span className="field-label">Beni 扬声器音量</span>
+                        <span className="field-label">{t("Beni 扬声器音量", "Beni speaker volume")}</span>
                         <span className="text-sm mono" style={{ fontWeight: 700, color: "var(--accent)" }}>
                           {speakerVolumeDraft === 0
-                            ? "静音 (0%)"
+                            ? t("静音 (0%)", "Mute (0%)")
                             : speakerVolumeDraft > 100
-                              ? `${speakerVolumeDraft}% 增强`
+                              ? fmt("{0}% 增强", "{0}% boosted", speakerVolumeDraft)
                               : `${speakerVolumeDraft}%`}
                         </span>
                       </div>
                       <div className="row" style={{ gap: 5, flexWrap: "wrap" }}>
                         {(
                           [
-                            { pct: 0, label: "静音" },
-                            { pct: 40, label: "轻声" },
-                            { pct: 70, label: "适中" },
-                            { pct: 100, label: "标准" },
-                            { pct: 130, label: "大声" },
+                            { pct: 0, label: t("静音", "Mute") },
+                            { pct: 40, label: t("轻声", "Quiet") },
+                            { pct: 70, label: t("适中", "Moderate") },
+                            { pct: 100, label: t("标准", "Standard") },
+                            { pct: 130, label: t("大声", "Loud") },
                           ] as const
                         ).map((p) => (
                           <button
@@ -3147,7 +3122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <input
                       type="range"
-                      aria-label="Beni 扬声器音量"
+                      aria-label={t("Beni 扬声器音量", "Beni speaker volume")}
                       min={0}
                       max={150}
                       step={5}
@@ -3179,10 +3154,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <>
                   <div className="field" style={{ gap: 6 }}>
                     <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
-                      <span className="field-label">机器人称呼</span>
-                      <span className="text-xs muted">
-                        自动注入系统提示词 · ASR 词表 · 离线声学唤醒
-                      </span>
+                      <span className="field-label">{t("机器人称呼", "Robot name")}</span>
+                      <span className="text-xs muted">{t("自动注入系统提示词 · ASR 词表 · 离线声学唤醒", "Applied to the system prompt, ASR vocabulary, and offline wake detection")}</span>
                     </div>
                     <div className="row" style={{ gap: 8 }}>
                       <input
@@ -3200,16 +3173,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }}
                         style={{ maxWidth: 260 }}
                       />
-                      <span className="text-xs muted">
-                        默认 <strong className="mono">Beni</strong>，可改为中文或英文昵称（如「团子」「Momo」）
-                      </span>
+                      <span className="text-xs muted">{t("默认 ", "Default ")}<strong className="mono">Beni</strong>{t("，可改为中文或英文昵称（如「团子」「Momo」）", ". Choose a Chinese or English nickname, such as Tuanzi or Momo.")}</span>
                     </div>
                   </div>
 
                   <div className="field" style={{ gap: 8 }}>
                     <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
                       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                        <span className="field-label">人设全文</span>
+                        <span className="field-label">{t("人设全文", "Personality text")}</span>
                         {!isNativeApp() && (
                           <span className="text-xs mono muted settings-path-chip" title={soulMeta?.path || "SOUL.md"}>
                             {soulMeta?.path || "SOUL.md"}
@@ -3219,17 +3190,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="row" style={{ gap: 8 }}>
                         <span className="text-xs muted">
                           {soulDirty
-                            ? "有未保存修改"
+                            ? t("有未保存修改", "Unsaved changes")
                             : soulMeta?.is_customized
-                              ? "已自定义"
-                              : "内置默认"}
+                              ? t("已自定义", "Custom")
+                              : t("内置默认", "Built-in default")}
                           {" · "}
-                          {soulDraft.length} 字
-                        </span>
+                          {soulDraft.length}{t(" 字", "  characters")}</span>
                       </div>
                     </div>
                     <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                      <span className="text-xs muted">预置人设模板：</span>
+                      <span className="text-xs muted">{t("预置人设模板：", "Personality presets")}</span>
                       {SOUL_PRESETS.map((preset) => {
                         const matched = soulDraft.trim() === preset.content.trim();
                         return (
@@ -3242,8 +3212,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               setSoulDraft(preset.content);
                               setFeedback({
                                 tone: "ok",
-                                title: `已载入预置人设「${preset.label}」`,
-                                detail: "可继续按需微调文本，点击下方「保存并热生效」即可写入 SOUL.md。",
+                                title: fmt("已载入预置人设「{0}」", "Loaded personality preset “{0}”", preset.label),
+                                detail: t("可继续按需微调文本，点击下方「保存并热生效」即可写入 SOUL.md。", "Edit the text, then choose Save and apply to write it to SOUL.md."),
                               });
                             }}
                           >
@@ -3260,7 +3230,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={soulDraft}
                       disabled={readOnly || soulBusy}
                       onChange={(e) => setSoulDraft(e.target.value)}
-                      placeholder="# SOUL.md — 人设与相处默契"
+                      placeholder={t("# SOUL.md — 人设与相处默契", "# SOUL.md — Personality and interaction")}
                       style={{
                         width: "100%",
                         minHeight: 290,
@@ -3271,7 +3241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         padding: "12px 14px",
                       }}
                     />
-                    <span className="text-xs muted">上方称呼会自动注入，正文只需描述性格与相处方式；保存后立即热生效。</span>
+                    <span className="text-xs muted">{t("上方称呼会自动注入，正文只需描述性格与相处方式；保存后立即热生效。", "The name above is added automatically. Describe the personality and interaction style here. Changes apply when saved.")}</span>
                   </div>
 
                   {feedback && (
@@ -3290,9 +3260,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       disabled={readOnly || soulBusy}
                       onClick={() => void handleResetSoul()}
                     >
-                      <Icon name="refresh" size={13} />
-                      恢复默认 SOUL.md
-                    </button>
+                      <Icon name="refresh" size={13} />{t("恢复默认 SOUL.md", "Restore default SOUL.md")}</button>
                     <div className="row" style={{ gap: 8 }}>
                       <button
                         type="button"
@@ -3305,9 +3273,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                           setFeedback(null);
                         }}
-                      >
-                        撤销改动
-                      </button>
+                      >{t("撤销改动", "Discard edits")}</button>
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
@@ -3315,7 +3281,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => void handleSaveSoul()}
                       >
                         <Icon name="check" size={13} />
-                        {soulBusy ? "保存中…" : "保存并热生效"}
+                        {soulBusy ? t("保存中…", "Saving…") : t("保存并热生效", "Save and apply")}
                       </button>
                     </div>
                   </div>
@@ -3327,16 +3293,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {renderAsrProviderSection()}
 
                   <div className="row between" style={{ gap: 10 }}>
-                    <span className="field-label">语音触发模式</span>
+                    <span className="field-label">{t("语音触发模式", "Voice activation")}</span>
                     <Segmented<WakeMode>
                       compact
-                      ariaLabel="语音触发模式"
+                      ariaLabel={t("语音触发模式", "Voice activation")}
                       value={wakeModeDraft}
                       onChange={setWakeModeDraft}
                       options={[
-                        { value: "wake_word", label: "唤醒词触发（推荐）" },
-                        { value: "continuous", label: "全免提连续对话" },
-                        { value: "manual", label: "仅手动按键" },
+                        { value: "wake_word", label: t("唤醒词触发（推荐）", "Wake word (recommended)") },
+                        { value: "continuous", label: t("全免提连续对话", "Continuous hands-free") },
+                        { value: "manual", label: t("仅手动按键", "Push to talk only") },
                       ]}
                     />
                   </div>
@@ -3346,34 +3312,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
                       <div style={{ minWidth: 0 }}>
                         <div className="enroll-title">
-                          <StatusDot tone={omni?.kws?.kws_ready || hasSystemVoice ? "ok" : "warn"} />
-                          离线双阶段唤醒引擎
-                          <span className="text-xs muted mono">
+                          <StatusDot tone={omni?.kws?.kws_ready || hasSystemVoice ? "ok" : "warn"} />{t("离线双阶段唤醒引擎", "Two-stage offline wake detection")}<span className="text-xs muted mono">
                             {omni?.kws?.kws_ready
                               ? hasSystemVoice
-                                ? "Sherpa-ONNX + Apple Neural 离线核验"
+                                ? t("Sherpa-ONNX + Apple Neural 离线核验", "Sherpa-ONNX + offline Apple Neural verification")
                                 : "Sherpa-ONNX zh-en"
                               : hasSystemVoice
-                                ? "Apple Neural 离线核验"
-                                : "ASR 文本回退"}
+                                ? t("Apple Neural 离线核验", "Offline Apple Neural verification")
+                                : t("ASR 文本回退", "ASR text fallback")}
                           </span>
                           {omni?.kws?.neural_vad_ready && (
-                            <span className="text-xs muted mono">· Silero 神经 VAD</span>
+                            <span className="text-xs muted mono">{t("· Silero 神经 VAD", "· Silero neural VAD")}</span>
                           )}
                         </div>
                         <div className="text-sm muted">
                           {omni?.kws?.kws_ready || hasSystemVoice
-                            ? `当前称呼「${omni?.robot_name || "Beni"}」，待机全程本地两阶段离线唤醒（零云端 ASR 消耗，兼容多口音与自定义称呼）。`
-                            : "未检测到离线唤醒引擎，当前自动回退为云端 ASR 文本唤醒。"}
+                            ? fmt("当前称呼「{0}」，待机全程本地两阶段离线唤醒（零云端 ASR 消耗，兼容多口音与自定义称呼）。", "Current name: “{0}”. Two-stage detection runs locally on standby, supports accents and custom names, and uses no cloud ASR.", omni?.robot_name || "Beni")
+                            : t("未检测到离线唤醒引擎，当前自动回退为云端 ASR 文本唤醒。", "No offline wake engine detected. Using cloud ASR to recognize wake words.")}
                         </div>
                       </div>
                       <button
                         type="button"
                         className="btn btn-sm btn-subtle"
                         onClick={() => setSection("soul")}
-                      >
-                        修改称呼
-                      </button>
+                      >{t("修改称呼", "Change name")}</button>
                     </div>
                     {omni?.kws?.active_keywords && omni.kws.active_keywords.length > 0 && (
                       <div className="enroll-chips" style={{ marginTop: 6 }}>
@@ -3390,13 +3352,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="enroll-box">
                     <div className="row between" style={{ gap: 10 }}>
                       <div style={{ minWidth: 0 }}>
-                        <div className="enroll-title">
-                          录制唤醒词
-                          <span className="text-xs muted mono">{wakeTemplates.length}/6</span>
+                        <div className="enroll-title">{t("录制唤醒词", "Record wake word")}<span className="text-xs muted mono">{wakeTemplates.length}/6</span>
                         </div>
-                        <div className="text-sm muted">
-                          念 2～3 遍「Hey Beni / 班尼」提升命中率。
-                        </div>
+                        <div className="text-sm muted">{t("念 2～3 遍「Hey Beni / 班尼」提升命中率。", "Say “Hey Beni” two or three times to improve recognition.")}</div>
                       </div>
                       <div className="row" style={{ gap: 6, flex: "none" }}>
                         <button
@@ -3406,7 +3364,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={() => void handleEnrollWakeSample()}
                         >
                           <Icon name="mic" size={13} />
-                          {enrolling ? "请念唤醒词…" : "录制样本"}
+                          {enrolling ? t("请念唤醒词…", "Say the wake word…") : t("录制样本", "Record sample")}
                         </button>
                         {wakeTemplates.length > 0 && (
                           <button
@@ -3414,9 +3372,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className="btn btn-sm btn-ghost"
                             disabled={enrolling}
                             onClick={handleClearWakeTemplates}
-                          >
-                            清空
-                          </button>
+                          >{t("清空", "Clear")}</button>
                         )}
                       </div>
                     </div>
@@ -3424,7 +3380,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {enrolling && (
                       <div className="enroll-live">
                         <StatusDot tone="accent" />
-                        <span className="text-sm">正在收音（说完自动结束，最长 2.4 秒）…</span>
+                        <span className="text-sm">{t("正在收音（说完自动结束，最长 2.4 秒）…", "Listening… Recording ends when you stop speaking or after 2.4 seconds.")}</span>
                         <span className="hf-meter wide" style={{ color: "var(--accent)" }} aria-hidden="true">
                           <span
                             className="hf-meter-fill"
@@ -3444,7 +3400,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <button
                               type="button"
                               className="enroll-chip-del"
-                              aria-label={`删除样本 ${tpl.label}`}
+                              aria-label={fmt("删除样本 {0}", "Delete sample {0}", tpl.label)}
                               onClick={() => handleDeleteWakeTemplate(tpl.id)}
                             >
                               ×
@@ -3473,17 +3429,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="form-grid-2">
                     <div className="field">
-                      <span className="field-label">唤醒词（逗号分隔）</span>
+                      <span className="field-label">{t("唤醒词（逗号分隔）", "Wake words (comma-separated)")}</span>
                       <input
                         type="text"
                         disabled={readOnly || demoMode}
                         value={wakeWordsDraft}
                         onChange={(e) => setWakeWordsDraft(e.target.value)}
-                        placeholder="Beni, 班尼, Hey Beni, Hi Beni"
+                        placeholder={t("Beni, 班尼, Hey Beni, Hi Beni", "Beni, Hey Beni, Hi Beni")}
                       />
                     </div>
                     <div className="field">
-                      <span className="field-label">连续对话窗口（秒）</span>
+                      <span className="field-label">{t("连续对话窗口（秒）", "Follow-up window (seconds)")}</span>
                       <input
                         type="number"
                         min={3}
@@ -3496,23 +3452,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <div className="field">
-                    <span className="field-label">唤醒应答语（留空只播提示音）</span>
+                    <span className="field-label">{t("唤醒应答语（留空只播提示音）", "Wake response (leave blank for a chime only)")}</span>
                     <input
                       type="text"
                       disabled={readOnly || demoMode}
                       value={wakeReplyDraft}
                       onChange={(e) => setWakeReplyDraft(e.target.value)}
-                      placeholder="留空最快，或填「在」"
+                      placeholder={t("留空最快，或填「在」", "Leave blank for the fastest response, or enter “I'm here”")}
                     />
                   </div>
 
                   <div className="voice-range-grid">
                     <div className="field">
                       <div className="row between">
-                        <span className="field-label">收音灵敏度（VAD 阈值）</span>
+                        <span className="field-label">{t("收音灵敏度（VAD 阈值）", "Microphone sensitivity (VAD threshold)")}</span>
                         <span className="text-sm mono muted">
-                          {vadThresholdDraft.toFixed(3)}（越小越灵敏）
-                        </span>
+                          {vadThresholdDraft.toFixed(3)}{t("（越小越灵敏）", " (lower is more sensitive)")}</span>
                       </div>
                       <input
                         type="range"
@@ -3526,7 +3481,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <div className="field">
                       <div className="row between">
-                        <span className="field-label">说话停顿断句时长</span>
+                        <span className="field-label">{t("说话停顿断句时长", "Pause before ending an utterance")}</span>
                         <span className="text-sm mono muted">{Math.round(vadSilenceDraft)} ms</span>
                       </div>
                       <input
@@ -3545,44 +3500,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Toggle
                       on={speechBodySway}
                       disabled={readOnly || demoMode || swayBusy}
-                      label="说话时全身律动"
-                      title="站立说话时随语音节奏轻微律动，关闭则保持静止"
+                      label={t("说话时全身律动", "Move while speaking")}
+                      title={t("站立说话时随语音节奏轻微律动，关闭则保持静止", "Beni sways gently when standing and speaking. Turn off to keep Beni still.")}
                       onToggle={handleToggleSpeechBodySway}
                     />
                   </div>
 
-                  <label className="row between">
-                    实时语音插话
-                    <select
+                  <label className="row between">{t("实时语音插话", "Speech interruption")}<select
                       value={barge}
                       disabled={readOnly || demoMode}
                       onChange={(e) => setBarge(e.target.value as OmniPublicStatus["barge_in_mode"])}
                     >
-                      <option value="on">开启 · 检测到人声时打断</option>
-                      <option value="shadow">观察 · 仅记录插话</option>
-                      <option value="off">关闭 · 半双工监听</option>
+                      <option value="on">{t("开启 · 检测到人声时打断", "On · Detect spoken interruptions")}</option>
+                      <option value="shadow">{t("观察 · 仅记录插话", "Observe · Log interruptions only")}</option>
+                      <option value="off">{t("关闭 · 半双工监听", "Off · Half-duplex listening")}</option>
                     </select>
                   </label>
-                  <section aria-label="信号处理回声消除实时遥测">
-                    <strong>信号处理回声消除 (AEC)</strong>
+                  <section aria-label={t("信号处理回声消除实时遥测", "Live acoustic echo cancellation telemetry")}>
+                    <strong>{t("信号处理回声消除 (AEC)", "Acoustic echo cancellation (AEC)")}</strong>
                     <p className="text-sm muted">
                       {aecTelemetry
                         ? [
-                            { full_duplex: "全双工", shadow: "观察", half_duplex: "半双工" }[
+                            { full_duplex: t("全双工", "Full duplex"), shadow: t("观察", "Observe"), half_duplex: t("半双工", "Half duplex") }[
                               aecTelemetry.aec_mode
                             ],
                             aecTelemetry.delay_locked
-                              ? `时延 τ ${aecTelemetry.delay_ms.toFixed(1)} ms`
-                              : "时延未锁定",
-                            `漂移 ${aecTelemetry.drift_ppm.toFixed(0)} ppm`,
+                              ? fmt("时延 τ {0} ms", "Delay τ {0} ms", aecTelemetry.delay_ms.toFixed(1))
+                              : t("时延未锁定", "Delay unlocked"),
+                            fmt("漂移 {0} ppm", "Drift {0} ppm", aecTelemetry.drift_ppm.toFixed(0)),
                             `ERLE ${aecTelemetry.erle_db.toFixed(1)} dB`,
                             ...(typeof aecTelemetry.suppression_db === "number"
-                              ? [`抑制 ${aecTelemetry.suppression_db.toFixed(1)} dB`]
+                              ? [fmt("抑制 {0} dB", "Suppression {0} dB", aecTelemetry.suppression_db.toFixed(1))]
                               : []),
                             `DTD ${aecTelemetry.dtd_state}`,
-                            `插话 ${aecTelemetry.barge_in_count} 次`,
+                            fmt("插话 {0} 次", "Interruptions: {0} times", aecTelemetry.barge_in_count),
                           ].join(" · ")
-                        : "开启免提后显示实时遥测"}
+                        : t("开启免提后显示实时遥测", "Turn on hands-free listening to see live telemetry")}
                     </p>
                     <button
                       className="btn"
@@ -3594,30 +3547,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             role,
                             body: { session: aecTelemetry?.session },
                           });
-                          notify("已开始录制，30 秒后保存到 captures/");
+                          notify(t("已开始录制，30 秒后保存到 captures/", "Recording started. The file will be saved to captures/ after 30 seconds."));
                         } catch (e) {
                           notify((e as Error).message);
                         }
                       }}
-                    >
-                      录制 30s 三轨诊断 WAV
-                    </button>
+                    >{t("录制 30s 三轨诊断 WAV", "Record a 30-second, three-track diagnostic WAV")}</button>
                   </section>
                   <div className="row between">
                     <Toggle
                       on={muteWhileSpeakingDraft}
                       disabled={readOnly || demoMode}
-                      label="HTTP 回退时，播报期间静音"
+                      label={t("HTTP 回退时，播报期间静音", "Mute input during playback in HTTP fallback")}
                       onToggle={() => setMuteWhileSpeakingDraft((v) => !v)}
                     />
                   </div>
 
                   <details className="settings-hint-fold">
-                    <summary>为什么使用本机/外接麦克风收音？</summary>
-                    <p className="text-sm muted">
-                      MONDO Beni 官方 SDK
-                      仅提供主机→机身扬声器的单向音频通道（机身麦克风只上报音量电平，不上行原始音频）。开启顶部「免提唤醒」后，浏览器会用本机或外接麦常驻检测人声，全双工模式通过播报参考信号识别人声插话。
-                    </p>
+                    <summary>{t("为什么使用本机/外接麦克风收音？", "Why use a local or external microphone?")}</summary>
+                    <p className="text-sm muted">{t("MONDO Beni 官方 SDK 仅提供主机→机身扬声器的单向音频通道（机身麦克风只上报音量电平，不上行原始音频）。开启顶部「免提唤醒」后，浏览器会用本机或外接麦常驻检测人声，全双工模式通过播报参考信号识别人声插话。", "The MONDO Beni SDK streams audio from the host to Beni’s speaker. Its onboard microphone reports levels only. When hands-free listening is on, the browser listens through your local or external microphone. Full-duplex mode uses a playback reference to distinguish interruptions from echo.")}</p>
                   </details>
                 </>
               ) : section === "dsh" ? (
@@ -3626,7 +3574,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="dsh-diag-strip">
                     <div className="dsh-diag-cell">
-                      <span className="muted text-sm">运行状态</span>
+                      <span className="muted text-sm">{t("运行状态", "Runtime status")}</span>
                       <strong className="hw-item">
                         <StatusDot
                           tone={
@@ -3639,20 +3587,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   : "neutral"
                           }
                         />
-                        {dshStatus?.state ?? "未检测"}
+                        {dshStatus?.state ?? t("未检测", "Not detected")}
                         {dshStatus?.dsh_version ? ` · v${dshStatus.dsh_version}` : ""}
                       </strong>
                     </div>
                     <div className="dsh-diag-cell">
-                      <span className="muted text-sm">主页面控制台桥接</span>
-                      <strong>{dshStatus?.console_ready ? "已就绪" : "等待中"}</strong>
+                      <span className="muted text-sm">{t("主页面控制台桥接", "Dashboard console bridge")}</span>
+                      <strong>{dshStatus?.console_ready ? t("已就绪", "Ready") : t("等待中", "Waiting")}</strong>
                     </div>
                     <div className="dsh-diag-cell">
                       <span className="muted text-sm">BodyProtocol 2.1 UDS</span>
                       <strong>
                         {(dshStatus?.uds_clients?.length ?? 0) > 0
-                          ? `已桥接 (${dshStatus!.uds_clients.length})`
-                          : "暂无客户端"}
+                          ? fmt("已桥接 ({0})", "Connected ({0})", dshStatus!.uds_clients.length)
+                          : t("暂无客户端", "No clients")}
                       </strong>
                     </div>
                   </div>
@@ -3660,9 +3608,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {dshStatus?.mode === "embedded" ? (
                     <div className="notice ok" style={{ padding: "8px 12px" }}>
                       <div>
-                        <strong>已启用本机内嵌 DeepSeek Harness</strong>
-                        保存上方密钥后即自动生效，无需额外启动外部服务。
-                      </div>
+                        <strong>{t("已启用本机内嵌 DeepSeek Harness", "Embedded DeepSeek Harness enabled")}</strong>{t("保存上方密钥后即自动生效，无需额外启动外部服务。", "Save the key above to apply it. The embedded runtime starts locally.")}</div>
                     </div>
                   ) : (
                     <div className="form-grid-2">
@@ -3677,7 +3623,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         />
                       </div>
                       <div className="field">
-                        <span className="field-label">回环监听端口</span>
+                        <span className="field-label">{t("回环监听端口", "Loopback port")}</span>
                         <input
                           type="number"
                           disabled={readOnly || demoMode}
@@ -3702,9 +3648,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               className="btn btn-sm btn-danger-soft"
                               disabled={dshBusy || readOnly}
                               onClick={() => void handleDshStop()}
-                            >
-                              停止 DSH
-                            </button>
+                            >{t("停止 DSH", "Stop DSH")}</button>
                           )}
                           <button
                             type="button"
@@ -3712,7 +3656,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             disabled={dshBusy || readOnly || demoMode || !dshStatus?.dsh_available}
                             onClick={() => void handleDshStart(dshStatus?.state === "running")}
                           >
-                            {dshBusy ? "处理中…" : dshStatus?.state === "running" ? "应用并重启 DSH" : "启动 DSH"}
+                            {dshBusy ? t("处理中…", "Working…") : dshStatus?.state === "running" ? t("应用并重启 DSH", "Apply and restart DSH") : t("启动 DSH", "Start DSH")}
                           </button>
                         </div>
                       )}
@@ -3722,7 +3666,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="sheet-divider" />
 
                   <div className="field">
-                    <span className="field-label">外部 DSH Web 地址（可选，留空使用本机托管）</span>
+                    <span className="field-label">{t("外部 DSH Web 地址（可选，留空使用本机托管）", "External DSH web URL (leave blank for local hosting)")}</span>
                     <div className="row nowrap">
                       <input
                         type="text"
@@ -3737,44 +3681,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="btn btn-sm btn-subtle"
                         disabled={dshBusy || readOnly || !dshExternal.trim()}
                         onClick={() => void handleDshExternal(dshExternal)}
-                      >
-                        接入
-                      </button>
+                      >{t("接入", "Connect")}</button>
                       {dshStatus?.external_url && (
                         <button
                           type="button"
                           className="btn btn-sm btn-ghost"
                           disabled={dshBusy || readOnly}
                           onClick={() => void handleDshExternal("")}
-                        >
-                          清除
-                        </button>
+                        >{t("清除", "Clear")}</button>
                       )}
                     </div>
                   </div>
 
                   <div className="field">
                     <div className="row between" style={{ flexWrap: "wrap", gap: 6 }}>
-                      <span className="field-label">DSH 运行日志（launch token 已自动脱敏）</span>
+                      <span className="field-label">{t("DSH 运行日志（launch token 已自动脱敏）", "DSH runtime logs (launch token redacted)")}</span>
                       <span className="text-sm muted mono settings-path-chip">
                         {dshStatus?.mode === "embedded"
-                          ? `内嵌运行时 v${dshStatus.dsh_version ?? "0.2.2-rc.5"}`
-                          : dshStatus?.dsh_bin ?? "未检测到本机 dsh"}
+                          ? fmt("内嵌运行时 v{0}", "Embedded runtime v{0}", dshStatus.dsh_version ?? "0.2.2-rc.5")
+                          : dshStatus?.dsh_bin ?? t("未检测到本机 dsh", "Local dsh executable not found")}
                       </span>
                     </div>
                     <pre className="dsh-logs">
                       {(dshStatus?.recent_logs ?? []).length > 0
                         ? dshStatus!.recent_logs.join("\n")
-                        : "暂无日志输出。"}
+                        : t("暂无日志输出。", "No log output yet.")}
                     </pre>
                   </div>
 
                   <details className="settings-hint-fold">
-                    <summary>进阶：语音对话架构与后台执行模型（{activeArchMeta.title} · {omni?.worker_model ?? "deepseek-flash"}）</summary>
+                    <summary>{t("进阶：语音对话架构与后台执行模型（", "Advanced speech architecture and background model (")}{activeArchMeta.title} · {omni?.worker_model ?? "deepseek-flash"}）</summary>
                     <div className="col-stack" style={{ gap: 12, marginTop: 10 }}>
                       <div className="field" style={{ gap: 8 }}>
-                        <span className="field-label">语音对话架构</span>
-                        <div className="arch-grid" role="radiogroup" aria-label="语音大脑架构">
+                        <span className="field-label">{t("语音对话架构", "Voice conversation architecture")}</span>
+                        <div className="arch-grid" role="radiogroup" aria-label={t("语音大脑架构", "Voice model architecture")}>
                           {VOICE_ARCH_CARDS.map((card) => {
                             const selected = voiceArch === card.id;
                             return (
@@ -3812,7 +3752,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {voiceArch !== "asr_worker_tts" && (
                           <label className="arch-model-cell">
                             <span className="field-label">
-                              {voiceArch === "layered" ? "前台实时语音模型" : "端到端实时模型"}
+                              {voiceArch === "layered" ? t("前台实时语音模型", "Foreground realtime speech model") : t("端到端实时模型", "End-to-end realtime model")}
                             </span>
                             <select
                               disabled={omniBusy || readOnly || demoMode}
@@ -3830,7 +3770,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                         {voiceArch !== "omni_direct" && (
                           <label className="arch-model-cell">
-                            <span className="field-label">后台执行大脑（DSH Worker）</span>
+                            <span className="field-label">{t("后台执行大脑（DSH Worker）", "Background model (DSH worker)")}</span>
                             <select
                               disabled={omniBusy || readOnly || demoMode}
                               value={`${omni?.worker_provider ?? "deepseek-official"}::${omni?.worker_model ?? "deepseek-flash"}`}
@@ -3852,7 +3792,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                         {voiceArch !== "omni_direct" && (
                           <label className="arch-model-cell">
-                            <span className="field-label">思考强度（Reasoning Effort）</span>
+                            <span className="field-label">{t("思考强度（Reasoning Effort）", "Reasoning effort")}</span>
                             <select
                               disabled={omniBusy || readOnly || demoMode}
                               value={omni?.worker_reasoning_effort ?? "low"}
@@ -3871,8 +3811,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </label>
                         )}
                       </div>
-                      <div className="text-xs muted mono">
-                        当前链路：{activeArchMeta.title} · Worker {omni?.worker_model ?? "deepseek-flash"} ({activeEffortMeta.id}) → TTS {TTS_PROVIDER_LABEL[activeTtsProvider]}
+                      <div className="text-xs muted mono">{t("当前链路：", "Active pipeline: ")}{activeArchMeta.title} · Worker {omni?.worker_model ?? "deepseek-flash"} ({activeEffortMeta.id}) → TTS {TTS_PROVIDER_LABEL[activeTtsProvider]}
                       </div>
                     </div>
                   </details>
@@ -3890,7 +3829,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <>
                   <div className="dsh-diag-grid">
                     <div className="dsh-diag-cell">
-                      <span className="muted text-sm">DDS 桥接状态</span>
+                      <span className="muted text-sm">{t("DDS 桥接状态", "DDS bridge status")}</span>
                       <strong className="row" style={{ gap: 6 }}>
                         <StatusDot
                           tone={
@@ -3902,20 +3841,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         />
                         {ros2Status?.state === "running"
-                          ? "运行中"
+                          ? t("运行中", "Running")
                           : ros2Status?.state === "error"
-                            ? "异常"
-                            : "未启动"}
+                            ? t("异常", "Error")
+                            : t("未启动", "Stopped")}
                       </strong>
                     </div>
                     <div className="dsh-diag-cell">
-                      <span className="muted text-sm">ROS 2 节点全名</span>
+                      <span className="muted text-sm">{t("ROS 2 节点全名", "Full ROS 2 node name")}</span>
                       <strong className="mono">
                         {ros2Status?.monitor.node_fqn ?? "/beni/beni_ros2_bridge"}
                       </strong>
                     </div>
                     <div className="dsh-diag-cell">
-                      <span className="muted text-sm">发布 / 接收计数</span>
+                      <span className="muted text-sm">{t("发布 / 接收计数", "Published / received")}</span>
                       <strong className="mono">
                         {ros2Status?.monitor.published_messages ?? 0} TX ·{" "}
                         {ros2Status?.monitor.received_commands ?? 0} RX
@@ -3927,8 +3866,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Toggle
                       on={ros2AutoStart}
                       disabled={readOnly || demoMode}
-                      label="守护进程启动时自动开启 ROS 2 桥接"
-                      title="开启后每次启动 beni-daemon 会自动拉起内置 RTPS/DDS 节点"
+                      label={t("守护进程启动时自动开启 ROS 2 桥接", "Start the ROS 2 bridge with the daemon")}
+                      title={t("开启后每次启动 beni-daemon 会自动拉起内置 RTPS/DDS 节点", "Launch the built-in RTPS/DDS node each time beni-daemon starts")}
                       onToggle={() => setRos2AutoStart((v) => !v)}
                     />
                     <div className="row" style={{ gap: 8 }}>
@@ -3938,9 +3877,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="btn btn-sm btn-danger-soft"
                           disabled={ros2Busy || readOnly || demoMode}
                           onClick={() => void handleRos2Stop()}
-                        >
-                          停止桥接
-                        </button>
+                        >{t("停止桥接", "Stop bridge")}</button>
                       )}
                       <button
                         type="button"
@@ -3950,10 +3887,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <Icon name="play" size={13} />
                         {ros2Busy
-                          ? "处理中…"
+                          ? t("处理中…", "Working…")
                           : ros2Status?.state === "running"
-                            ? "应用并重启桥接"
-                            : "一键启动 ROS 2 桥接"}
+                            ? t("应用并重启桥接", "Apply and restart bridge")
+                            : t("一键启动 ROS 2 桥接", "Start ROS 2 bridge")}
                       </button>
                     </div>
                   </div>
@@ -3961,8 +3898,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {ros2Status?.last_error && (
                     <div className="notice danger">
                       <div>
-                        <strong>最近异常</strong>
-                        {ros2Status.last_error}
+                        <strong>{t("最近异常", "Latest error")}</strong>
+                        {displayDaemonError(ros2Status.last_error)}
                       </div>
                     </div>
                   )}
@@ -3983,7 +3920,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="field">
-                      <span className="field-label">话题命名空间（Namespace）</span>
+                      <span className="field-label">{t("话题命名空间（Namespace）", "Topic namespace")}</span>
                       <input
                         type="text"
                         className="mono"
@@ -3994,7 +3931,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="field">
-                      <span className="field-label">节点名称（Node Name）</span>
+                      <span className="field-label">{t("节点名称（Node Name）", "Node name")}</span>
                       <input
                         type="text"
                         className="mono"
@@ -4005,7 +3942,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="field">
-                      <span className="field-label">相机图像上限帧率（FPS）</span>
+                      <span className="field-label">{t("相机图像上限帧率（FPS）", "Maximum camera frame rate (FPS)")}</span>
                       <input
                         type="number"
                         min={0.5}
@@ -4018,7 +3955,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="field">
-                      <span className="field-label">cmd_vel 最大线速度映射（m/s）</span>
+                      <span className="field-label">{t("cmd_vel 最大线速度映射（m/s）", "Maximum cmd_vel linear speed (m/s)")}</span>
                       <input
                         type="number"
                         min={0.1}
@@ -4031,7 +3968,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="field">
-                      <span className="field-label">cmd_vel 最大角速度映射（rad/s）</span>
+                      <span className="field-label">{t("cmd_vel 最大角速度映射（rad/s）", "Maximum cmd_vel angular speed (rad/s)")}</span>
                       <input
                         type="number"
                         min={0.2}
@@ -4049,15 +3986,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Toggle
                       on={ros2PubCam}
                       disabled={readOnly || demoMode}
-                      label="发布主摄 CompressedImage"
-                      title="转发主摄 JPEG 到 <ns>/camera/main/image_raw/compressed"
+                      label={t("发布主摄 CompressedImage", "Publish main camera CompressedImage")}
+                      title={t("转发主摄 JPEG 到 <ns>/camera/main/image_raw/compressed", "Forward main camera JPEGs to <ns>/camera/main/image_raw/compressed")}
                       onToggle={() => setRos2PubCam((v) => !v)}
                     />
                     <Toggle
                       on={ros2PubStereo}
                       disabled={readOnly || demoMode}
-                      label="发布双目 CompressedImage"
-                      title="转发双目 JPEG 到 <ns>/camera/stereo/image_raw/compressed"
+                      label={t("发布双目 CompressedImage", "Publish stereo CompressedImage")}
+                      title={t("转发双目 JPEG 到 <ns>/camera/stereo/image_raw/compressed", "Forward stereo JPEGs to <ns>/camera/stereo/image_raw/compressed")}
                       onToggle={() => setRos2PubStereo((v) => !v)}
                     />
                   </div>
@@ -4066,7 +4003,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="field">
                     <div className="row between" style={{ flexWrap: "wrap", gap: 6 }}>
-                      <span className="field-label">终端快速互通命令（ROS 2 Humble / Jazzy）</span>
+                      <span className="field-label">{t("终端快速互通命令（ROS 2 Humble / Jazzy）", "ROS 2 Humble / Jazzy terminal commands")}</span>
                       {!isNativeApp() && (
                         <span className="text-sm muted mono settings-path-chip">
                           {ros2Status?.config_path ?? "secrets/ros2_config.json"}
@@ -4096,7 +4033,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                 <>
                   {demoMode && (
                     <div className="field">
-                      <span className="field-label">连接本机 beni-daemon 地址（当前为浏览器仿真模式）</span>
+                      <span className="field-label">{t("连接本机 beni-daemon 地址（当前为浏览器仿真模式）", "Local beni-daemon URL (using browser simulation)")}</span>
                       <div className="row nowrap">
                         <input
                           type="text"
@@ -4118,9 +4055,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                             onConnectDaemon(daemonUrl);
                             onClose();
                           }}
-                        >
-                          连接本机
-                        </button>
+                        >{t("连接本机", "Connect to local daemon")}</button>
                       </div>
                     </div>
                   )}
@@ -4130,7 +4065,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
                         <div className="row" style={{ gap: 7, minWidth: 0 }}>
                           <StatusDot tone="ok" />
-                          <strong style={{ fontSize: 13 }}>当前已连接机器人</strong>
+                          <strong style={{ fontSize: 13 }}>{t("当前已连接机器人", "Connected to robot")}</strong>
                           {robotAddr && <span className="mono text-xs muted">{robotAddr}</span>}
                         </div>
                         <button
@@ -4138,9 +4073,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                           className="btn btn-sm btn-danger-soft"
                           disabled={saving}
                           onClick={() => void handleDisconnect()}
-                        >
-                          断开连接
-                        </button>
+                        >{t("断开连接", "Disconnect")}</button>
                       </div>
                     </div>
                   )}
@@ -4148,19 +4081,19 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
                     <Segmented<InputTab>
                       compact
-                      ariaLabel="输入方式"
+                      ariaLabel={t("输入方式", "Entry method")}
                       value={inputTab}
                       onChange={setInputTab}
                       options={[
-                        { value: "form", label: "表单填写" },
-                        { value: "json", label: "一键粘贴 Mondo JSON" },
+                        { value: "form", label: t("表单填写", "Fill in form") },
+                        { value: "json", label: t("一键粘贴 Mondo JSON", "Paste Mondo JSON") },
                       ]}
                     />
                     {meta && (
                       <span className="hw-item text-sm muted" style={{ alignItems: "center" }}>
                         <StatusDot tone={meta.has_private_key ? "ok" : "warn"} />
                         {isNativeApp() ? (
-                          <span>{meta.has_private_key ? "已保存本机配对凭据" : "尚未保存配对凭据"}</span>
+                          <span>{meta.has_private_key ? t("已保存本机配对凭据", "Pairing credentials saved locally") : t("尚未保存配对凭据", "No pairing credentials saved")}</span>
                         ) : (
                           <span className="mono settings-path-chip">{meta.credentials_path}</span>
                         )}
@@ -4169,13 +4102,11 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   </div>
 
                   {loading ? (
-                    <div className="text-sm muted" style={{ padding: "24px 0", textAlign: "center" }}>
-                      正在读取本机凭据配置…
-                    </div>
+                    <div className="text-sm muted" style={{ padding: "24px 0", textAlign: "center" }}>{t("正在读取本机凭据配置…", "Reading local pairing settings…")}</div>
                   ) : inputTab === "json" ? (
                     <>
                       <div className="field">
-                        <span className="field-label">粘贴 Mondo App 导出的完整配对 JSON</span>
+                        <span className="field-label">{t("粘贴 Mondo App 导出的完整配对 JSON", "Paste the complete pairing JSON exported by the Mondo app")}</span>
                         <textarea
                           className="mono"
                           rows={8}
@@ -4191,17 +4122,17 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
 
                       <div className="form-grid-ip-port">
                         <div className="field">
-                          <span className="field-label">覆盖机器人 IP（可选）</span>
+                          <span className="field-label">{t("覆盖机器人 IP（可选）", "Override robot IP (optional)")}</span>
                           <input
                             type="text"
                             disabled={readOnly}
                             value={localIp}
                             onChange={(e) => setLocalIp(e.target.value)}
-                            placeholder="例如 192.168.31.177"
+                            placeholder={t("例如 192.168.31.177", "For example, 192.168.31.177")}
                           />
                         </div>
                         <div className="field">
-                          <span className="field-label">端口</span>
+                          <span className="field-label">{t("端口", "Port")}</span>
                           <input
                             type="number"
                             disabled={readOnly}
@@ -4216,17 +4147,17 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     <>
                       <div className="form-grid-ip-port">
                         <div className="field">
-                          <span className="field-label">机器人局域网 IPv4</span>
+                          <span className="field-label">{t("机器人局域网 IPv4", "Robot LAN IPv4")}</span>
                           <input
                             type="text"
                             disabled={readOnly}
                             value={localIp}
                             onChange={(e) => setLocalIp(e.target.value)}
-                            placeholder="例如 192.168.31.177"
+                            placeholder={t("例如 192.168.31.177", "For example, 192.168.31.177")}
                           />
                         </div>
                         <div className="field">
-                          <span className="field-label">端口</span>
+                          <span className="field-label">{t("端口", "Port")}</span>
                           <input
                             type="number"
                             disabled={readOnly}
@@ -4238,47 +4169,45 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       </div>
 
                       <div className="field">
-                        <span className="field-label">设备序列号 (SN，可选)</span>
+                        <span className="field-label">{t("设备序列号 (SN，可选)", "Device serial number (SN, optional)")}</span>
                         <input
                           type="text"
                           disabled={readOnly}
                           value={sn}
                           onChange={(e) => setSn(e.target.value)}
-                          placeholder="例如 RAARD00000000000"
+                          placeholder={t("例如 RAARD00000000000", "For example, RAARD00000000000")}
                         />
                       </div>
 
                       <div className="field">
-                        <span className="field-label">pair_id（支持 Base64 / UUID / Hex）</span>
+                        <span className="field-label">{t("pair_id（支持 Base64 / UUID / Hex）", "pair_id (Base64, UUID, or hex)")}</span>
                         <input
                           type="text"
                           className="mono"
                           disabled={readOnly}
                           value={pairId}
                           onChange={(e) => setPairId(e.target.value)}
-                          placeholder="16 字节配对 ID"
+                          placeholder={t("16 字节配对 ID", "16-byte pairing ID")}
                         />
                       </div>
 
                       <div className="field">
-                        <span className="field-label">机器人公钥 device_public_key</span>
+                        <span className="field-label">{t("机器人公钥 device_public_key", "Robot public key (device_public_key)")}</span>
                         <input
                           type="text"
                           className="mono"
                           disabled={readOnly}
                           value={devicePubKey}
                           onChange={(e) => setDevicePubKey(e.target.value)}
-                          placeholder="32 字节 X25519 公钥（Base64 或 Hex）"
+                          placeholder={t("32 字节 X25519 公钥（Base64 或 Hex）", "32-byte X25519 public key (Base64 or hex)")}
                         />
                       </div>
 
                       <div className="field">
                         <div className="row between">
-                          <span className="field-label">客户端私钥 private_key</span>
+                          <span className="field-label">{t("客户端私钥 private_key", "Client private key (private_key)")}</span>
                           {meta?.has_private_key && (
-                            <span className="text-sm" style={{ color: "var(--ok)" }}>
-                              已安全保存（留空保持不变）
-                            </span>
+                            <span className="text-sm" style={{ color: "var(--ok)" }}>{t("已安全保存（留空保持不变）", "Saved securely (leave blank to keep)")}</span>
                           )}
                         </div>
                         <div className="row nowrap">
@@ -4290,8 +4219,8 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                             onChange={(e) => setPrivateKey(e.target.value)}
                             placeholder={
                               meta?.has_private_key
-                                ? `已保存 ${meta.private_key_len} 字符私钥（受保护不回传，输入新值可替换）`
-                                : "粘贴 32 字节 X25519 私钥"
+                                ? fmt("已保存 {0} 字符私钥（受保护不回传，输入新值可替换）", "Saved {0}-character private key. The stored value is private. Enter a new key to replace it.", meta.private_key_len)
+                                : t("粘贴 32 字节 X25519 私钥", "Paste 32-byte X25519 private key")
                             }
                             autoComplete="off"
                           />
@@ -4299,7 +4228,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                             type="button"
                             className="btn btn-subtle btn-icon"
                             onClick={() => setShowPriv((v) => !v)}
-                            title={showPriv ? "隐藏私钥" : "显示私钥"}
+                            title={showPriv ? t("隐藏私钥", "Hide private key") : t("显示私钥", "Show private key")}
                           >
                             <Icon name={showPriv ? "eyeOff" : "eye"} size={16} />
                           </button>
@@ -4314,8 +4243,8 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     <Toggle
                       on={suppressEgo}
                       disabled={readOnly || demoMode || egoBusy}
-                      label="SDK 压制板载生物性"
-                      title="建连后切手动模式并中位保活，防止自动回落宠物模式"
+                      label={t("SDK 压制板载生物性", "Suppress autonomous pet behavior")}
+                      title={t("建连后切手动模式并中位保活，防止自动回落宠物模式", "Enter manual mode on connection and send neutral keepalives to prevent a return to pet mode")}
                       onToggle={() => {
                         const next = !suppressEgo;
                         setSuppressEgo(next);
@@ -4328,13 +4257,13 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                           .then(() =>
                             notify(
                               next
-                                ? "已开启 SDK 生物性压制"
-                                : "已关闭 SDK 生物性压制",
+                                ? t("已开启 SDK 生物性压制", "SDK suppression of pet behavior enabled")
+                                : t("已关闭 SDK 生物性压制", "SDK suppression of pet behavior disabled"),
                             ),
                           )
                           .catch((e) => {
                             setSuppressEgo(!next);
-                            notify(`切换生物性压制失败: ${(e as Error).message}`);
+                            notify(fmt("切换生物性压制失败: {0}", "Could not change pet behavior setting: {0}", (e as Error).message));
                           })
                           .finally(() => setEgoBusy(false));
                       }}
@@ -4342,8 +4271,8 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     <Toggle
                       on={speechBodySway}
                       disabled={readOnly || demoMode || swayBusy}
-                      label="说话时全身律动"
-                      title="站立说话时随语音节奏轻微律动，关闭则保持静止"
+                      label={t("说话时全身律动", "Move while speaking")}
+                      title={t("站立说话时随语音节奏轻微律动，关闭则保持静止", "Beni sways gently when standing and speaking. Turn off to keep Beni still.")}
                       onToggle={handleToggleSpeechBodySway}
                     />
                   </div>
@@ -4352,14 +4281,14 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     <Toggle
                       on={enableStereo}
                       disabled={readOnly}
-                      label="启用双目第二视频轨 (stereo)"
-                      title="默认开启以支持新固件主摄+双目双轨；老固件可关闭（持久保存）"
+                      label={t("启用双目第二视频轨 (stereo)", "Enable second video track (stereo)")}
+                      title={t("默认开启以支持新固件主摄+双目双轨；老固件可关闭（持久保存）", "Enabled by default for firmware with main and stereo tracks. Disable for older firmware. The preference is saved.")}
                       onToggle={() => setEnableStereo((v) => !v)}
                     />
                     <Toggle
                       on={zigzagStatus}
                       disabled={readOnly}
-                      label="robot/status zigzag 编码"
+                      label={t("robot/status zigzag 编码", "robot/status zigzag encoding")}
                       onToggle={() => setZigzagStatus((v) => !v)}
                     />
                   </div>
@@ -4369,9 +4298,9 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       <div className="vq-settings-card-head">
                         <div className="row" style={{ gap: 6 }}>
                           <Icon name="sliders" size={14} />
-                          <strong>图传画质、码率与双目流控制</strong>
+                          <strong>{t("图传画质、码率与双目流控制", "Video quality, bitrate, and stereo stream")}</strong>
                         </div>
-                        <span className="text-xs muted">可即时关闭双目、调目标码率或提升本地渲染画质</span>
+                        <span className="text-xs muted">{t("可即时关闭双目、调目标码率或提升本地渲染画质", "Turn off stereo, adjust bitrate, or improve local rendering quality")}</span>
                       </div>
                       <VideoQualityControlsBody
                         connected={connected}
@@ -4393,11 +4322,11 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                         >
                           <div className="row" style={{ gap: 8 }}>
                             <Icon name="terminal" size={14} />
-                            <span>调试模式</span>
-                            {isMockConnected && <span className="voice-tag accent">M2 仿真中</span>}
+                            <span>{t("调试模式", "Debug mode")}</span>
+                            {isMockConnected && <span className="voice-tag accent">{t("M2 仿真中", "M2 simulation active")}</span>}
                           </div>
                           <span className="text-xs muted">
-                            {robotDebugOpen ? "收起 ▴" : "本地 M2 仿真 ▾"}
+                            {robotDebugOpen ? t("收起 ▴", "Collapse ▴") : t("本地 M2 仿真 ▾", "Local M2 simulator ▾")}
                           </span>
                         </button>
 
@@ -4405,8 +4334,8 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                           <div className="tts-advanced-body">
                             <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
                               <div>
-                                <strong style={{ fontSize: 13 }}>本地 M2 仿真</strong>
-                                <div className="text-xs muted">无真机时启动本地协议仿真</div>
+                                <strong style={{ fontSize: 13 }}>{t("本地 M2 仿真", "Local M2 simulator")}</strong>
+                                <div className="text-xs muted">{t("无真机时启动本地协议仿真", "Run the protocol simulator without a robot")}</div>
                               </div>
                               <button
                                 type="button"
@@ -4414,7 +4343,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                                 disabled={saving || isMockConnected}
                                 onClick={() => void switchToMock()}
                               >
-                                {isMockConnected ? "已在 M2 仿真中" : "启动 M2 仿真"}
+                                {isMockConnected ? t("已在 M2 仿真中", "Already using M2 simulator") : t("启动 M2 仿真", "Start M2 simulator")}
                               </button>
                             </div>
                           </div>
@@ -4449,7 +4378,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     await navigator.clipboard.writeText(txt);
                     notify(okMsg);
                   } catch {
-                    notify(`请手动复制：${txt}`);
+                    notify(fmt("请手动复制：{0}", "Copy manually: {0}", txt));
                   }
                 };
                 const refreshServerNet = () => {
@@ -4458,9 +4387,9 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     .then((res) => {
                       setServerNet(res.data);
                       setSelectedLanUrl(res.data.primary_lan_url || res.data.lan_urls[0]?.url || res.data.local_url);
-                      notify("已刷新本机局域网访问地址");
+                      notify(t("已刷新本机局域网访问地址", "Local network address refreshed"));
                     })
-                    .catch((e) => notify(`刷新地址失败: ${(e as Error).message}`))
+                    .catch((e) => notify(fmt("刷新地址失败: {0}", "Could not refresh address: {0}", (e as Error).message)))
                     .finally(() => setNetRefreshing(false));
                 };
 
@@ -4469,27 +4398,23 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   {runtimePlatform === "ios" || runtimePlatform === "android" ? (
                     <div className="notice ok" style={{ padding: "10px 12px" }}>
                       <div>
-                        <strong>{runtimePlatform === "ios" ? "iOS 本机独立模式" : "Android 本机独立模式"}</strong>
-                        守护内核、硬件解码与 Agent 均在当前设备运行。
-                      </div>
+                        <strong>{runtimePlatform === "ios" ? t("iOS 本机独立模式", "Standalone iOS mode") : t("Android 本机独立模式", "Standalone Android mode")}</strong>{t("守护内核、硬件解码与 Agent 均在当前设备运行。", "The daemon, hardware decoder, and agent run on this device.")}</div>
                     </div>
                   ) : (
                     <>
                       {runtimePlatform === "macos" && (
                         <div className="notice ok" style={{ padding: "10px 12px" }}>
                           <div>
-                            <strong>macOS 本机独立模式（含 ROS 2 与局域网服务）</strong>
-                            同一 Wi-Fi 下的手机 / iPad 可直接扫码连接。
-                          </div>
+                            <strong>{t("macOS 本机独立模式（含 ROS 2 与局域网服务）", "Standalone macOS mode (ROS 2 and LAN service)")}</strong>{t("同一 Wi-Fi 下的手机 / iPad 可直接扫码连接。", "Phones and iPads on the same Wi-Fi can scan to connect.")}</div>
                         </div>
                       )}
                       {/* Server Mobile Web App Access: QR Code + LAN IP + Embedded Desktop App Simulator */}
                       <div className="mobile-access-card">
                     <div className="mobile-qr-col">
                       <div className="mobile-qr-frame">
-                        <QrCodeSvg value={activeAccessUrl} size={138} label={`扫码打开 ${activeAccessUrl}`} />
+                        <QrCodeSvg value={activeAccessUrl} size={138} label={fmt("扫码打开 {0}", "Scan to open {0}", activeAccessUrl)} />
                       </div>
-                      <span className="mobile-qr-caption">iPhone / iPad 相机扫码</span>
+                      <span className="mobile-qr-caption">{t("iPhone / iPad 相机扫码", "Scan with an iPhone or iPad camera")}</span>
                     </div>
 
                     <div className="mobile-access-info">
@@ -4509,11 +4434,11 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                           <strong style={{ fontSize: 13.5 }}>
                             {serverNet
                               ? serverNet.lan_enabled
-                                ? `局域网服务已就绪 (${serverNet.bind_host}:${serverNet.port})`
-                                : `当前仅本机监听 (${serverNet.bind_host}:${serverNet.port})`
+                                ? fmt("局域网服务已就绪 ({0}:{1})", "LAN service ready ({0}:{1})", serverNet.bind_host, serverNet.port)
+                                : fmt("当前仅本机监听 ({0}:{1})", "Listening locally only ({0}:{1})", serverNet.bind_host, serverNet.port)
                               : demoMode
-                                ? "浏览器仿真模式"
-                                : "移动 App 端局域网直连"}
+                                ? t("浏览器仿真模式", "Browser simulation")
+                                : t("移动 App 端局域网直连", "Mobile app LAN connection")}
                           </strong>
                         </div>
                         {!demoMode && (
@@ -4522,11 +4447,9 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                             className="btn btn-sm btn-ghost"
                             disabled={netRefreshing}
                             onClick={refreshServerNet}
-                            title="重新检测本机局域网 IP"
+                            title={t("重新检测本机局域网 IP", "Detect local network IP again")}
                           >
-                            <Icon name="refresh" size={13} />
-                            刷新
-                          </button>
+                            <Icon name="refresh" size={13} />{t("刷新", "Refresh")}</button>
                         )}
                       </div>
 
@@ -4535,14 +4458,12 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
-                          onClick={() => void copyText(activeAccessUrl, `已复制访问地址：${activeAccessUrl}`)}
-                        >
-                          复制地址
-                        </button>
+                          onClick={() => void copyText(activeAccessUrl, fmt("已复制访问地址：{0}", "Address copied: {0}", activeAccessUrl))}
+                        >{t("复制地址", "Copy address")}</button>
                       </div>
 
                       {serverNet && serverNet.lan_urls.length > 1 && (
-                        <div className="mobile-nic-pills" role="group" aria-label="切换局域网网卡 IP">
+                        <div className="mobile-nic-pills" role="group" aria-label={t("切换局域网网卡 IP", "Select network interface IP")}>
                           {serverNet.lan_urls.map((ep) => (
                             <button
                               key={ep.url}
@@ -4551,7 +4472,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                               onClick={() => setSelectedLanUrl(ep.url)}
                             >
                               {ep.ip}
-                              {ep.primary ? " · 主网卡" : ""}
+                              {ep.primary ? t(" · 主网卡", " · Primary interface") : ""}
                             </button>
                           ))}
                         </div>
@@ -4560,46 +4481,35 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       {serverNet && !serverNet.lan_enabled && (
                         <div className="notice warn" style={{ padding: "8px 10px", fontSize: 12 }}>
                           <div>
-                            <strong>手机无法访问 127.0.0.1</strong>
-                            请用默认局域网模式重启服务：<code>beni-daemon daemon --host 0.0.0.0 --port {serverNet.port}</code>
+                            <strong>{t("手机无法访问 127.0.0.1", "Phones cannot reach the host at 127.0.0.1")}</strong>{t("请用默认局域网模式重启服务：", "Restart the service in its default LAN mode:")}<code>beni-daemon daemon --host 0.0.0.0 --port {serverNet.port}</code>
                           </div>
                         </div>
                       )}
 
-                      <span className="text-xs muted">
-                        同一 Wi-Fi 下扫码或输入 IP 访问；iOS Safari 可「添加到主屏幕」。
-                      </span>
+                      <span className="text-xs muted">{t("同一 Wi-Fi 下扫码或输入 IP 访问；iOS Safari 可「添加到主屏幕」。", "On the same Wi-Fi, scan the code or enter the IP. In iOS Safari, you can also choose Add to Home Screen.")}</span>
 
                       {viewport.layoutClass === "desktop" && (
                         <div className="mobile-sim-bar">
-                          <span className="text-xs" style={{ fontWeight: 650, color: "var(--text)" }}>
-                            App 端内嵌仿真预览：
-                          </span>
+                          <span className="text-xs" style={{ fontWeight: 650, color: "var(--text)" }}>{t("App 端内嵌仿真预览：", "Preview the mobile app layout:")}</span>
                           <button
                             type="button"
                             className="btn btn-sm btn-subtle"
                             onClick={() => setAppPreviewDevice("phone")}
                           >
-                            <Icon name="smartphone" size={13} />
-                            iPhone 竖屏 (393×852)
-                          </button>
+                            <Icon name="smartphone" size={13} />{t("iPhone 竖屏 (393×852)", "iPhone portrait (393×852)")}</button>
                           <button
                             type="button"
                             className="btn btn-sm btn-subtle"
                             onClick={() => setAppPreviewDevice("tablet")}
                           >
-                            <Icon name="joystick" size={13} />
-                            iPad 横屏 (1194×834)
-                          </button>
+                            <Icon name="joystick" size={13} />{t("iPad 横屏 (1194×834)", "iPad landscape (1194×834)")}</button>
                           <a
                             className="btn btn-sm btn-ghost"
                             href={`${localPreviewOrigin}/?preview=phone`}
                             target="_blank"
                             rel="noopener noreferrer"
                           >
-                            <Icon name="externalLink" size={13} />
-                            新窗口
-                          </a>
+                            <Icon name="externalLink" size={13} />{t("新窗口", "New window")}</a>
                         </div>
                       )}
                     </div>
@@ -4613,34 +4523,29 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       <div className="settings-shortcut-card">
                         <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
                           <div className="col-stack" style={{ gap: 3, minWidth: 0 }}>
-                            <strong style={{ fontSize: 13 }}>DeepSeek 单 Key（Agent + 语音识别 + 语音合成）</strong>
+                            <strong style={{ fontSize: 13 }}>{t("DeepSeek 单 Key（Agent + 语音识别 + 语音合成）", "DeepSeek shared key (agent, ASR, and TTS)")}</strong>
                             <span className="text-xs muted">
-                              DeepSeek：{deepseekKeyReady ? "已就绪" : "未配置"}
-                              {omni?.configured ? ` · 百炼：已配置 (${omni.api_key_masked ?? ""})` : ""}
+                              DeepSeek：{deepseekKeyReady ? t("已就绪", "Ready") : t("未配置", "Not configured")}
+                              {omni?.configured ? fmt(" · 百炼：已配置 ({0})", " · Model Studio: configured ({0})", omni.api_key_masked ?? "") : ""}
                             </span>
                           </div>
                           <button
                             type="button"
                             className="btn btn-sm btn-subtle"
                             onClick={() => setSection("dsh")}
-                          >
-                            前往配置密钥 →
-                          </button>
+                          >{t("前往配置密钥 →", "Configure key →")}</button>
                         </div>
                         <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
                           <div className="col-stack" style={{ gap: 3, minWidth: 0 }}>
-                            <strong style={{ fontSize: 13 }}>语音合成与音色</strong>
-                            <span className="text-xs muted">
-                              当前引擎：{TTS_PROVIDER_LABEL[activeTtsProvider]} · {activeProviderVoiceSummary}
+                            <strong style={{ fontSize: 13 }}>{t("语音合成与音色", "Speech synthesis and voices")}</strong>
+                            <span className="text-xs muted">{t("当前引擎：", "Current engine: ")}{TTS_PROVIDER_LABEL[activeTtsProvider]} · {activeProviderVoiceSummary}
                             </span>
                           </div>
                           <button
                             type="button"
                             className="btn btn-sm btn-subtle"
                             onClick={() => setSection("voice")}
-                          >
-                            前往配置语音引擎 →
-                          </button>
+                          >{t("前往配置语音引擎 →", "Configure speech engine →")}</button>
                         </div>
                       </div>
                     </>
@@ -4649,33 +4554,31 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   <div className="sheet-divider" />
 
                   <div className="field">
-                    <span className="field-label">驾驶面板操控模式</span>
+                    <span className="field-label">{t("驾驶面板操控模式", "Drive panel control layout")}</span>
                     <Segmented<DriveControlMode>
-                      ariaLabel="驾驶操控模式"
+                      ariaLabel={t("驾驶操控模式", "Drive controls")}
                       value={mobilePrefs.driveControlMode}
                       onChange={(mode) => {
                         triggerHaptic("light");
                         setMobilePrefs({ driveControlMode: mode });
                       }}
                       options={[
-                        { value: "auto", label: "自动（触屏双摇杆）" },
-                        { value: "joystick", label: "始终双摇杆" },
-                        { value: "keyboard", label: "始终 WASD 键帽" },
+                        { value: "auto", label: t("自动（触屏双摇杆）", "Automatic (dual sticks on touchscreens)") },
+                        { value: "joystick", label: t("始终双摇杆", "Always show dual sticks") },
+                        { value: "keyboard", label: t("始终 WASD 键帽", "Always show WASD keys") },
                       ]}
                     />
-                    <span className="text-xs muted">
-                      触屏或小屏默认双摇杆，驾驶面板右上角可随时切换。
-                    </span>
+                    <span className="text-xs muted">{t("触屏或小屏默认双摇杆，驾驶面板右上角可随时切换。", "Touchscreens and small screens use dual sticks by default. Switch layouts at the top right of the drive panel.")}</span>
                   </div>
 
                   <div className="field">
-                    <span className="field-label">触屏布局</span>
+                    <span className="field-label">{t("触屏布局", "Touch layout")}</span>
                     <div className="col-stack" style={{ gap: 10 }}>
                       <Toggle
                         on={mobilePrefs.show3dPip}
                         tone="accent"
-                        label="叠加 3D 数字孪生小窗"
-                        title="以可折叠小窗叠加在主画面角落"
+                        label={t("叠加 3D 数字孪生小窗", "Overlay the 3D digital twin")}
+                        title={t("以可折叠小窗叠加在主画面角落", "Show a collapsible 3D view in a corner of the main display")}
                         onToggle={() => {
                           const next = !mobilePrefs.show3dPip;
                           setMobilePrefs({ show3dPip: next });
@@ -4685,23 +4588,23 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       <Toggle
                         on={mobilePrefs.autoLandscapeHud}
                         tone="accent"
-                        label="手机横屏自动全屏驾驶"
-                        title="关闭时仅通过「全屏横屏」按钮手动进入"
+                        label={t("手机横屏自动全屏驾驶", "Enter full-screen driving when the phone rotates to landscape")}
+                        title={t("关闭时仅通过「全屏横屏」按钮手动进入", "When off, use the Full-screen landscape button to enter manually")}
                         onToggle={() => {
                           const next = !mobilePrefs.autoLandscapeHud;
                           setMobilePrefs({ autoLandscapeHud: next });
                           triggerHaptic("light");
-                          notify(next ? "已开启横屏自动全屏驾驶" : "已关闭横屏自动全屏驾驶");
+                          notify(next ? t("已开启横屏自动全屏驾驶", "Automatic full-screen landscape driving enabled") : t("已关闭横屏自动全屏驾驶", "Automatic full-screen landscape driving disabled"));
                         }}
                       />
                       <Toggle
                         on={mobilePrefs.hapticsEnabled}
-                        label="触觉震动反馈"
+                        label={t("触觉震动反馈", "Haptic feedback")}
                         onToggle={() => setMobilePrefs({ hapticsEnabled: !mobilePrefs.hapticsEnabled })}
                       />
                       <Toggle
                         on={mobilePrefs.mobile3dPowerSaver}
-                        label="移动端 3D 省电模式"
+                        label={t("移动端 3D 省电模式", "Mobile 3D power saving")}
                         onToggle={() => setMobilePrefs({ mobile3dPowerSaver: !mobilePrefs.mobile3dPowerSaver })}
                       />
                     </div>
@@ -4711,7 +4614,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     <>
                       <div className="sheet-divider" />
                       <div className="field">
-                        <span className="field-label">外观、角色与安全锁快捷控制</span>
+                        <span className="field-label">{t("外观、角色与安全锁快捷控制", "Appearance, role, and safety lock")}</span>
                         <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
                           {onToggleTheme && theme && (
                             <button
@@ -4723,22 +4626,22 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                               }}
                             >
                               <Icon name={theme === "light" ? "moon" : "sun"} size={14} />
-                              {theme === "light" ? "切换暗色模式" : "切换亮色模式"}
+                              {theme === "light" ? t("切换暗色模式", "Switch to dark mode") : t("切换亮色模式", "Switch to light mode")}
                             </button>
                           )}
 
                           {onRoleChange && (
                             <Segmented<UiRole>
                               compact
-                              ariaLabel="权限主体"
+                              ariaLabel={t("权限主体", "Access role")}
                               value={role}
                               onChange={(r) => {
                                 triggerHaptic("light");
                                 onRoleChange(r);
                               }}
                               options={[
-                                { value: "debug", label: "调试模式" },
-                                { value: "guardian", label: "监护模式" },
+                                { value: "debug", label: t("调试模式", "Debug mode") },
+                                { value: "guardian", label: t("监护模式", "Guardian mode") },
                               ]}
                             />
                           )}
@@ -4751,7 +4654,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                               onClick={onToggleSafetyLock}
                             >
                               <Icon name="shield" size={14} />
-                              {safetyLocked ? "安全锁：已开启（点击解锁）" : "安全锁：已解除（点击锁定）"}
+                              {safetyLocked ? t("安全锁：已开启（点击解锁）", "Safety lock on (click to unlock)") : t("安全锁：已解除（点击锁定）", "Safety lock off (click to lock)")}
                             </button>
                           )}
                         </div>
@@ -4762,29 +4665,29 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   <div className="sheet-divider" />
 
                   <div className="field">
-                    <span className="field-label">关于 OhMyBeni 与运行环境</span>
+                    <span className="field-label">{t("关于 OhMyBeni 与运行环境", "About OhMyBeni and this runtime")}</span>
                     <div className="kv-matrix kv-responsive" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
                       <div className="kv-cell">
-                        <div className="kv-k">版本 / 构建</div>
+                        <div className="kv-k">{t("版本 / 构建", "Version / build")}</div>
                         <div className="kv-v mono">
                           v{buildInfo.nativeAppVersion || buildInfo.version}
                           {buildInfo.gitSha ? ` (${buildInfo.gitSha})` : ""}
                         </div>
                       </div>
                       <div className="kv-cell">
-                        <div className="kv-k">构建时间</div>
-                        <div className="kv-v mono">{buildInfo.buildTime || "开发态"}</div>
+                        <div className="kv-k">{t("构建时间", "Build time")}</div>
+                        <div className="kv-v mono">{buildInfo.buildTime || t("开发态", "Development")}</div>
                       </div>
                       <div className="kv-cell">
-                        <div className="kv-k">运行宿主</div>
+                        <div className="kv-k">{t("运行宿主", "Runtime")}</div>
                         <div className="kv-v">
                           {runtimePlatform === "ios"
-                            ? "iOS 原生 App"
+                            ? t("iOS 原生 App", "Native iOS app")
                             : runtimePlatform === "macos"
-                              ? "macOS 原生 App"
+                              ? t("macOS 原生 App", "Native macOS app")
                               : runtimePlatform === "android"
-                                ? "Android 原生 App"
-                                : "Web 浏览器"}
+                                ? t("Android 原生 App", "Native Android app")
+                                : t("Web 浏览器", "Web browser")}
                         </div>
                       </div>
                     </div>
@@ -4792,13 +4695,13 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                     <div className="mobile-cap-grid">
                       {(
                         [
-                          ["hardwareVideoDecoder", "硬件 H.265 解码"],
-                          ["nativeAudioCapture", "原生 16kHz AEC 采音"],
-                          ["systemTts", "系统离线 TTS"],
-                          ["systemAsr", "系统离线 ASR"],
-                          ["embeddedDsh", "App 内嵌本机 DSH"],
-                          ["remoteTunnel", "远端 Agent 隧道"],
-                          ["localRos2", "ROS 2 DDS 原生桥接"],
+                          ["hardwareVideoDecoder", t("硬件 H.265 解码", "Hardware H.265 decoding")],
+                          ["nativeAudioCapture", t("原生 16kHz AEC 采音", "Native 16 kHz microphone with AEC")],
+                          ["systemTts", t("系统离线 TTS", "Offline system TTS")],
+                          ["systemAsr", t("系统离线 ASR", "Offline system ASR")],
+                          ["embeddedDsh", t("App 内嵌本机 DSH", "Embedded local DSH")],
+                          ["remoteTunnel", t("远端 Agent 隧道", "Remote agent tunnel")],
+                          ["localRos2", t("ROS 2 DDS 原生桥接", "Native ROS 2 DDS bridge")],
                         ] as const
                       ).map(([key, label]) => {
                         const ready = nativeCaps[key];
@@ -4806,7 +4709,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                           <div key={key} className={`mobile-cap-chip ${ready ? "ready" : ""}`}>
                             <StatusDot tone={ready ? "ok" : "neutral"} />
                             <span>{label}</span>
-                            <span className="text-xs muted">{ready ? "原生就绪" : "Web 态"}</span>
+                            <span className="text-xs muted">{ready ? t("原生就绪", "Native support ready") : t("Web 态", "Web mode")}</span>
                           </div>
                         );
                       })}
@@ -4819,30 +4722,28 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
 
             {section === "wake" && (
               <footer className="modal-foot">
-                <span className="text-xs muted">修改后点击右侧保存生效</span>
+                <span className="text-xs muted">{t("修改后点击右侧保存生效", "Save changes to apply them")}</span>
                 <button
                   type="button"
                   className="btn btn-primary"
                   disabled={omniBusy || readOnly || demoMode}
                   onClick={() => void handleSaveWakeSettings()}
                 >
-                  {omniBusy ? "保存中…" : "保存免提设置"}
+                  {omniBusy ? t("保存中…", "Saving…") : t("保存免提设置", "Save hands-free settings")}
                 </button>
               </footer>
             )}
 
             {section === "ros2" && (
               <footer className="modal-foot">
-                <span className="text-xs muted">
-                  保存后会持久化到 secrets/ros2_config.json；若桥接运行中将自动热重启生效
-                </span>
+                <span className="text-xs muted">{t("保存后会持久化到 secrets/ros2_config.json；若桥接运行中将自动热重启生效", "Settings are saved to secrets/ros2_config.json. An active bridge restarts automatically.")}</span>
                 <button
                   type="button"
                   className="btn btn-primary"
                   disabled={ros2Busy || readOnly || demoMode}
                   onClick={() => void handleRos2Save()}
                 >
-                  {ros2Busy ? "保存中…" : "保存 ROS 2 配置"}
+                  {ros2Busy ? t("保存中…", "Saving…") : t("保存 ROS 2 配置", "Save ROS 2 settings")}
                 </button>
               </footer>
             )}
@@ -4856,18 +4757,14 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                       className="btn btn-sm btn-danger-soft"
                       disabled={saving}
                       onClick={() => void handleDisconnect()}
-                    >
-                      断开连接
-                    </button>
+                    >{t("断开连接", "Disconnect")}</button>
                   )}
                   <button
                     type="button"
                     className="btn btn-sm btn-subtle"
                     disabled={saving || readOnly}
                     onClick={() => void handleSave(false)}
-                  >
-                    仅保存
-                  </button>
+                  >{t("仅保存", "Save only")}</button>
                 </div>
 
                 <button
@@ -4877,7 +4774,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   onClick={() => void handleSave(true)}
                 >
                   <Icon name="plug" size={15} />
-                  {saving ? "正在校验并连接…" : "保存并立即连接真机"}
+                  {saving ? t("正在校验并连接…", "Validating and connecting…") : t("保存并立即连接真机", "Save and connect to robot")}
                 </button>
               </footer>
             )}
@@ -4891,22 +4788,22 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
           className="app-sim-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="OhMyBeni App 端仿真预览"
+          aria-label={t("OhMyBeni App 端仿真预览", "OhMyBeni mobile app preview")}
           onClick={() => setAppPreviewDevice(null)}
         >
           <div className="app-sim-dialog" onClick={(e) => e.stopPropagation()}>
             <header className="app-sim-head">
               <div className="row" style={{ gap: 10 }}>
                 <Icon name="smartphone" size={16} />
-                <strong style={{ fontSize: 14 }}>OhMyBeni App 端交互仿真预览</strong>
+                <strong style={{ fontSize: 14 }}>{t("OhMyBeni App 端交互仿真预览", "Interactive OhMyBeni mobile app preview")}</strong>
                 <Segmented<"phone" | "tablet">
                   compact
-                  ariaLabel="切换仿真设备"
+                  ariaLabel={t("切换仿真设备", "Switch simulated device")}
                   value={appPreviewDevice}
                   onChange={setAppPreviewDevice}
                   options={[
-                    { value: "phone", label: "iPhone 竖屏 (393×852)" },
-                    { value: "tablet", label: "iPad 横屏 (1194×834)" },
+                    { value: "phone", label: t("iPhone 竖屏 (393×852)", "iPhone portrait (393×852)") },
+                    { value: "tablet", label: t("iPad 横屏 (1194×834)", "iPad landscape (1194×834)") },
                   ]}
                 />
               </div>
@@ -4919,9 +4816,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                   className="btn btn-sm btn-ghost"
                   onClick={() => setAppPreviewDevice(null)}
                 >
-                  <Icon name="close" size={14} />
-                  关闭仿真
-                </button>
+                  <Icon name="close" size={14} />{t("关闭仿真", "Close preview")}</button>
               </div>
             </header>
 
@@ -4929,7 +4824,7 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
               <div className={`app-sim-bezel is-${appPreviewDevice}`}>
                 <iframe
                   key={appPreviewDevice}
-                  title={`OhMyBeni ${appPreviewDevice === "phone" ? "iPhone" : "iPad"} 仿真`}
+                  title={fmt("OhMyBeni {0} 仿真", "OhMyBeni {0} simulation", appPreviewDevice === "phone" ? "iPhone" : "iPad")}
                   src={`${(getDaemonBaseUrl() || window.location.origin).replace(/\/$/, "")}/?preview=${appPreviewDevice}`}
                   className="app-sim-iframe"
                   allow="microphone; fullscreen"

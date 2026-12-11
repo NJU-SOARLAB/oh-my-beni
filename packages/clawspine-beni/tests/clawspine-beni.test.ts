@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyAgent,
   applyConsoleBridge,
@@ -433,6 +433,21 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
     expect(registeredTools.map((t) => t.name)).toContain("beni_say");
     expect(registeredTools.map((t) => t.name)).toContain("beni_state");
     expect(promptSections.length).toBe(1);
+
+    const assemble = listeners.get("system-prompt/assemble")![0]!;
+    const fetchSetting = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const [language, expected] of [["zh", "Mandarin Chinese"], ["en", "English"]]) {
+        fetchSetting.mockResolvedValueOnce(Response.json({ ok: true, data: { language } }));
+        const prompt = await assemble({}, {}, async () => ({ sections: [] })) as {
+          sections: Array<{ name: string; text: string }>;
+        };
+        expect(prompt.sections.find((s) => s.name === "ohmybeni:conversation-language")?.text)
+          .toContain(expected);
+      }
+    } finally {
+      fetchSetting.mockRestore();
+    }
 
     // Verify `beni_look` output.render emits a real DSH 0.2.2-rc.5 `{ type: "image", attachment }` block for `attachmentId`
     const lookTool = registeredTools.find((t) => t.name === "beni_look") as unknown as {

@@ -190,11 +190,12 @@ final class BeniDaemonBridge: @unchecked Sendable {
         return self.httpPort
     }
 
-    private func reportSystemTtsVoiceInfo(port: UInt16) {
+    @discardableResult
+    func reportSystemTtsVoiceInfo(port: UInt16) -> SystemVoiceInfo? {
         guard port > 0,
-              let info = NativeAudioManager.resolvedChineseVoiceInfo(),
+              let info = NativeAudioManager.resolvedVoiceInfo(localeID: speechLocale),
               let url = URL(string: "http://127.0.0.1:\(port)/api/voice/system")
-        else { return }
+        else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -207,6 +208,7 @@ final class BeniDaemonBridge: @unchecked Sendable {
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        return info
     }
 
     func fetchDshEnv() -> DshEnv? {
@@ -282,8 +284,13 @@ final class BeniDaemonBridge: @unchecked Sendable {
         videoDecoder?.decodeAnnexB(camera: camera, annexB: data, tsMs: tsMs)
     }
 
+    var speechLocale: String {
+        guard let handle, let locale = beni_mobile_speech_locale(handle) else { return "zh-CN" }
+        return String(cString: locale)
+    }
+
     fileprivate func handleTtsRequest(reqId: UInt64, text: String, voice: String?) {
-        audioManager.synthesizePcm48k(text: text, voiceHint: voice) { [weak self] result in
+        audioManager.synthesizePcm48k(text: text, voiceHint: voice, localeID: speechLocale) { [weak self] result in
             guard let self, let h = self.handle else { return }
             switch result {
             case .success(let samples):
@@ -311,7 +318,7 @@ final class BeniDaemonBridge: @unchecked Sendable {
 
     fileprivate func handleAsrRequest(reqId: UInt64, pcm16kLe: Data) {
         let hints = fetchAsrHints()
-        audioManager.transcribePcm16k(pcm16kLe: pcm16kLe, contextualStrings: hints) { [weak self] result in
+        audioManager.transcribePcm16k(pcm16kLe: pcm16kLe, contextualStrings: hints, localeID: speechLocale) { [weak self] result in
             guard let self, let h = self.handle else { return }
             switch result {
             case .success(let transcript):

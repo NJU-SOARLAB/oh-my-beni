@@ -384,12 +384,17 @@ final class MacAudioInputMonitor: @unchecked Sendable {
     }
 }
 
-/// Metadata describing the resolved Apple system Chinese TTS voice on this Mac.
-struct MacSystemVoiceInfo: Sendable {
+/// Metadata describing the resolved Apple system TTS voice on this Mac.
+struct MacSystemVoiceInfo: Encodable, Sendable {
     let name: String
     let identifier: String
     let quality: String
     let isNeural: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case name, identifier, quality
+        case isNeural = "is_neural"
+    }
 }
 
 /// Native macOS offline TTS (`AVSpeechSynthesizer.write` -> 48 kHz mono Int16 PCM)
@@ -401,6 +406,20 @@ final class MacNativeAudioManager: @unchecked Sendable {
     private let logger = Logger(subsystem: "com.soarlab.ohmybeni.macos", category: "NativeAudio")
     private let activeLock = NSLock()
     private var activeTasks: [UUID: MacTtsSynthesisTask] = [:]
+
+    static func preferredVoice(localeID: String, voiceHint: String? = nil) -> AVSpeechSynthesisVoice? {
+        if let hint = voiceHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            let language = Locale(identifier: localeID).language.languageCode
+            let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
+                Locale(identifier: $0.language).language.languageCode == language
+            }
+            if let match = candidates.first(where: { $0.identifier == hint })
+                ?? candidates.first(where: { $0.name.localizedCaseInsensitiveContains(hint) || $0.identifier.localizedCaseInsensitiveContains(hint) }) {
+                return match
+            }
+        }
+        return localeID.hasPrefix("en") ? AVSpeechSynthesisVoice(language: localeID) : preferredChineseVoice()
+    }
 
     /// Resolve the highest-quality Chinese voice available on this Mac, explicitly prioritizing
     /// Apple's built-in Gryphon neural voice (`Linfei` / `Voice 2`) over legacy compact `Tingting`.
@@ -440,8 +459,8 @@ final class MacNativeAudioManager: @unchecked Sendable {
             ?? AVSpeechSynthesisVoice(language: Locale.current.identifier)
     }
 
-    static func resolvedChineseVoiceInfo() -> MacSystemVoiceInfo? {
-        guard let v = preferredChineseVoice() else { return nil }
+    static func resolvedVoiceInfo(localeID: String) -> MacSystemVoiceInfo? {
+        guard let v = preferredVoice(localeID: localeID) else { return nil }
         let isGryphon = v.identifier.localizedCaseInsensitiveContains("gryphon-neural")
         let quality: String
         switch v.quality {
@@ -465,6 +484,7 @@ final class MacNativeAudioManager: @unchecked Sendable {
     func synthesizePcm48k(
         text: String,
         voiceHint: String?,
+        localeID: String,
         completion: @escaping @Sendable (Result<[Int16], Error>) -> Void
     ) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -477,6 +497,7 @@ final class MacNativeAudioManager: @unchecked Sendable {
         let task = MacTtsSynthesisTask(
             text: cleaned,
             voiceHint: voiceHint,
+            localeID: localeID,
             logger: logger
         ) { [weak self] result in
             if let self {
@@ -502,6 +523,7 @@ final class MacNativeAudioManager: @unchecked Sendable {
     func transcribePcm16k(
         pcm16kLe: Data,
         contextualStrings: [String] = [],
+        localeID: String,
         completion: @escaping @Sendable (Result<String, Error>) -> Void
     ) {
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -509,16 +531,25 @@ final class MacNativeAudioManager: @unchecked Sendable {
             do {
                 let text = try await self.runOfflineAsr(
                     pcm16kLe: pcm16kLe,
-                    contextualStrings: contextualStrings
+                    contextualStrings: contextualStrings,
+                    localeID: localeID
                 )
                 completion(.success(text))
             } catch {
-                completion(.failure(error))
+                let detail = error as NSError
+                if localeID.hasPrefix("en"), detail.domain != "OhMyBeniMacASR", Locale.preferredLanguages.first?.hasPrefix("en") == false {
+                    let message = "Speech recognition failed. " + detail.localizedDescription
+                    completion(.failure(NSError(domain: detail.domain, code: detail.code, userInfo: [
+                        NSLocalizedDescriptionKey: message, NSUnderlyingErrorKey: detail,
+                    ])))
+                } else {
+                    completion(.failure(error))
+                }
             }
         }
     }
 
-    private func runOfflineAsr(pcm16kLe: Data, contextualStrings: [String]) async throws -> String {
+    private func runOfflineAsr(pcm16kLe: Data, contextualStrings: [String], localeID: String) async throws -> String {
         guard pcm16kLe.count >= 640 else {
             return ""
         }
@@ -528,13 +559,13 @@ final class MacNativeAudioManager: @unchecked Sendable {
         // Path 1: macOS 26+ native SpeechAnalyzer + SpeechTranscriber (guarded by runtime symbol probe
         // so macOS 15 or runtimes without SpeechTranscriber symbols fall back cleanly without crashing).
         if #available(macOS 26.0, *), Self.supportsSpeechAnalyzerRuntime() {
-            if let text = try await trySpeechAnalyzer(wavUrl: wavUrl, contextualStrings: contextualStrings) {
+            if let text = try await trySpeechAnalyzer(wavUrl: wavUrl, contextualStrings: contextualStrings, localeID: localeID) {
                 return text
             }
         }
 
         // Path 2: Fallback to SFSpeechRecognizer (on-device preferred)
-        return try await runLegacySpeechRecognizer(wavUrl: wavUrl, contextualStrings: contextualStrings)
+        return try await runLegacySpeechRecognizer(wavUrl: wavUrl, contextualStrings: contextualStrings, localeID: localeID)
     }
 
     private static func supportsSpeechAnalyzerRuntime() -> Bool {
@@ -543,19 +574,20 @@ final class MacNativeAudioManager: @unchecked Sendable {
     }
 
     @available(macOS 26.0, *)
-    private func trySpeechAnalyzer(wavUrl: URL, contextualStrings: [String]) async throws -> String? {
+    private func trySpeechAnalyzer(wavUrl: URL, contextualStrings: [String], localeID: String) async throws -> String? {
         guard SpeechTranscriber.isAvailable else {
             return nil
         }
         let locale: Locale
-        if let equivalent = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "zh-CN")) {
+        if let equivalent = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) {
             locale = equivalent
         } else {
             let supported = await SpeechTranscriber.supportedLocales
             guard let fallback = supported.first(where: {
                 let id = $0.identifier.lowercased()
+                if localeID == "en-US" { return id.hasPrefix("en") }
                 return id == "zh-cn" || id == "zh_cn" || id.hasPrefix("zh-hans") || id.hasPrefix("zh_hans")
-            }) ?? supported.first(where: { $0.identifier.lowercased().hasPrefix("zh") }) else {
+            }) ?? supported.first(where: { $0.language.languageCode?.identifier == Locale(identifier: localeID).language.languageCode?.identifier }) else {
                 return nil
             }
             locale = fallback
@@ -604,7 +636,7 @@ final class MacNativeAudioManager: @unchecked Sendable {
         return try await collectTask.value
     }
 
-    private func runLegacySpeechRecognizer(wavUrl: URL, contextualStrings: [String]) async throws -> String {
+    private func runLegacySpeechRecognizer(wavUrl: URL, contextualStrings: [String], localeID: String) async throws -> String {
         let authStatus = await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { status in
                 cont.resume(returning: status)
@@ -614,16 +646,20 @@ final class MacNativeAudioManager: @unchecked Sendable {
             throw NSError(
                 domain: "OhMyBeniMacASR",
                 code: 10,
-                userInfo: [NSLocalizedDescriptionKey: "未授权 macOS 语音识别权限（请在「系统设置 → 隐私与安全性 → 语音识别」中允许 OhMyBeni）"]
+                userInfo: [NSLocalizedDescriptionKey: localeID.hasPrefix("en")
+                    ? "Allow OhMyBeni to use Speech Recognition in System Settings → Privacy & Security → Speech Recognition."
+                    : "未授权 macOS 语音识别权限（请在「系统设置 → 隐私与安全性 → 语音识别」中允许 OhMyBeni）"]
             )
         }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer(),
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeID)),
               recognizer.isAvailable
         else {
             throw NSError(
                 domain: "OhMyBeniMacASR",
                 code: 11,
-                userInfo: [NSLocalizedDescriptionKey: "当前 Mac 系统语音识别暂不可用"]
+                userInfo: [NSLocalizedDescriptionKey: localeID.hasPrefix("en")
+                    ? "Speech recognition is currently unavailable on this Mac."
+                    : "当前 Mac 系统语音识别暂不可用"]
             )
         }
 
@@ -696,6 +732,7 @@ private final class OnceFlag: @unchecked Sendable {
 /// trailing zero-length buffers and `didFinish` / `didCancel` delegate callbacks cleanly.
 private final class MacTtsSynthesisTask: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private let text: String
+    private let localeID: String
     private let voiceHint: String?
     private let logger: Logger
     private let completion: @Sendable (Result<[Int16], Error>) -> Void
@@ -718,10 +755,12 @@ private final class MacTtsSynthesisTask: NSObject, AVSpeechSynthesizerDelegate, 
     init(
         text: String,
         voiceHint: String?,
+        localeID: String,
         logger: Logger,
         completion: @escaping @Sendable (Result<[Int16], Error>) -> Void
     ) {
         self.text = text
+        self.localeID = localeID
         self.voiceHint = voiceHint
         self.logger = logger
         self.completion = completion
@@ -738,16 +777,7 @@ private final class MacTtsSynthesisTask: NSObject, AVSpeechSynthesizerDelegate, 
         synth.delegate = self
 
         let utterance = AVSpeechUtterance(string: text)
-        if let hint = voiceHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-            utterance.voice = AVSpeechSynthesisVoice(identifier: hint)
-                ?? AVSpeechSynthesisVoice.speechVoices().first(where: {
-                    $0.name.localizedCaseInsensitiveContains(hint)
-                        || $0.identifier.localizedCaseInsensitiveContains(hint)
-                })
-                ?? MacNativeAudioManager.preferredChineseVoice()
-        } else {
-            utterance.voice = MacNativeAudioManager.preferredChineseVoice()
-        }
+        utterance.voice = MacNativeAudioManager.preferredVoice(localeID: localeID, voiceHint: voiceHint)
         // Keep natural neural prosody (pitchMultiplier = 1.0 avoids metallic distortion on Gryphon neural voices).
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         utterance.pitchMultiplier = 1.0

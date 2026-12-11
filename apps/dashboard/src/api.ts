@@ -1,3 +1,5 @@
+import { DaemonRequestError } from "./daemonErrors";
+import { t } from "./i18n";
 export type UiRole = "debug" | "guardian";
 
 export interface LocalizationModuleInfo {
@@ -633,7 +635,8 @@ export interface JoystickIntent {
 
 import { demoEngine } from "./demoBackend";
 
-const DAEMON_STORAGE_KEY = "ohmybeni_daemon_url";
+import { getDaemonBaseUrl } from "./daemonUrl";
+export { getDaemonBaseUrl, setDaemonBaseUrl } from "./daemonUrl";
 let demoModeActive = false;
 
 export function isDemoMode(): boolean {
@@ -642,37 +645,6 @@ export function isDemoMode(): boolean {
 
 export function setDemoMode(active: boolean): void {
   demoModeActive = active;
-}
-
-export function getDaemonBaseUrl(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const q = params.get("daemon");
-    if (q !== null) {
-      return q.replace(/\/+$/, "");
-    }
-    // Native iOS/macOS/Android shells always serve Dashboard directly from their own embedded daemon.
-    // Ignoring stale localStorage URLs prevents accidental cross-port failures or demoMode fallback.
-    const nativePlatform = window.__OHMYBENI_NATIVE__?.platform;
-    if (nativePlatform === "ios" || nativePlatform === "macos" || nativePlatform === "android") {
-      return "";
-    }
-    const saved = window.localStorage.getItem(DAEMON_STORAGE_KEY);
-    if (saved) return saved.replace(/\/+$/, "");
-  } catch {
-    // ignore storage errors
-  }
-  return "";
-}
-
-export function setDaemonBaseUrl(url: string): void {
-  const clean = url.trim().replace(/\/+$/, "");
-  try {
-    if (clean) window.localStorage.setItem(DAEMON_STORAGE_KEY, clean);
-    else window.localStorage.removeItem(DAEMON_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
 }
 
 export function getDaemonWsUrl(): string {
@@ -713,7 +685,7 @@ export async function dshConsoleRequest<T = unknown>(
     throw new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
   }
   if (!res.ok) {
-    throw new Error(String(json.error ?? `HTTP ${res.status}`));
+    throw new DaemonRequestError(json.error ?? `HTTP ${res.status}`);
   }
   return json as T;
 }
@@ -941,7 +913,7 @@ export async function uploadVoiceAudio(
   } = {},
 ): Promise<VoiceAudioUploadResult> {
   if (demoModeActive) {
-    throw new Error("浏览器仿真模式不支持上传实时语音流，请连接本机 beni-daemon。");
+    throw new Error(t("浏览器仿真模式不支持上传实时语音流，请连接本机 beni-daemon。", "Connect to the local beni-daemon to stream microphone audio."));
   }
   const base = getDaemonBaseUrl();
   const params = new URLSearchParams();
@@ -988,7 +960,7 @@ export async function uploadVoiceAudio(
     mailbox?: MailboxPromptAck | null;
   };
   if (!res.ok || json.ok === false) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new DaemonRequestError(json.error ?? `HTTP ${res.status}`);
   }
   return {
     ok: true,
@@ -1036,7 +1008,7 @@ export async function enrollWakeSample(
   data: OmniPublicStatus;
 }> {
   if (demoModeActive) {
-    throw new Error("浏览器仿真模式不支持录制唤醒词样本");
+    throw new Error(t("浏览器仿真模式不支持录制唤醒词样本", "Wake-word recording requires a connected daemon."));
   }
   const base = getDaemonBaseUrl();
   const res = await fetch(`${base}/api/voice/enroll`, {
@@ -1057,7 +1029,7 @@ export async function enrollWakeSample(
     data?: OmniPublicStatus;
   };
   if (!res.ok || json.ok === false || !json.data) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new DaemonRequestError(json.error ?? `HTTP ${res.status}`);
   }
   return {
     transcript: json.transcript ?? "",
@@ -1143,7 +1115,7 @@ export async function enrollVoiceSpeakerSample(
   });
   const json = (await res.json()) as { ok?: boolean; error?: string } & Partial<EnrollVoiceprintResult>;
   if (!res.ok || json.ok === false || !json.data || !json.member) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new DaemonRequestError(json.error ?? `HTTP ${res.status}`);
   }
   return {
     member: json.member,
@@ -1184,7 +1156,7 @@ export async function verifyVoiceSpeakerSample(
     status?: VoiceprintPublicStatus;
   };
   if (!res.ok || json.ok === false || !json.data || !json.status) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new DaemonRequestError(json.error ?? `HTTP ${res.status}`);
   }
   return { data: json.data, status: json.status };
 }
@@ -1242,7 +1214,7 @@ export async function apiRequest<T = unknown>(
   });
   const json = (await res.json()) as { ok?: boolean; error?: string } & T;
   if (!res.ok || json.ok === false) {
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    throw new DaemonRequestError(json.error ?? `HTTP ${res.status}`);
   }
   return json;
 }

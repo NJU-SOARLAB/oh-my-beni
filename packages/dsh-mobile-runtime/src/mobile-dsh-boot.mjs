@@ -289,7 +289,7 @@ export async function bootMobileDsh(overrides = {}) {
             models: [
               {
                 id: "qwen3.8-omni-flash-realtime",
-                name: "Qwen3.8 Omni Realtime (百炼实时语音)",
+                name: "Qwen3.8 Omni Realtime",
                 contextWindow: 120000,
                 maxTokens: 16384,
                 input: ["text", "image"],

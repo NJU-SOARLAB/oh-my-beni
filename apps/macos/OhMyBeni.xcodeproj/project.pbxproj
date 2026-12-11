@@ -19,6 +19,7 @@
 		75D5EC96760E846B55BC29E0 /* BeniMobile.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 04A197199D0AE69BC4CCB997 /* BeniMobile.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		D52AE860D8D48050791B7538 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 565F96E4A8151715E13F91C9 /* Assets.xcassets */; };
 		4CD7ABFCCA86A3571056D8A1 /* staged in Resources */ = {isa = PBXBuildFile; fileRef = D7B11125584E8AA34EC1C331 /* staged */; };
+		29C5A8ECD834763845501654 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 38023D49B05006590179F810 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -45,6 +46,8 @@
 		E55866E97C067270336984EC /* MacKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacKeychainStore.swift; sourceTree = "<group>"; };
 		83F1A634D916A3F704CDE401 /* MacCockpitWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCockpitWebView.swift; sourceTree = "<group>"; };
 		04A197199D0AE69BC4CCB997 /* BeniMobile.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = BeniMobile.framework; path = Frameworks/BeniMobile.framework; sourceTree = "<group>"; };
+		911032240C7CAD6219FF1499 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "Resources/en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		61848ABFEA790448C8D19AF2 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "Resources/zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		114A2A963B2348EF8D8B7DA5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		565F96E4A8151715E13F91C9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D7B11125584E8AA34EC1C331 /* staged */ = {isa = PBXFileReference; lastKnownFileType = folder; name = staged; path = Resources/staged; sourceTree = "<group>"; };
@@ -93,6 +96,7 @@
 		E541F59EDB114DE622AC2D90 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				38023D49B05006590179F810 /* InfoPlist.strings */,
 				D7B11125584E8AA34EC1C331 /* staged */,
 			);
 			name = Resources;
@@ -156,6 +160,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				zh_CN,
 				Base,
 			);
@@ -175,6 +180,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D52AE860D8D48050791B7538 /* Assets.xcassets in Resources */,
+				29C5A8ECD834763845501654 /* InfoPlist.strings in Resources */,
 				4CD7ABFCCA86A3571056D8A1 /* staged in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -198,6 +204,18 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		38023D49B05006590179F810 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				911032240C7CAD6219FF1499 /* en */,
+				61848ABFEA790448C8D19AF2 /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		23C726E0020608A3E433AB32 /* Debug */ = {

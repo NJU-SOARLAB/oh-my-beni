@@ -1,3 +1,5 @@
+import { DaemonRequestError, displayDaemonError } from "../daemonErrors";
+import { t, fmt } from "../i18n";
 import { captureNode } from "./voiceCapture";
 import { voiceSocket } from "./voiceSocket";
 import {
@@ -355,43 +357,43 @@ export function useHandsFreeVoice(opts: {
       // Silently filtered ambient noise / echo / side-chat — never spam error toasts!
       return;
     } else if (res.action === "ignored_non_whitelist") {
-      const pct = typeof res.speaker_score === "number" ? `（相似度 ${Math.round(res.speaker_score * 100)}%）` : "";
-      notifyRef.current(`已拦截非白名单人声${pct}`);
+      const pct = typeof res.speaker_score === "number" ? fmt("（相似度 {0}%）", " ({0}% match)", Math.round(res.speaker_score * 100)) : "";
+      notifyRef.current(fmt("已拦截非白名单人声{0}", "Blocked a speaker outside the allowlist{0}", pct));
     } else if (res.action === "fast_stop") {
       awakeUntilRef.current = 0;
       lastSpeakingAtRef.current = 0;
       queueRef.current = [];
-      const exemptTag = res.fast_stop_exempt ? "（急停豁免）" : "";
-      notifyRef.current(`${spPrefix}语音快停已触发${exemptTag}：「${res.transcript}」`);
+      const exemptTag = res.fast_stop_exempt ? t("（急停豁免）", " (emergency stop exempt)") : "";
+      notifyRef.current(fmt("{0}语音快停已触发{1}：「{2}」", "{0}Voice stop triggered{1}: “{2}”", spPrefix, exemptTag, res.transcript));
     } else if (res.action === "stopped_speaking") {
       const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Date.now() + secs * 1000;
       setAwakeRemainingSec(secs);
       setPhase("awake");
-      notifyRef.current(`${spPrefix}已停止播报：「${res.transcript}」`);
+      notifyRef.current(fmt("{0}已停止播报：「{1}」", "{0}Speech stopped: “{1}”", spPrefix, res.transcript));
     } else if (res.action === "woke_up") {
       const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Date.now() + secs * 1000;
       setAwakeRemainingSec(secs);
       setPhase("awake");
-      notifyRef.current(`${spPrefix}${callName} 已唤醒！${secs} 秒内可直接说指令`);
+      notifyRef.current(fmt("{0}{1} 已唤醒！{2} 秒内可直接说指令", "{0}{1} is awake. Speak a command within {2} seconds.", spPrefix, callName, secs));
     } else if (res.action === "dispatched") {
       const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
       awakeUntilRef.current = Date.now() + secs * 1000;
       setAwakeRemainingSec(secs);
       setPhase("awake");
       if (res.delegated_task) {
-        notifyRef.current(`${spPrefix}前台已回应，已派发 DeepSeek 执行：「${res.delegated_task}」`);
+        notifyRef.current(fmt("{0}前台已回应，已派发 DeepSeek 执行：「{1}」", "{0}Immediate reply sent. Forwarded to DeepSeek: “{1}”", spPrefix, res.delegated_task));
       } else if (res.layered_ack) {
-        notifyRef.current(`${spPrefix}前台秒回：「${res.layered_ack}」`);
+        notifyRef.current(fmt("{0}前台秒回：「{1}」", "{0}Immediate reply: “{1}”", spPrefix, res.layered_ack));
       } else if (res.mailbox?.queued && (res.mailbox.pendingCount ?? 0) > 0) {
         notifyRef.current(
-          `${spPrefix}${callName} 正忙，已暂存信箱（待合并 ${res.mailbox.pendingCount} 条）：「${res.command || res.transcript}」`,
+          fmt("{0}{1} 正忙，已暂存信箱（待合并 {2} 条）：「{3}」", "{0}{1} is busy. Queued for the next turn ({2} pending): “{3}”", spPrefix, callName, res.mailbox.pendingCount, res.command || res.transcript),
         );
       } else if (res.mailbox?.preempted) {
-        notifyRef.current(`${spPrefix}已打断旧任务并执行：「${res.command || res.transcript}」`);
+        notifyRef.current(fmt("{0}已打断旧任务并执行：「{1}」", "{0}Interrupted the previous task and dispatched: “{1}”", spPrefix, res.command || res.transcript));
       } else {
-        notifyRef.current(`${spPrefix}语音指令已送达：「${res.command || res.transcript}」`);
+        notifyRef.current(fmt("{0}语音指令已送达：「{1}」", "{0}Voice command delivered: “{1}”", spPrefix, res.command || res.transcript));
       }
     }
   }, []);
@@ -425,7 +427,7 @@ export function useHandsFreeVoice(opts: {
               setAwakeRemainingSec(secs);
               setLastTranscript(`${hit.template.label} (${Math.round(hit.score * 100)}%)`);
               setLastAction("woke_up");
-              notifyRef.current(`声学模板已唤醒「${hit.template.label}」！${secs} 秒内直接说指令`);
+              notifyRef.current(fmt("声学模板已唤醒「{0}」！{1} 秒内直接说指令", "Wake sound detected for {0}. Speak a command within {1} seconds.", hit.template.label, secs));
               return;
             }
           }
@@ -444,8 +446,8 @@ export function useHandsFreeVoice(opts: {
       } catch (e) {
         const msg = (e as Error).message;
         // Ignore silent/too-short noise errors quietly
-        if (!/太短|未识别到有效语音/.test(msg)) {
-          notifyRef.current(`免提语音识别提示: ${msg}`);
+        if (!/太短|未识别到有效语音/.test(e instanceof DaemonRequestError ? e.diagnostic : msg)) {
+          notifyRef.current(fmt("免提语音识别提示: {0}", "Hands-free recognition: {0}", msg));
         }
       }
     },
@@ -489,19 +491,19 @@ export function useHandsFreeVoice(opts: {
       const silent = Boolean(startOpts?.silent);
       if (opts.demoMode) {
         if (!silent) {
-          notifyRef.current("浏览器仿真模式不支持免提实时语音，请连接本机 beni-daemon");
+          notifyRef.current(t("浏览器仿真模式不支持免提实时语音，请连接本机 beni-daemon", "Browser simulation does not support live hands-free speech. Connect to local beni-daemon."));
         }
         return;
       }
       if (!connectedRef.current) {
         if (!silent) {
-          notifyRef.current("请先连接机器人再开启免提语音监听");
+          notifyRef.current(t("请先连接机器人再开启免提语音监听", "Connect the robot before enabling hands-free listening"));
         }
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
         if (!silent) {
-          notifyRef.current("当前浏览器不支持麦克风音频采集");
+          notifyRef.current(t("当前浏览器不支持麦克风音频采集", "This browser does not support microphone capture"));
         }
         return;
       }
@@ -709,7 +711,7 @@ export function useHandsFreeVoice(opts: {
               if (event.ok === false) {
                 const errText = String(event.error ?? "");
                 if (!errText.includes("未识别到有效语音内容") && !errText.includes("录音太短")) {
-                  notifyRef.current(errText);
+                  notifyRef.current(displayDaemonError(errText));
                 }
               } else {
                 handleResult(event as unknown as VoiceAudioUploadResult);
@@ -862,19 +864,19 @@ export function useHandsFreeVoice(opts: {
       if (opened.fallbackReason) {
         notifyRef.current(opened.fallbackReason);
       } else if (startOpts?.switchNotice) {
-        notifyRef.current(`已切换收音麦克风：${opened.label}${transportTag}`);
+        notifyRef.current(fmt("已切换收音麦克风：{0}{1}", "Recording microphone switched to {0}{1}", opened.label, transportTag));
       } else if (!silent) {
         notifyRef.current(
           initMode === "continuous"
-            ? `全免提连续语音已开启（${opened.label}${transportTag}）：直接说话停顿即发指令`
-            : `免提唤醒已开启（${opened.label}${transportTag}）：直接喊「${wakeList}」即可下发语音指令`,
+            ? fmt("全免提连续语音已开启（{0}{1}）：直接说话停顿即发指令", "Continuous hands-free voice is on ({0}{1}). Pause after speaking to send a command.", opened.label, transportTag)
+            : fmt("免提唤醒已开启（{0}{1}）：直接喊「{2}」即可下发语音指令", "Hands-free wake is on ({0}{1}). Say “{2}” to give a voice command.", opened.label, transportTag, wakeList),
         );
       }
     } catch (e) {
       if (sessionId.current !== id) return;
       stopInternal();
       if (!silent) {
-        notifyRef.current(`无法开启免提麦克风: ${(e as Error).message}`);
+        notifyRef.current(fmt("无法开启免提麦克风: {0}", "Could not enable hands-free microphone: {0}", (e as Error).message));
       }
     }
   }, [flushUtterance, handleResult, opts.demoMode, stopInternal]);
@@ -891,7 +893,7 @@ export function useHandsFreeVoice(opts: {
       if (enabledRef.current) {
         stop();
         if (wasConnected) {
-          notifyRef.current("机器人已断开，已自动关闭免提语音监听");
+          notifyRef.current(t("机器人已断开，已自动关闭免提语音监听", "Robot disconnected. Hands-free listening is off."));
         }
       }
     }
@@ -985,7 +987,7 @@ export function useHandsFreeVoice(opts: {
           gestureCleanupRef.current = null;
           awaitingGestureRef.current = false;
           setAwaitingGesture(false);
-          notifyRef.current("免提语音麦克风已激活");
+          notifyRef.current(t("免提语音麦克风已激活", "Hands-free microphone activated"));
         }
       } catch {
         // fall through
@@ -995,10 +997,10 @@ export function useHandsFreeVoice(opts: {
     if (enabledRef.current) {
       writeHandsFreePref(false);
       stop();
-      notifyRef.current("已关闭免提语音监听");
+      notifyRef.current(t("已关闭免提语音监听", "Hands-free listening turned off"));
     } else {
       if (!connectedRef.current) {
-        notifyRef.current("请先连接机器人再开启免提语音监听");
+        notifyRef.current(t("请先连接机器人再开启免提语音监听", "Connect the robot before enabling hands-free listening"));
         return;
       }
       writeHandsFreePref(true);

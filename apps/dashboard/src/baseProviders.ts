@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { OmniPublicStatus } from "./api";
 
 /**
@@ -29,31 +30,31 @@ const TOKEN_PLAN_WS_URL = "wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/
 export const BASE_PROVIDERS: BaseProvider[] = [
   {
     id: "bailian-token-plan",
-    title: "阿里云百炼 Token Plan",
-    badge: "推荐",
-    desc: "一份订阅全包：DeepSeek-V4.1-Flash 大脑，加上千问语音识别与合成，按月额度不怕超支。",
-    keyLabel: "Token Plan 专属 API Key",
+    title: t("阿里云百炼 Token Plan", "Alibaba Cloud Model Studio Token Plan"),
+    badge: t("推荐", "Recommended"),
+    desc: t("一份订阅全包：DeepSeek-V4.1-Flash 大脑，加上千问语音识别与合成，按月额度不怕超支。", "One subscription covers DeepSeek-V4.1-Flash and Qwen speech recognition and synthesis, with a monthly quota."),
+    keyLabel: t("Token Plan 专属 API Key", "Token Plan API key"),
     keyPlaceholder: "sk-sp-…",
     keyUrl: "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
-    keyUrlLabel: "Token Plan 说明页",
+    keyUrlLabel: t("Token Plan 说明页", "Token Plan details"),
     workerProvider: "bailian",
     workerModel: "deepseek-v4.1-flash",
   },
   {
     id: "bailian",
-    title: "阿里云百炼",
-    desc: "标准 API Key，按量计费。大脑用百炼上的 DeepSeek-V4.1-Flash，语音用百炼实时识别与合成。",
-    keyLabel: "阿里云百炼 API Key",
+    title: t("阿里云百炼", "Alibaba Cloud Model Studio"),
+    desc: t("标准 API Key，按量计费。大脑用百炼上的 DeepSeek-V4.1-Flash，语音用百炼实时识别与合成。", "Pay as you go with a standard API key. Model Studio provides DeepSeek-V4.1-Flash and realtime speech recognition and synthesis."),
+    keyLabel: t("阿里云百炼 API Key", "Model Studio API key"),
     keyPlaceholder: "sk-…",
     keyUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key",
-    keyUrlLabel: "阿里云百炼控制台",
+    keyUrlLabel: t("阿里云百炼控制台", "Alibaba Cloud Model Studio console"),
     workerProvider: "bailian",
     workerModel: "deepseek-v4.1-flash",
   },
   {
     id: "deepseek",
-    title: "DeepSeek 官方",
-    desc: "思考大脑和语音都走 DeepSeek 官方接口，一个密钥全部搞定。",
+    title: t("DeepSeek 官方", "DeepSeek official"),
+    desc: t("思考大脑和语音都走 DeepSeek 官方接口，一个密钥全部搞定。", "One DeepSeek API key covers reasoning and speech."),
     keyLabel: "DeepSeek API Key",
     keyPlaceholder: "sk-…",
     keyUrl: "https://platform.deepseek.com/api_keys",
@@ -64,7 +65,7 @@ export const BASE_PROVIDERS: BaseProvider[] = [
   {
     id: "openrouter",
     title: "OpenRouter",
-    desc: "思考大脑和语音都走 OpenRouter，适合已经在用 OpenRouter 的账号。",
+    desc: t("思考大脑和语音都走 OpenRouter，适合已经在用 OpenRouter 的账号。", "Use your OpenRouter account for both reasoning and speech."),
     keyLabel: "OpenRouter API Key",
     keyPlaceholder: "sk-or-…",
     keyUrl: "https://openrouter.ai/keys",

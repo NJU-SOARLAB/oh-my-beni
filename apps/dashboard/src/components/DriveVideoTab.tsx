@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { apiRequest, type DashboardSnapshot, type UiRole } from "../api";
 import { useGamepadDrive } from "../hooks/useGamepadDrive";
@@ -38,7 +39,7 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
   const { gamepadConnected, gamepadName, gamepadActive, gamepadVectorRef } = useGamepadDrive(canDrive, {
     onEmergencyStop: () => {
       void apiRequest("/api/estop", { method: "POST", role, body: {} })
-        .then(() => notify("手柄已触发急停"))
+        .then(() => notify(t("手柄已触发急停", "Emergency stop triggered by gamepad")))
         .catch(() => {});
     },
     onCycleView: () => setCamera((c) => (c === "main" ? "stereo" : "main")),
@@ -164,7 +165,7 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
       method: "POST",
       role,
       body: { forward, turn, gimbal_yaw, pitch },
-    }).catch((e) => notify(`摇杆被拒: ${(e as Error).message}`));
+    }).catch((e) => notify(fmt("摇杆被拒: {0}", "Joystick input rejected: {0}", (e as Error).message)));
   };
 
   const post = (path: string, body: unknown, ok: string, errPrefix = "") =>
@@ -183,8 +184,8 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
       {/* Camera Preview & Visual Tracking */}
       <Sheet
         className="span-7"
-        title="相机预览与视觉追踪"
-        subtitle={connected ? `主摄 ${snap.video.main_frames} 帧 · 双目 ${snap.video.stereo_frames} 帧` : "尚未连接机器人"}
+        title={t("相机预览与视觉追踪", "Camera preview and visual tracking")}
+        subtitle={connected ? fmt("主摄 {0} 帧 · 双目 {1} 帧", "Main: {0} frames · Stereo: {1} frames", snap.video.main_frames, snap.video.stereo_frames) : t("尚未连接机器人", "No robot connected")}
         actions={
           <div className="row" style={{ gap: 8 }}>
             {connected && (
@@ -201,12 +202,12 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             )}
             <Segmented<"main" | "stereo">
               compact
-              ariaLabel="相机视图"
+              ariaLabel={t("相机视图", "Camera view")}
               value={camera}
               onChange={setCamera}
               options={[
-                { value: "main", label: "主摄", disabled: !connected },
-                { value: "stereo", label: "双目", disabled: !connected },
+                { value: "main", label: t("主摄", "Main camera"), disabled: !connected },
+                { value: "stereo", label: t("双目", "Stereo"), disabled: !connected },
               ]}
             />
           </div>
@@ -224,7 +225,7 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             />
           ) : (
             <span className="text-sm muted">
-              {connected ? "预览默认关闭，点击下方「开启主摄」查看实时画面" : "未连接机器人，暂无视频流"}
+              {connected ? t("预览默认关闭，点击下方「开启主摄」查看实时画面", "Preview is off. Select Start main camera to see live video.") : t("未连接机器人，暂无视频流", "Connect the robot to view video")}
             </span>
           )}
         </div>
@@ -245,14 +246,12 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
                     setCamera("main");
                     setPreviewRequested(true);
                     setStreamNonce((n) => n + 1);
-                    notify("已开启主摄实时预览");
+                    notify(t("已开启主摄实时预览", "Main camera preview started"));
                   })
-                  .catch((e) => notify(`开启主摄失败: ${(e as Error).message}`));
+                  .catch((e) => notify(fmt("开启主摄失败: {0}", "Main camera failed to start: {0}", (e as Error).message)));
               }}
             >
-              <Icon name="play" size={13} />
-              开启主摄
-            </button>
+              <Icon name="play" size={13} />{t("开启主摄", "Start main camera")}</button>
             <button
               type="button"
               className="btn btn-sm btn-subtle"
@@ -266,13 +265,11 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
                   .then(() => {
                     setPreviewRequested(true);
                     setStreamNonce((n) => n + 1);
-                    notify("已请求主摄与双目预览");
+                    notify(t("已请求主摄与双目预览", "Main and stereo previews requested"));
                   })
-                  .catch((e) => notify(`开启预览失败: ${(e as Error).message}`));
+                  .catch((e) => notify(fmt("开启预览失败: {0}", "Preview failed to start: {0}", (e as Error).message)));
               }}
-            >
-              主摄 + 双目
-            </button>
+            >{t("主摄 + 双目", "Main + stereo")}</button>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
@@ -285,13 +282,11 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
                 })
                   .then(() => {
                     setPreviewRequested(false);
-                    notify("已关闭视频预览");
+                    notify(t("已关闭视频预览", "Video preview stopped"));
                   })
-                  .catch((e) => notify(`关闭预览失败: ${(e as Error).message}`));
+                  .catch((e) => notify(fmt("关闭预览失败: {0}", "Failed to stop preview: {0}", (e as Error).message)));
               }}
-            >
-              关闭预览
-            </button>
+            >{t("关闭预览", "Stop preview")}</button>
           </div>
 
           {connected && snap.video.last_sei && (
@@ -305,21 +300,20 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
 
         <div className="row between">
           <div className="row">
-            <span className="field-label">视觉追踪目标（{connected ? targets.length : 0}）</span>
+            <span className="field-label">{t("视觉追踪目标（", "Tracking targets (")}{connected ? targets.length : 0}）</span>
             {!connected || targets.length === 0 ? (
-              <span className="text-sm muted">{connected ? "暂无检测目标" : "未连接机器人"}</span>
+              <span className="text-sm muted">{connected ? t("暂无检测目标", "No targets detected") : t("未连接机器人", "Robot disconnected")}</span>
             ) : (
-              targets.map((t) => (
+              targets.map((target) => (
                 <button
-                  key={t.id}
+                  key={target.id}
                   type="button"
                   className="option-pill"
                   onClick={() =>
-                    void post("/api/tracking", { selected_id: t.id, start: true }, `开始追踪目标 #${t.id}`)
+                    void post("/api/tracking", { selected_id: target.id, start: true }, fmt("开始追踪目标 #{0}", "Started tracking target #{0}", target.id))
                   }
                 >
-                  <Icon name="crosshair" size={13} />
-                  目标 #{t.id}
+                  <Icon name="crosshair" size={13} />{t("目标 #", "Target #")}{target.id}
                 </button>
               ))
             )}
@@ -328,10 +322,8 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             type="button"
             className="btn btn-sm btn-ghost"
             disabled={!connected}
-            onClick={() => void post("/api/tracking", { selected_id: 255, start: false }, "已停止追踪")}
-          >
-            停止追踪
-          </button>
+            onClick={() => void post("/api/tracking", { selected_id: 255, start: false }, t("已停止追踪", "Tracking stopped"))}
+          >{t("停止追踪", "Stop tracking")}</button>
         </div>
       </Sheet>
 
@@ -348,21 +340,19 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
       {/* Joystick Controls */}
       <Sheet
         className="span-4"
-        title="摇杆驾驶"
-        subtitle="50 Hz 单写者混控，200 ms 死人开关"
+        title={t("摇杆驾驶", "Joystick controls")}
+        subtitle={t("50 Hz 单写者混控，200 ms 死人开关", "50 Hz command mixer · 200 ms dead-man timeout")}
         actions={
           <span className="hw-item text-sm muted">
             <StatusDot tone={!connected ? "neutral" : t2 ? "warn" : "neutral"} />
-            {!connected ? "未连接" : t2 ? "T2 已解锁" : "T2 锁定"}
+            {!connected ? t("未连接", "Disconnected") : t2 ? t("T2 已解锁", "T2 unlocked") : t("T2 锁定", "T2 locked")}
           </span>
         }
       >
         {!connected ? (
-          <div className="notice">请先连接机器人，再开启「T2 运动解锁」进行摇杆驾驶。</div>
+          <div className="notice">{t("请先连接机器人，再开启「T2 运动解锁」进行摇杆驾驶。", "Connect the robot, then enable T2 motion to drive.")}</div>
         ) : !t2 ? (
-          <div className="notice">
-            请在顶部安全栏开启「T2 运动解锁」，并在空旷地面手持实体遥控器后再操作驾驶。
-          </div>
+          <div className="notice">{t("请在顶部安全栏开启「T2 运动解锁」，并在空旷地面手持实体遥控器后再操作驾驶。", "Enable T2 motion in the safety toolbar. Drive in an open area with the physical remote at hand.")}</div>
         ) : null}
 
         <div className="dpad-grid">
@@ -377,7 +367,7 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             }}
             onPointerUp={() => pulseIntent(0, 0)}
             onPointerCancel={() => pulseIntent(0, 0)}
-            title="前进"
+            title={t("前进", "Forward")}
           >
             <Icon name="arrowUp" size={18} />
             <span>W</span>
@@ -393,14 +383,12 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             }}
             onPointerUp={() => pulseIntent(0, 0)}
             onPointerCancel={() => pulseIntent(0, 0)}
-            title="左转"
+            title={t("左转", "Turn left")}
           >
             <Icon name="arrowLeft" size={18} />
             <span>A</span>
           </button>
-          <button type="button" className="dpad-btn center" disabled={!t2} onClick={() => pulseIntent(0, 0)} title="回中">
-            回中
-          </button>
+          <button type="button" className="dpad-btn center" disabled={!t2} onClick={() => pulseIntent(0, 0)} title={t("回中", "Center")}>{t("回中", "Center")}</button>
           <button
             type="button"
             className="dpad-btn"
@@ -411,7 +399,7 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             }}
             onPointerUp={() => pulseIntent(0, 0)}
             onPointerCancel={() => pulseIntent(0, 0)}
-            title="右转"
+            title={t("右转", "Turn right")}
           >
             <Icon name="arrowRight" size={18} />
             <span>D</span>
@@ -427,7 +415,7 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             }}
             onPointerUp={() => pulseIntent(0, 0)}
             onPointerCancel={() => pulseIntent(0, 0)}
-            title="后退"
+            title={t("后退", "Reverse")}
           >
             <Icon name="arrowDown" size={18} />
             <span>S</span>
@@ -446,47 +434,45 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
               setKbdActive(next);
             }}
           >
-            {kbdActive ? "键盘驾驶已激活（WASD/方向键 · IJKL 云台）" : "启用键盘驾驶"}
+            {kbdActive ? t("键盘驾驶已激活（WASD/方向键 · IJKL 云台）", "Keyboard driving active (WASD/arrows · IJKL gimbal)") : t("启用键盘驾驶", "Enable keyboard driving")}
           </button>
           <span className="hw-item text-sm muted">
             <StatusDot tone={gamepadActive ? "accent" : gamepadConnected ? "ok" : "neutral"} />
-            {gamepadConnected ? `${gamepadName ?? "手柄"} 已接入` : "未接手柄（支持蓝牙/USB）"}
+            {gamepadConnected ? fmt("{0} 已接入", "{0} connected", gamepadName ?? t("手柄", "Gamepad")) : t("未接手柄（支持蓝牙/USB）", "No gamepad connected (Bluetooth / USB supported)")}
           </span>
         </div>
       </Sheet>
 
       {/* Camera / Manual Mode Switch */}
-      <Sheet className="span-4" title="模式切换" subtitle="Camera / Manual 模式参数防错构造">
+      <Sheet className="span-4" title={t("模式切换", "Change mode")} subtitle={t("Camera / Manual 模式参数防错构造", "Camera / Manual parameters")}>
         <div className="field">
-          <span className="field-label">驾驶模式 drive_mode</span>
+          <span className="field-label">{t("驾驶模式 drive_mode", "Driving mode (drive_mode)")}</span>
           <Segmented<number>
             full
-            ariaLabel="驾驶模式"
+            ariaLabel={t("驾驶模式", "Driving mode")}
             value={driveMode}
             onChange={setDriveMode}
             options={[
-              { value: 0, label: "标准 (0)" },
-              { value: 1, label: "独立云台 (1)" },
+              { value: 0, label: t("标准 (0)", "Standard (0)") },
+              { value: 1, label: t("独立云台 (1)", "Independent gimbal (1)") },
             ]}
           />
         </div>
 
         <div className="field">
-          <span className="field-label">控制方向 control_orientation</span>
+          <span className="field-label">{t("控制方向 control_orientation", "Control orientation (control_orientation)")}</span>
           <Segmented<number>
             full
-            ariaLabel="控制方向"
+            ariaLabel={t("控制方向", "Control orientation")}
             value={controlOrientation}
             onChange={setControlOrientation}
             options={[
-              { value: 2, label: "横屏推荐 (2)" },
-              { value: 1, label: "竖屏校验 (1)" },
+              { value: 2, label: t("横屏推荐 (2)", "Landscape · recommended (2)") },
+              { value: 1, label: t("竖屏校验 (1)", "Portrait · validation test (1)") },
             ]}
           />
           {controlOrientation === 1 && (
-            <span className="text-sm" style={{ color: "var(--warn)" }}>
-              竖屏组合会被本地安全校验拦截，用于验证防错规则。
-            </span>
+            <span className="text-sm" style={{ color: "var(--warn)" }}>{t("竖屏组合会被本地安全校验拦截，用于验证防错规则。", "Local validation rejects the portrait combination. Use it to test parameter checks.")}</span>
           )}
         </div>
 
@@ -498,24 +484,22 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
             void post(
               "/api/mode",
               { mission_id: 1, sub_mode: 0, drive_mode: driveMode, control_orientation: controlOrientation },
-              "模式切换请求已确认",
-              "模式切换被拦截/失败: ",
+              t("模式切换请求已确认", "Mode change confirmed"),
+              t("模式切换被拦截/失败: ", "Mode change rejected or failed: "),
             )
           }
-        >
-          切换到 Camera / Manual
-        </button>
+        >{t("切换到 Camera / Manual", "Switch to Camera / Manual")}</button>
       </Sheet>
 
       {/* 64-bit Joystick Bitfield Inspector */}
       <Sheet
         className="span-4"
-        title="RcJoystick 64 位打包"
-        subtitle="无 Header 实时帧检视"
+        title={t("RcJoystick 64 位打包", "64-bit RcJoystick packet")}
+        subtitle={t("无 Header 实时帧检视", "Live headerless frames")}
         actions={
           <span className="hw-item text-sm muted">
             <StatusDot tone={snap.joystick.tx_armed ? "accent" : "neutral"} />
-            {snap.joystick.tx_armed ? "发送中" : "空闲"}
+            {snap.joystick.tx_armed ? t("发送中", "Transmitting") : t("空闲", "Idle")}
           </span>
         }
       >
@@ -525,23 +509,23 @@ export const DriveVideoTab: React.FC<DriveVideoTabProps> = ({
 
         <div className="kv-matrix" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
           <div className="kv-cell">
-            <div className="kv-k">发送帧数</div>
+            <div className="kv-k">{t("发送帧数", "Frames sent")}</div>
             <div className="kv-v">{snap.joystick.tx_count}</div>
           </div>
           <div className="kv-cell">
-            <div className="kv-k">锁定 / 暂停位</div>
+            <div className="kv-k">{t("锁定 / 暂停位", "Lock / pause bits")}</div>
             <div className="kv-v" style={{ color: snap.joystick.ispause ? "var(--danger)" : undefined }}>
               {snap.joystick.islock} / {snap.joystick.ispause}
             </div>
           </div>
           <div className="kv-cell">
-            <div className="kv-k">摇杆 ch0 / ch1 / ch2</div>
+            <div className="kv-k">{t("摇杆 ch0 / ch1 / ch2", "Joystick ch0 / ch1 / ch2")}</div>
             <div className="kv-v">
               {f.channel0} / {f.channel1} / {f.channel2}
             </div>
           </div>
           <div className="kv-cell">
-            <div className="kv-k">云台 / 横滚 / 高度</div>
+            <div className="kv-k">{t("云台 / 横滚 / 高度", "Gimbal / roll / height")}</div>
             <div className="kv-v">
               {f.channel3} / {f.roll} / {f.height}
             </div>

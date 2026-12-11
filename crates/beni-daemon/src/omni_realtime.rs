@@ -364,8 +364,51 @@ struct SecretFile {
     mailbox_idle_coalesce_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ConversationLanguage {
+    #[default]
+    Zh,
+    En,
+}
+
+impl ConversationLanguage {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Zh => "zh",
+            Self::En => "en",
+        }
+    }
+
+    fn bailian_voice<'a>(self, model: &str, configured: &'a str) -> &'a str {
+        if self == Self::En {
+            if model.contains("audio-3.1") && configured == "longanwen_v3.1" {
+                return "emily_v3.1";
+            }
+            if !is_audio31_model(model) && configured == "Serena" {
+                return "Jennifer";
+            }
+        }
+        configured
+    }
+
+    fn reply_instruction(self) -> &'static str {
+        match self {
+            Self::Zh => "Write and speak your replies to the user in Mandarin Chinese.",
+            Self::En => "Write and speak your replies to the user in English.",
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct LanguageSetting {
+    pub language: ConversationLanguage,
+}
+
 #[derive(Debug, Clone)]
 pub struct OmniConfig {
+    pub language: ConversationLanguage,
+    language_selected: bool,
     pub model: String,
     pub voice_architecture: String, // "layered" | "asr_worker_tts" | "omni_direct"
     /// Explicit provider-first TTS engine: "deepseek" | "system" | "bailian" | "openrouter" | "custom"
@@ -426,6 +469,15 @@ pub struct OmniConfig {
 }
 
 impl OmniConfig {
+    fn custom_asr_language(&self) -> &str {
+        if self.language_selected {
+            self.language.code()
+        } else {
+            // Older configurations support custom language codes and automatic detection.
+            self.asr_custom_language.trim()
+        }
+    }
+
     /// Active wake-word list combining `robot_name` (from SOUL settings) + user `wake_words`.
     pub fn effective_wake_words(&self) -> Vec<String> {
         crate::core::effective_wake_words(&self.robot_name, &self.wake_words)
@@ -1297,6 +1349,7 @@ fn match_wake_word_depth(transcript: &str, wake_words: &[String], depth: u8) -> 
 
 struct LiveSession {
     ws: WsConn,
+    language: ConversationLanguage,
     model: String,
     pending_calls: HashSet<String>,
     voice: String,
@@ -1306,6 +1359,7 @@ struct LiveSession {
 struct WarmAsrConn {
     ws: WsConn,
     corpus_key: String,
+    language: ConversationLanguage,
     last_used: Instant,
 }
 
@@ -1740,8 +1794,25 @@ impl OmniRealtimeManager {
             );
         }
 
+        let language_path = path.with_file_name("conversation-language.json");
+        let language = match std::fs::read(&language_path) {
+            Ok(bytes) => serde_json::from_slice::<LanguageSetting>(&bytes)
+                .map(|settings| Some(settings.language))
+                .unwrap_or_else(|err| {
+                    warn!("Invalid conversation language setting: {err}");
+                    None
+                }),
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    warn!("Could not read conversation language: {err}");
+                }
+                None
+            }
+        };
         let mgr = Arc::new(Self {
             config: RwLock::new(OmniConfig {
+                language: language.unwrap_or_default(),
+                language_selected: language.is_some(),
                 model,
                 voice_architecture,
                 tts_provider,
@@ -1823,6 +1894,27 @@ impl OmniRealtimeManager {
 
     pub async fn snapshot_config(&self) -> OmniConfig {
         self.config.read().await.clone()
+    }
+
+    pub async fn conversation_language(&self) -> ConversationLanguage {
+        self.config.read().await.language
+    }
+
+    pub async fn set_conversation_language(&self, language: ConversationLanguage) -> Result<()> {
+        let mut cfg = self.config.write().await;
+        let path = cfg.secret_path.with_file_name("conversation-language.json");
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        tokio::fs::write(&tmp, serde_json::to_vec(&LanguageSetting { language })?).await?;
+        if let Err(err) = tokio::fs::rename(&tmp, &path).await {
+            let _ = tokio::fs::remove_file(tmp).await;
+            return Err(err.into());
+        }
+        cfg.language = language;
+        cfg.language_selected = true;
+        Ok(())
     }
 
     pub fn try_wake_words(&self) -> Vec<String> {
@@ -1912,7 +2004,7 @@ impl OmniRealtimeManager {
             asr_custom_configured: asr_custom_ok,
             asr_custom_key_masked: cfg.asr_custom_api_key.as_deref().map(mask_key),
             asr_custom_model: cfg.asr_custom_model.clone(),
-            asr_custom_language: cfg.asr_custom_language.clone(),
+            asr_custom_language: cfg.custom_asr_language().to_owned(),
             deepseek_tts_voice: cfg.deepseek_tts_voice.clone(),
             deepseek_key_configured: ds_key.is_some(),
             deepseek_key_masked: ds_key.as_ref().map(|(k, _)| mask_key(k)),
@@ -2395,11 +2487,8 @@ impl OmniRealtimeManager {
     /// Resolve which voice parameter matches a given Realtime model (`_v3.1` voices for Qwen Audio 3.1,
     /// Omni voice IDs for Qwen3.8 Omni Realtime).
     fn resolve_realtime_voice(cfg: &OmniConfig, target_model: &str) -> String {
-        if is_audio31_model(target_model) {
-            cfg.tts_voice.clone()
-        } else {
-            cfg.voice.clone()
-        }
+        let configured = if is_audio31_model(target_model) { &cfg.tts_voice } else { &cfg.voice };
+        cfg.language.bailian_voice(target_model, configured).to_owned()
     }
 
     pub fn note_native_audio_frame(&self) {
@@ -2448,14 +2537,11 @@ impl OmniRealtimeManager {
             "openrouter" => cfg.openrouter_voice.clone(),
             "custom" => cfg.custom_tts_voice.clone(),
             _ => {
-                if cfg.voice_architecture == "asr_worker_tts" || is_audio31_model(&cfg.model) {
-                    cfg.tts_voice.clone()
-                } else {
-                    cfg.voice.clone()
-                }
+                let model = if cfg.voice_architecture == "asr_worker_tts" { &cfg.tts_model } else { &cfg.model };
+                Self::resolve_realtime_voice(&cfg, model)
             }
         };
-        let cache_key = format!("{}:{}", cfg.tts_provider, active_voice);
+        let cache_key = format!("{}:{}:{}", cfg.tts_provider, active_voice, cfg.language.code());
         {
             let guard = self.wake_ack_cache.lock().await;
             if let Some((ref k, ref t, ref pcm)) = *guard {
@@ -2931,6 +3017,10 @@ impl OmniRealtimeManager {
         voice: &str,
         clean: &str,
     ) -> Result<SynthesizedTts> {
+        let instructions = match self.conversation_language().await {
+            ConversationLanguage::En => "Read the supplied text aloud naturally in English, exactly as written.",
+            ConversationLanguage::Zh => "你是一个语音朗读器。请原样、自然流畅地朗读用户提供的文字，不要添加或删减任何内容。",
+        };
         let mut req = self.http_client.post(endpoint).json(&json!({
             "model": model,
             "modalities": ["text", "audio"],
@@ -2939,7 +3029,7 @@ impl OmniRealtimeManager {
             "messages": [
                 {
                     "role": "system",
-                    "content": "你是一个语音朗读器。请原样、自然流畅地朗读用户提供的文字，不要添加或删减任何内容。"
+                    "content": instructions
                 },
                 { "role": "user", "content": clean }
             ]
@@ -3104,7 +3194,7 @@ impl OmniRealtimeManager {
         let voice = voice_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&cfg.tts_voice)
+            .unwrap_or_else(|| cfg.language.bailian_voice(&cfg.tts_model, &cfg.tts_voice))
             .to_string();
         let endpoint = tts_31_http_url(&cfg.ws_base_url)?;
         let resp = self
@@ -3163,18 +3253,16 @@ impl OmniRealtimeManager {
             None => cfg.voice_architecture == "asr_worker_tts" || is_audio31_model(&cfg.model),
         };
         if use_31 {
-            let target_voice = explicit.unwrap_or(&cfg.tts_voice);
-            match self.tts_31_pcm24k(text, Some(target_voice)).await {
+            match self.tts_31_pcm24k(text, explicit).await {
                 Ok(res) if res.0.len() >= 2 => Ok(res),
                 Err(e) => {
                     warn!("qwen-audio-3.1-tts-flash failed ({e:#}), falling back to Realtime say_pcm24k");
-                    self.say_pcm24k_with_voice(text, Some(&cfg.voice)).await
+                    self.say_pcm24k_with_voice(text, None).await
                 }
-                Ok(_) => self.say_pcm24k_with_voice(text, Some(&cfg.voice)).await,
+                Ok(_) => self.say_pcm24k_with_voice(text, None).await,
             }
         } else {
-            let target_voice = explicit.unwrap_or(&cfg.voice);
-            self.say_pcm24k_with_voice(text, Some(target_voice)).await
+            self.say_pcm24k_with_voice(text, explicit).await
         }
     }
 
@@ -3239,7 +3327,7 @@ impl OmniRealtimeManager {
             format!("\n【人设与相处默契（SOUL.md）】\n{}\n", soul_view.content.trim())
         };
 
-        let instructions = format!(
+        let mut instructions = format!(
             "主人对你的称呼是「{}」。你是这台轮足陪伴机器人的纯语音前台，**你没有任何电机、轮子、云台、灯环或摄像头控制权**。\n\
              当前真实硬件状态：mode={:?}, paused={is_paused}, 姿态={posture}, 电量={soc}, companion_mode={companion_on}。{soul_block}{facts_block}\n\
              【核心分工规则（必须严格遵守）】\n\
@@ -3251,6 +3339,9 @@ impl OmniRealtimeManager {
             soul_view.robot_name,
             body_st.mode,
         );
+
+        instructions.push('\n');
+        instructions.push_str(cfg.language.reply_instruction());
 
         let tools = json!([{
             "type": "function",
@@ -3531,19 +3622,19 @@ impl OmniRealtimeManager {
         let Some(api_key) = cfg.api_key.filter(|k| !k.trim().is_empty()) else {
             bail!("Bailian Realtime API key not configured");
         };
-        let voice = voice_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&cfg.voice)
-            .to_string();
-        if is_audio31_voice(&voice) {
-            return self.tts_31_pcm24k(text, Some(&voice)).await;
-        }
         let target_model = if is_audio31_model(&cfg.model) {
             "qwen3.8-omni-flash-realtime"
         } else {
             cfg.model.as_str()
         };
+        let voice = voice_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| cfg.language.bailian_voice(target_model, &cfg.voice))
+            .to_string();
+        if is_audio31_voice(&voice) {
+            return self.tts_31_pcm24k(text, Some(&voice)).await;
+        }
         let mut ws = open_ws(&cfg.ws_base_url, target_model, &api_key).await?;
         wait_for_event(&mut ws, "session.created").await?;
 
@@ -3559,7 +3650,10 @@ impl OmniRealtimeManager {
         send_ws_json(&mut ws, &json!({ "type": "session.update", "session": session })).await?;
         wait_for_event(&mut ws, "session.updated").await?;
 
-        let prompt = format!("请说下面引号里的话（只说这句话，原样，不加别的）：\n「{}」", text.trim());
+        let prompt = match cfg.language {
+            ConversationLanguage::Zh => format!("请说下面引号里的话（只说这句话，原样，不加别的）：\n「{}」", text.trim()),
+            ConversationLanguage::En => format!("Read this text aloud in English, exactly as written:\n{}", text.trim()),
+        };
         send_ws_json(
             &mut ws,
             &json!({
@@ -3690,7 +3784,7 @@ impl OmniRealtimeManager {
                 }
             ],
             "stream": false,
-            "asr_options": { "enable_itn": false }
+            "asr_options": { "enable_itn": false, "language": cfg.language.code() }
         });
 
         let resp = self
@@ -3777,9 +3871,10 @@ impl OmniRealtimeManager {
 
         let corpus_text = build_asr_corpus(&cfg.robot_name, &cfg.wake_words);
         let payload = if url.contains("/chat/completions") {
-            let prompt = format!(
-                "请将这段语音精确转写为文字，只输出转写文本本身。常见称呼词：{corpus_text}。"
-            );
+            let prompt = match cfg.language {
+                ConversationLanguage::Zh => format!("请准确转写中文语音，只输出原话。常见称呼词：{corpus_text}。"),
+                ConversationLanguage::En => format!("Transcribe the English speech verbatim. Output only the transcript. Names you may hear: {corpus_text}."),
+            };
             json!({
                 "model": model,
                 "temperature": 0,
@@ -3794,6 +3889,7 @@ impl OmniRealtimeManager {
         } else {
             json!({
                 "model": model,
+                "language": cfg.language.code(),
                 "input_audio": {
                     "data": b64,
                     "format": "wav"
@@ -3850,9 +3946,9 @@ impl OmniRealtimeManager {
         if !corpus_text.is_empty() {
             form = form.text("prompt", corpus_text);
         }
-        let lang = cfg.asr_custom_language.trim();
-        if !lang.is_empty() {
-            form = form.text("language", lang.to_string());
+        let language = cfg.custom_asr_language();
+        if !language.is_empty() {
+            form = form.text("language", language.to_owned());
         }
         let mut req = self.http_client.post(&url).multipart(form);
         if let Some(key) = cfg.asr_custom_api_key.as_deref().filter(|k| !k.trim().is_empty()) {
@@ -3904,7 +4000,7 @@ impl OmniRealtimeManager {
             let warm_opt = {
                 let mut guard = mgr.stream_asr_ws.lock().await;
                 match guard.take() {
-                    Some(c) if c.corpus_key == corpus_text && c.last_used.elapsed().as_secs() < 35 => {
+                    Some(c) if c.language == cfg.language && c.corpus_key == corpus_text && c.last_used.elapsed().as_secs() < 35 => {
                         Some(c.ws)
                     }
                     Some(mut stale) => {
@@ -3943,7 +4039,7 @@ impl OmniRealtimeManager {
                     .await?;
                     wait_for_event(&mut fresh, "session.created").await?;
                     let session_update = if token_plan {
-                        hosted_asr_session_update(asr_model, &corpus_text)
+                        hosted_asr_session_update(asr_model, &corpus_text, cfg.language)
                     } else {
                         json!({
                             "type": "session.update",
@@ -3951,7 +4047,7 @@ impl OmniRealtimeManager {
                                 "input_audio_format": "pcm",
                                 "sample_rate": 16000,
                                 "input_audio_transcription": {
-                                    "language": "zh",
+                                    "language": cfg.language.code(),
                                     "corpus": { "text": corpus_text }
                                 },
                                 "turn_detection": null
@@ -4093,6 +4189,7 @@ impl OmniRealtimeManager {
                     if let Some(mut prev) = guard.replace(WarmAsrConn {
                         ws,
                         corpus_key: corpus_text.clone(),
+                        language: cfg.language,
                         last_used: Instant::now(),
                     }) {
                         let _ = prev.ws.close(None).await;
@@ -4137,7 +4234,7 @@ impl OmniRealtimeManager {
             let mut ws_opt = if attempt == 0 {
                 let mut guard = self.asr_ws.lock().await;
                 match guard.take() {
-                    Some(c) if c.corpus_key == corpus_text && c.last_used.elapsed().as_secs() < 50 => {
+                    Some(c) if c.language == cfg.language && c.corpus_key == corpus_text && c.last_used.elapsed().as_secs() < 50 => {
                         Some((c.ws, true))
                     }
                     Some(mut stale) => {
@@ -4158,7 +4255,7 @@ impl OmniRealtimeManager {
                     let (host_model, asr_model) = bailian_hosted_asr_models(&cfg.ws_base_url);
                     let mut fresh = open_ws(&cfg.ws_base_url, host_model, &api_key).await?;
                     wait_for_event(&mut fresh, "session.created").await?;
-                    send_ws_json(&mut fresh, &hosted_asr_session_update(asr_model, &corpus_text)).await?;
+                    send_ws_json(&mut fresh, &hosted_asr_session_update(asr_model, &corpus_text, cfg.language)).await?;
                     wait_for_event(&mut fresh, "session.updated").await?;
                     (fresh, false)
                 }
@@ -4212,6 +4309,7 @@ impl OmniRealtimeManager {
                     if let Some(mut prev) = guard.replace(WarmAsrConn {
                         ws,
                         corpus_key: corpus_text.clone(),
+                        language: cfg.language,
                         last_used: Instant::now(),
                     }) {
                         let _ = prev.ws.close(None).await;
@@ -4380,6 +4478,8 @@ impl OmniRealtimeManager {
             .unwrap_or(&cfg.model)
             .to_string();
         let mut exchange = ModelExchange::parse(&body);
+        exchange.instructions.push('\n');
+        exchange.instructions.push_str(cfg.language.reply_instruction());
         let has_images = !exchange.latest_images.is_empty()
             || exchange.results.iter().any(|r| !r.images.is_empty());
         // Never send camera/vision images to `qwen-audio-3.1-realtime-flash` (which is audio-only and
@@ -4518,6 +4618,7 @@ impl OmniRealtimeManager {
                 completion_id,
                 created,
                 req_model,
+                cfg.language,
                 voice,
                 spoken,
             )
@@ -4549,7 +4650,7 @@ impl OmniRealtimeManager {
         if !incoming_ids.is_empty() {
             if let Some(mut held) = self.live.lock().await.take() {
                 let model_compatible = !(incoming_has_images && is_audio31_model(&held.model));
-                if model_compatible && !held.pending_calls.is_empty() && incoming_ids == held.pending_calls {
+                if model_compatible && held.language == cfg.language && !held.pending_calls.is_empty() && incoming_ids == held.pending_calls {
                     let mut ok = true;
                     let mut tool_images: Vec<String> = Vec::new();
                     for r in &exchange.results {
@@ -4739,6 +4840,7 @@ impl OmniRealtimeManager {
         completion_id: String,
         created: i64,
         model: String,
+        language: ConversationLanguage,
         voice: String,
         spoken: bool,
     ) {
@@ -4980,6 +5082,7 @@ impl OmniRealtimeManager {
                 if !pending_calls.is_empty() {
                     *self.live.lock().await = Some(LiveSession {
                         ws,
+                        language,
                         model,
                         pending_calls,
                         voice,
@@ -5700,7 +5803,7 @@ fn bailian_hosted_asr_models(ws_base_url: &str) -> (&'static str, &'static str) 
 }
 
 /// `session.update` for a transcription-only session hosted on a Realtime model.
-fn hosted_asr_session_update(asr_model: &str, corpus_text: &str) -> Value {
+fn hosted_asr_session_update(asr_model: &str, corpus_text: &str, language: ConversationLanguage) -> Value {
     json!({
         "type": "session.update",
         "session": {
@@ -5709,6 +5812,7 @@ fn hosted_asr_session_update(asr_model: &str, corpus_text: &str) -> Value {
             "instructions": "",
             "input_audio_transcription": {
                 "model": asr_model,
+                "language": language.code(),
                 "corpus": { "text": corpus_text }
             },
             "audio": {
@@ -6212,6 +6316,8 @@ mod tests {
         );
 
         let cfg = OmniConfig {
+            language: ConversationLanguage::Zh,
+            language_selected: false,
             model: "qwen-audio-3.1-realtime-flash".into(),
             voice_architecture: "layered".into(),
             tts_provider: "deepseek".into(),
@@ -6373,6 +6479,34 @@ records:
             "https://tts.example.com/custom/tts"
         );
         assert!(normalize_openai_speech_url("ftp://bad.example.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn conversation_language_survives_restart_and_selects_asr_locale() {
+        let dir = std::env::temp_dir().join(format!("beni-language-{}", uuid::Uuid::new_v4()));
+        let voice_config = dir.join("voice.json");
+        let manager = OmniRealtimeManager::load(&voice_config);
+        assert_eq!(manager.conversation_language().await, ConversationLanguage::Zh);
+        manager.set_conversation_language(ConversationLanguage::En).await.unwrap();
+        let restarted = OmniRealtimeManager::load(&voice_config);
+        assert_eq!(restarted.public_status().await.asr_custom_language, "en");
+        let selected = restarted.conversation_language().await;
+        assert_eq!(selected, ConversationLanguage::En);
+        assert_eq!(selected.bailian_voice("qwen-audio-3.1-tts-flash", "longanwen_v3.1"), "emily_v3.1");
+        assert_eq!(selected.bailian_voice("qwen-audio-3.0-tts-plus", "longanlingxin"), "longanlingxin");
+        assert_eq!(selected.bailian_voice("qwen3.8-omni-flash-realtime", "Serena"), "Jennifer");
+        assert_eq!(selected.bailian_voice("qwen3.8-omni-flash-realtime", "Maia"), "Maia");
+        let session = hosted_asr_session_update("asr", "Beni", selected);
+        assert_eq!(session["session"]["input_audio_transcription"]["language"], "en");
+        assert!(!voice_config.exists(), "switching language must preserve provider configuration");
+        assert!(serde_json::from_value::<LanguageSetting>(json!({"language":"fr"})).is_err());
+        std::fs::remove_file(dir.join("conversation-language.json")).unwrap();
+        std::fs::write(&voice_config, r#"{"asr_custom_language":"fr"}"#).unwrap();
+        let legacy = OmniRealtimeManager::load(&voice_config);
+        assert_eq!(legacy.public_status().await.asr_custom_language, "fr");
+        legacy.set_conversation_language(ConversationLanguage::Zh).await.unwrap();
+        assert_eq!(legacy.public_status().await.asr_custom_language, "zh");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
