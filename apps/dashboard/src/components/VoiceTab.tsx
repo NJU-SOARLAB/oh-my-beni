@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -81,10 +82,10 @@ const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 const HOLD_KEYS = new Set([...MOVE_KEYS, "KeyI", "KeyJ", "KeyK", "KeyL", "Shift"]);
 const TAP_KEYS = new Set(["Space", "KeyC"]);
 
-const JUMP_LOCKED_MSG = "安全锁开启中，已限制跳跃（点击顶栏「安全锁」解锁后可跳）";
-const STOWED_DRIVE_MSG = "按 Space / 手柄 A 从收纳启动站起";
+const JUMP_LOCKED_MSG = t("安全锁开启中，已限制跳跃（点击顶栏「安全锁」解锁后可跳）", "The safety lock disables jumping. Unlock it in the top bar to jump.");
+const STOWED_DRIVE_MSG = t("按 Space / 手柄 A 从收纳启动站起", "Press Space or gamepad A to stand up from the stowed position");
 const GAMEPAD_LEGEND_MSG =
-  "手柄：左摇杆移动 · 右摇杆云台/转向 · A/↑ 起跳 · B/↓ 蹲趴 · RT/RB 加速 · LT/LB 慢速 · Y 切视角 · X 预览 · Menu 急停";
+  t("手柄：左摇杆移动 · 右摇杆云台/转向 · A/↑ 起跳 · B/↓ 蹲趴 · RT/RB 加速 · LT/LB 慢速 · Y 切视角 · X 预览 · Menu 急停", "Gamepad: left stick to drive, right stick to aim or turn, A/↑ to jump, B/↓ to crouch, RT/RB to boost, LT/LB to slow down, Y to change view, X for preview, Menu for emergency stop");
 
 function normalizeKey(code: string): string {
   if (code === "ShiftLeft" || code === "ShiftRight") return "Shift";
@@ -134,43 +135,43 @@ const MISSIONS: MissionPreset[] = [
   {
     id: "manual",
     label: "Manual",
-    caption: "手动驾驶",
+    caption: t("手动驾驶", "Manual drive"),
     osd: "MANUAL",
-    title: "Camera / Manual 手动驾驶（使用下方驾驶模式与控制方向）",
+    title: t("Camera / Manual 手动驾驶（使用下方驾驶模式与控制方向）", "Camera / Manual drive (set the drive mode and orientation below)"),
     mission_id: 1,
     sub_mode: 0,
-    ok: "已切换到 Camera / Manual 驾驶模式",
+    ok: t("已切换到 Camera / Manual 驾驶模式", "Switched to Camera / Manual drive"),
   },
   {
     id: "spotlight",
     label: "Spotlight",
-    caption: "目标跟随",
+    caption: t("目标跟随", "Target tracking"),
     osd: "SPOTLIGHT",
-    title: "Spotlight 目标锁定",
+    title: t("Spotlight 目标锁定", "Spotlight target lock"),
     mission_id: 1,
     sub_mode: 1,
-    ok: "已切换到 Spotlight 目标锁定",
+    ok: t("已切换到 Spotlight 目标锁定", "Switched to Spotlight target lock"),
   },
   {
     id: "follow",
     label: "Follow",
-    caption: "跟随行进",
+    caption: t("跟随行进", "Follow"),
     osd: "FOLLOW",
-    title: "Follow 智能跟随（1.8 m）",
+    title: t("Follow 智能跟随（1.8 m）", "Smart Follow (1.8 m)"),
     mission_id: 1,
     sub_mode: 2,
     extra: { follow_distance_m: 1.8 },
-    ok: "已切换到 Follow 智能跟随",
+    ok: t("已切换到 Follow 智能跟随", "Switched to smart follow"),
   },
   {
     id: "dock",
-    label: "回充",
-    caption: "返回充电",
+    label: t("回充", "Return to dock"),
+    caption: t("返回充电", "Return to charge"),
     osd: "DOCK",
-    title: "Pet 自动回充",
+    title: t("Pet 自动回充", "Pet auto-docking"),
     mission_id: 3,
     sub_mode: 2,
-    ok: "已发送 Pet 自动回充指令",
+    ok: t("已发送 Pet 自动回充指令", "Sent the auto-dock command"),
   },
 ];
 
@@ -336,7 +337,7 @@ const AttitudeBall: React.FC<{ rollDeg: number; pitchDeg: number; size?: number 
       style={size ? { width: size, height: size } : undefined}
       viewBox="-54 -54 108 108"
       role="img"
-      aria-label="姿态仪"
+      aria-label={t("姿态仪", "Attitude indicator")}
     >
       <defs>
         <clipPath id={clipId}>
@@ -406,41 +407,41 @@ const AttitudeBall: React.FC<{ rollDeg: number; pitchDeg: number; size?: number 
 };
 
 const LED_PRESETS = [
-  { id: "idle_breath", label: "呼吸待命", color: "#60a5fa" },
-  { id: "listening_cyan", label: "倾听", color: "#14b8a6" },
-  { id: "thinking_amber", label: "思考", color: "#f59e0b" },
-  { id: "speaking_wave", label: "说话律动", color: "#6366f1" },
-  { id: "happy_rainbow", label: "开心彩虹", color: "conic" },
-  { id: "alert_red", label: "警戒红闪", color: "#ef4444" },
-  { id: "off", label: "熄灭", color: "#9ca3af" },
+  { id: "idle_breath", label: t("呼吸待命", "Breathing idle"), color: "#60a5fa" },
+  { id: "listening_cyan", label: t("倾听", "Listening"), color: "#14b8a6" },
+  { id: "thinking_amber", label: t("思考", "Thinking"), color: "#f59e0b" },
+  { id: "speaking_wave", label: t("说话律动", "Speech pulse"), color: "#6366f1" },
+  { id: "happy_rainbow", label: t("开心彩虹", "Happy rainbow"), color: "conic" },
+  { id: "alert_red", label: t("警戒红闪", "Flashing red alert"), color: "#ef4444" },
+  { id: "off", label: t("熄灭", "Lights off"), color: "#9ca3af" },
 ];
 
 const GESTURES = [
-  { id: "nod", label: "点头" },
-  { id: "shake_head", label: "摇头" },
-  { id: "tilt_curious", label: "好奇歪头" },
-  { id: "happy_wiggle", label: "开心摇摆" },
-  { id: "crouch_shy", label: "害羞蹲低" },
+  { id: "nod", label: t("点头", "Nod") },
+  { id: "shake_head", label: t("摇头", "Shake head") },
+  { id: "tilt_curious", label: t("好奇歪头", "Curious tilt"), compactLabel: t("歪头", "Tilt") },
+  { id: "happy_wiggle", label: t("开心摇摆", "Happy wiggle"), compactLabel: t("摇摆", "Wiggle") },
+  { id: "crouch_shy", label: t("害羞蹲低", "Shy crouch") },
 ];
 
-const QUICK_PHRASES = ["你好班尼，今天开心吗？", "看看前面有什么", "停下！"];
+const QUICK_PHRASES = [t("你好班尼，今天开心吗？", "Hi Beni, how are you today?"), t("看看前面有什么", "Look ahead and tell me what you see"), t("停下！", "Stop!")];
 
 const ROLE_LABEL: Record<string, string> = {
-  child: "孩子",
-  "child-mic": "麦克风",
+  child: t("孩子", "Child"),
+  "child-mic": t("麦克风", "Microphone"),
   beni: "Beni",
-  system: "系统安全",
-  guardian: "监护人",
+  system: t("系统安全", "Safety system"),
+  guardian: t("监护人", "Guardian"),
 };
 
 const STATUS_LABEL: Record<string, string> = {
   final: "",
   received: "",
-  spoken: "已播报",
-  speaking: "播报中",
-  interrupted: "已打断",
-  fast_stop: "快停",
-  queued: "排队中",
+  spoken: t("已播报", "Spoken"),
+  speaking: t("播报中", "Speaking"),
+  interrupted: t("已打断", "Interrupted"),
+  fast_stop: t("快停", "Quick stop"),
+  queued: t("排队中", "Queued"),
 };
 
 export const VoiceTab: React.FC<VoiceTabProps> = ({
@@ -512,7 +513,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const stickBoostRef = useRef(false);
 
   // Direct voice & speaker state
-  const [sayText, setSayText] = useState("你好呀！我是你的机器人好朋友班尼，很高兴认识你！");
+  const [sayText, setSayText] = useState(t("你好呀！我是你的机器人好朋友班尼，很高兴认识你！", "Hi! I'm Beni, your robot friend. It's nice to meet you!"));
   const [provider, setProvider] = useState("auto");
   const [childInput, setChildInput] = useState("");
   const [sendingUtterance, setSendingUtterance] = useState(false);
@@ -529,11 +530,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
   // Keyboard driving is never gated by the safety lock — only by link, role and READY mode.
   const driveBlock = !connected
-    ? "未连接机器人"
+    ? t("未连接机器人", "Robot disconnected")
     : role !== "debug"
-      ? "监护角色不可驾驶"
+      ? t("监护角色不可驾驶", "Guardians cannot drive")
       : mode !== "READY"
-        ? `当前 ${mode}，恢复 READY 后可驾驶`
+        ? fmt("当前 {0}，恢复 READY 后可驾驶", "Currently {0}. Driving is available in READY mode.", mode)
         : null;
   const canDrive = driveBlock === null;
 
@@ -575,7 +576,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const yawDeg = connected
     ? finite(hasOdomYaw ? radToDeg(odom!.yaw) : hasRstatGimbal ? Number(rstat.gimbal_angle) / 10 : 0)
     : 0;
-  const yawAxisLabel = !hasOdomYaw && hasRstatGimbal ? "云台" : "Y";
+  const yawAxisLabel = !hasOdomYaw && hasRstatGimbal ? t("云台", "Gimbal") : "Y";
   const socRaw =
     snap.body_state.digest?.battery_soc ??
     snap.topics["device/status/pmu/osd_status"]?.data?.soc ??
@@ -597,21 +598,21 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     obstacleM !== null
       ? `${obstacleM.toFixed(2)} m`
       : oaIntervening
-        ? "避障介入"
+        ? t("避障介入", "Obstacle avoidance active")
         : oaEffective
-          ? "避障中"
+          ? t("避障中", "Avoiding obstacle")
           : isBodyLocked && oaRequested
-            ? "待站立"
+            ? t("待站立", "Waiting for standing posture")
             : camLux !== null && camLux < 15 && oaRequested
-              ? "光暗待命"
+              ? t("光暗待命", "Waiting for more light")
               : oaRequested
-                ? "待生效"
+                ? t("待生效", "Pending")
                 : "—";
   const obstacleWarn = (obstacleM !== null && obstacleM < 0.5) || oaIntervening;
   const obstacleTitle =
     obstacleM !== null
-      ? `最近障碍距离 ${obstacleM.toFixed(2)} m（双目深度避障）`
-      : `双目避障状态位 0x${oaFlags.toString(16)}（已请求=${oaRequested ? "是" : "否"}，生效=${oaEffective ? "是" : "否"}，环境光 cur_lux=${camLux ?? "—"}）；站立且光线充足时返回距离`;
+      ? fmt("最近障碍距离 {0} m（双目深度避障）", "Nearest obstacle: {0} m (stereo depth)", obstacleM.toFixed(2))
+      : fmt("双目避障状态位 0x{0}（已请求={1}，生效={2}，环境光 cur_lux={3}）；站立且光线充足时返回距离", "Stereo avoidance flags 0x{0} (requested: {1}, active: {2}, ambient light cur_lux: {3}). Distance is available when standing in sufficient light.", oaFlags.toString(16), oaRequested ? t("是", "Yes") : t("否", "No"), oaEffective ? t("是", "Yes") : t("否", "No"), camLux ?? "—");
 
   // Live posture from hardware + an optimistic overlay that wins for a short grace window
   const livePosture: PostureState = connected ? postureFromSnap(snap) : "stowed";
@@ -893,7 +894,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     apiRequest("/api/stand", { method: "POST", role: roleRef.current, body: POSTURE_REQUEST[next] }).catch((e) => {
       if (graceTimerRef.current !== null) window.clearTimeout(graceTimerRef.current);
       settle();
-      notify(`姿态切换失败: ${(e as Error).message}`);
+      notify(fmt("姿态切换失败: {0}", "Posture change failed: {0}", (e as Error).message));
     });
   };
 
@@ -904,7 +905,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       return;
     }
     if (driveBlockRef.current) {
-      showHint(`暂不可跳跃：${driveBlockRef.current}`);
+      showHint(fmt("暂不可跳跃：{0}", "Jump unavailable: {0}", driveBlockRef.current));
       return;
     }
     triggerHaptic("heavy");
@@ -913,7 +914,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     jumpTimerRef.current = window.setTimeout(() => setJumping(false), 520);
     // Jump keeps the current WASD / analog stick vector, so W + Space is a running jump
     sendIntent({ ...intentVector(), jump: true, ...(boostHeld() ? { boost: true } : {}) }).catch((e) =>
-      notify(`跳跃被拒: ${(e as Error).message}`),
+      notify(fmt("跳跃被拒: {0}", "Jump rejected: {0}", (e as Error).message)),
     );
   };
 
@@ -930,7 +931,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     const p = postureRef.current;
     if (p === "stand") requestPosture("crouch");
     else if (p === "crouch") requestPosture("stowed");
-    else showHint("已是趴地收纳，按 Space 启动站起");
+    else showHint(t("已是趴地收纳，按 Space 启动站起", "Already stowed. Press Space to stand up."));
   };
 
   const actionsRef = useRef({
@@ -1065,7 +1066,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const armFromStage = () => {
     if (viewport.isPhone) return;
     if (!canDrive) {
-      if (connected && driveBlock) showHint(`暂不可键盘驾驶：${driveBlock}`);
+      if (connected && driveBlock) showHint(fmt("暂不可键盘驾驶：{0}", "Keyboard drive unavailable: {0}", driveBlock));
       return;
     }
     if (kbdActive) return;
@@ -1145,9 +1146,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       .then(() => {
         setPreviewRequested(true);
         setStreamNonce((n) => n + 1);
-        notify("已开启主摄实时预览");
+        notify(t("已开启主摄实时预览", "Main camera preview started"));
       })
-      .catch((e) => notify(`开启主摄失败: ${(e as Error).message}`));
+      .catch((e) => notify(fmt("开启主摄失败: {0}", "Could not start main camera: {0}", (e as Error).message)));
   };
 
   const startStereoPreview = () => {
@@ -1159,9 +1160,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       .then(() => {
         setPreviewRequested(true);
         setStreamNonce((n) => n + 1);
-        notify("已请求主摄与双目预览");
+        notify(t("已请求主摄与双目预览", "Requested main and stereo previews"));
       })
-      .catch((e) => notify(`开启预览失败: ${(e as Error).message}`));
+      .catch((e) => notify(fmt("开启预览失败: {0}", "Could not start preview: {0}", (e as Error).message)));
   };
 
   const startPreview = () => (camera === "stereo" ? startStereoPreview() : startMainPreview());
@@ -1176,7 +1177,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         const stereoOnDemand = snap.video.stereo_on_demand !== false;
         if (view === "stereo") {
           if (snap.video.stereo_negotiated === false) {
-            notify("当前连接未协商双目轨，可在「画质」面板开启双目轨并重连");
+            notify(t("当前连接未协商双目轨，可在「画质」面板开启双目轨并重连", "This connection has no stereo track. Enable it in Video quality and reconnect."));
           } else if ((activeMask & 2) === 0) {
             void apiRequest("/api/preview", {
               method: "POST",
@@ -1184,7 +1185,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               body: { version: 2, enabled: true, stream_mask: 3 },
             })
               .then(() => setStreamNonce((n) => n + 1))
-              .catch((e) => notify(`开启双目预览失败: ${(e as Error).message}`));
+              .catch((e) => notify(fmt("开启双目预览失败: {0}", "Could not start stereo preview: {0}", (e as Error).message)));
           }
         } else if (view === "main" && stereoOnDemand && (activeMask & 2) !== 0) {
           // Automatically shut down stereo stream when returning to main view so 100% bandwidth stays on main!
@@ -1199,12 +1200,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   };
 
   const trackTarget = (id: number) =>
-    void post("/api/tracking", { selected_id: id, start: true }, `开始追踪目标 #${id}`).then(
+    void post("/api/tracking", { selected_id: id, start: true }, fmt("开始追踪目标 #{0}", "Tracking target #{0}", id)).then(
       (ok) => ok && setTracking(true),
     );
 
   const stopTracking = () =>
-    void post("/api/tracking", { selected_id: 255, start: false }, "已停止追踪").then(
+    void post("/api/tracking", { selected_id: 255, start: false }, t("已停止追踪", "Tracking stopped")).then(
       (ok) => ok && setTracking(false),
     );
 
@@ -1216,9 +1217,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     })
       .then(() => {
         setPreviewRequested(false);
-        notify("已关闭视频预览");
+        notify(t("已关闭视频预览", "Video preview stopped"));
       })
-      .catch((e) => notify(`关闭预览失败: ${(e as Error).message}`));
+      .catch((e) => notify(fmt("关闭预览失败: {0}", "Could not stop preview: {0}", (e as Error).message)));
   };
 
   actionsRef.current.cycleView = (dir: 1 | -1) => {
@@ -1226,7 +1227,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     const idx = order.indexOf(stageView);
     const next = order[(idx + dir + order.length) % order.length];
     selectStageView(next);
-    showHint(`视角已切换：${next === "main" ? "主摄" : next === "stereo" ? "双目" : "3D 机身"}`);
+    showHint(fmt("视角已切换：{0}", "Switched view to {0}", next === "main" ? t("主摄", "Main camera") : next === "stereo" ? t("双目", "Stereo") : t("3D 机身", "3D body")));
   };
   actionsRef.current.togglePreview = () => {
     if (!connectedRef.current) return;
@@ -1237,8 +1238,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     if (!connectedRef.current) return;
     triggerHaptic("heavy");
     void apiRequest("/api/estop", { method: "POST", role: roleRef.current, body: {} })
-      .then(() => notify("手柄已触发急停保护"))
-      .catch((e) => notify(`急停失败: ${(e as Error).message}`));
+      .then(() => notify(t("手柄已触发急停保护", "Gamepad emergency stop activated")))
+      .catch((e) => notify(fmt("急停失败: {0}", "Emergency stop failed: {0}", (e as Error).message)));
   };
 
   const sendSay = async (textOverride?: string) => {
@@ -1247,9 +1248,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     setBusy(true);
     try {
       await apiRequest("/api/voice/say", { method: "POST", role, body: { text: txt, provider } });
-      notify(`Beni 已播报：${txt === "__tone_1khz__" ? "1 kHz 校准纯音" : txt}`);
+      notify(fmt("Beni 已播报：{0}", "Beni said: {0}", txt === "__tone_1khz__" ? t("1 kHz 校准纯音", "1 kHz calibration tone") : txt));
     } catch (e) {
-      notify(`播报失败: ${(e as Error).message}`);
+      notify(fmt("播报失败: {0}", "Playback failed: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -1274,11 +1275,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       setChildInput("");
       notify(
         res.data.action === "fast_stop"
-          ? "触发本地语音快停（<10 ms），机器人已进入 PAUSED"
-          : `语音指令已送达：「${clean}」`,
+          ? t("触发本地语音快停（<10 ms），机器人已进入 PAUSED", "Local voice stop triggered (<10 ms). Beni is now PAUSED.")
+          : fmt("语音指令已送达：「{0}」", "Voice command delivered: “{0}”", clean),
       );
     } catch (e) {
-      notify(`语音输入失败: ${(e as Error).message}`);
+      notify(fmt("语音输入失败: {0}", "Voice input failed: {0}", (e as Error).message));
     } finally {
       setSendingUtterance(false);
     }
@@ -1296,11 +1297,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     };
     const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
     if (!Ctor) {
-      notify("当前浏览器不支持 Web Speech API，请使用顶部「免提唤醒」或下方文字输入");
+      notify(t("当前浏览器不支持 Web Speech API，请使用顶部「免提唤醒」或下方文字输入", "This browser does not support the Web Speech API. Use hands-free wake at the top or type below."));
       return;
     }
     const rec = new Ctor();
-    rec.lang = "zh-CN";
+    rec.lang = t("zh-CN", "en-US");
     rec.interimResults = false;
     rec.continuous = false;
     rec.onresult = (ev) => {
@@ -1308,7 +1309,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       if (transcript) void sendUtterance(transcript);
     };
     rec.onerror = (ev) => {
-      notify(`麦克风识别错误: ${ev.error}`);
+      notify(fmt("麦克风识别错误: {0}", "Microphone recognition error: {0}", ev.error));
       setListening(false);
     };
     rec.onend = () => setListening(false);
@@ -1322,9 +1323,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     try {
       const res = await apiRequest<{ data: unknown }>("/api/g7/calibrate", { method: "POST", role, body: {} });
       setG7Report(JSON.stringify(res.data, null, 2));
-      notify("G7 扬声器全链路校准完成");
+      notify(t("G7 扬声器全链路校准完成", "G7 speaker calibration complete"));
     } catch (e) {
-      notify(`G7 校准失败: ${(e as Error).message}`);
+      notify(fmt("G7 校准失败: {0}", "G7 calibration failed: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -1336,13 +1337,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     try {
       await apiRequest("/api/led/pixels", { method: "POST", role, body: { pixels: next } });
     } catch (e) {
-      notify(`LED 写入失败: ${(e as Error).message}`);
+      notify(fmt("LED 写入失败: {0}", "LED update failed: {0}", (e as Error).message));
     }
   };
 
   const handlePartTap = (part: string) => {
     if (!connected) return;
-    notify(`轻触了 Beni 的${part === "head" ? "头部" : part === "ear" ? "耳朵" : part}`);
+    notify(fmt("轻触了 Beni 的{0}", "Touched Beni's {0}", part === "head" ? t("头部", "head") : part === "ear" ? t("耳朵", "ear") : part));
     if (part === "head") {
       void apiRequest("/api/gesture", {
         method: "POST",
@@ -1368,7 +1369,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             control_orientation: controlOrientation,
           }
         : { mission_id: m.mission_id, sub_mode: m.sub_mode, ...m.extra };
-    const ok = await post("/api/mode", body, m.ok, "模式切换失败: ");
+    const ok = await post("/api/mode", body, m.ok, t("模式切换失败: ", "Mode change failed: "));
     if (ok) setTracking(m.id === "spotlight" || m.id === "follow");
   };
 
@@ -1385,7 +1386,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         type="button"
         className={`keycap ${opts.variant ?? ""} ${down ? "is-down" : ""}`}
         disabled={opts.tap ? !connected : !canDrive}
-        aria-label={`${legend}：${sub}`}
+        aria-label={fmt("{0}：{1}", "{0}: {1}", legend, sub)}
         aria-pressed={down}
         title={`${legend} · ${sub}`}
         onPointerDown={(e) => {
@@ -1422,7 +1423,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         onClick={() => {
           if (!active) requestPosture(id);
         }}
-        title={active ? (posturePending ? "已下发，等待机身同步…" : "当前姿态") : `切换到「${label}」${shortcut}`}
+        title={active ? (posturePending ? t("已下发，等待机身同步…", "Sent. Waiting for the robot…") : t("当前姿态", "Current posture")) : fmt("切换到「{0}」{1}", "Switch to {0}{1}", label, shortcut)}
       >
         <PostureGlyph posture={id} />
         <span>{label}</span>
@@ -1430,14 +1431,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     );
   };
 
-  const spaceSub = posture === "stowed" ? "起身" : posture === "crouch" ? "站立" : safetyLocked ? "跳跃已锁" : "跳跃";
-  const cSub = posture === "stand" ? "蹲下" : posture === "crouch" ? "趴下" : "已收纳";
-  const cameraLabel = camera === "main" ? "主摄" : "双目";
+  const spaceSub = posture === "stowed" ? t("起身", "Rise") : posture === "crouch" ? t("站立", "Stand") : safetyLocked ? t("跳跃已锁", "Jump locked") : t("跳跃", "Jump");
+  const cSub = posture === "stand" ? t("蹲下", "Crouch") : posture === "crouch" ? t("趴下", "Lie down") : t("已收纳", "Stowed");
+  const cameraLabel = camera === "main" ? t("主摄", "Main camera") : t("双目", "Stereo");
 
   const resumeFromPause = () =>
     apiRequest("/api/resume", { method: "POST", role, body: { by: `dashboard-${role}` } })
-      .then(() => notify("监护人已解除暂停，恢复 READY"))
-      .catch((e) => notify(`恢复被拒: ${(e as Error).message}`));
+      .then(() => notify(t("监护人已解除暂停，恢复 READY", "Guardian resumed the robot. State is READY.")))
+      .catch((e) => notify(fmt("恢复被拒: {0}", "Resume rejected: {0}", (e as Error).message)));
 
   const resolveVideoFit = (preferCover = false): "cover" | "contain" => {
     if (mobilePrefs.videoFit === "cover") return "cover";
@@ -1461,7 +1462,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           streamNonce={streamNonce}
           useStream={useStream}
           snapshotUrl={connected ? snapshotUrl : ""}
-          alt={`Beni ${cameraLabel}实时画面`}
+          alt={fmt("Beni {0}实时画面", "Beni {0} live feed", cameraLabel)}
           fit={fit}
           onFrameSize={noteFrameSize}
           onMeasuredFps={mini ? undefined : setStreamFps}
@@ -1481,19 +1482,19 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         <span className="hero-empty-icon">
           <Icon name={connected ? "eye" : "eyeOff"} size={20} />
         </span>
-        <strong>{connected ? `${cameraLabel}预览待开启` : "未连接机器人"}</strong>
-        <span>{connected ? "开启后在此显示第一视角实时画面" : "建连后可查看实时画面与姿态遥测"}</span>
+        <strong>{connected ? fmt("{0}预览待开启", "{0} preview is off", cameraLabel) : t("未连接机器人", "Robot disconnected")}</strong>
+        <span>{connected ? t("开启后在此显示第一视角实时画面", "Start the preview to see Beni's live view") : t("建连后可查看实时画面与姿态遥测", "Connect to see live video and attitude telemetry")}</span>
         {connected ? (
           <button type="button" className="btn btn-sm btn-primary" onClick={startPreview}>
             <Icon name="play" size={13} />
-            开启{cameraLabel}画面
+            {t("开启", "Start")}{cameraLabel}{t("画面", "video")}
           </button>
         ) : (
           <div className="row" style={{ justifyContent: "center", gap: 8 }}>
             {onOpenSettings && (
               <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>
                 <Icon name="plug" size={13} />
-                配置并连接
+                {t("配置并连接", "Configure and connect")}
               </button>
             )}
           </div>
@@ -1503,7 +1504,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   };
 
   const osd = hudEnabled && connected && !stageIs3d && (
-    <div className="osd" aria-label="飞行仪表叠加层">
+    <div className="osd" aria-label={t("飞行仪表叠加层", "Instrument overlay")}>
       {/* Top-left: identity · mode · posture · safety lock (+ measured stream FPS) */}
       <div className="osd-tl">
         <span className="osd-pill osd-ident">
@@ -1528,20 +1529,20 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 onClick={(e) => {
                   e.stopPropagation();
                   setStreamNonce((n) => n + 1);
-                  notify("正在重连视频画面流…");
+                  notify(t("正在重连视频画面流…", "Reconnecting to video stream…"));
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     e.stopPropagation();
                     setStreamNonce((n) => n + 1);
-                    notify("正在重连视频画面流…");
+                    notify(t("正在重连视频画面流…", "Reconnecting to video stream…"));
                   }
                 }}
                 title={
                   (snap.video.last_sei
                     ? `SEI L${snap.video.last_sei.left_seq} / R${snap.video.last_sei.right_seq}`
-                    : `累计 ${activeFrames} 帧`) + "（点击重连画面流）"
+                    : fmt("累计 {0} 帧", "{0} frames received", activeFrames)) + t("（点击重连画面流）", "(Click to reconnect video)")
                 }
               >
                 {displayFps ?? "—"} FPS
@@ -1570,15 +1571,15 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 )
                 .then(() =>
                   notify(
-                    "已发送相机手动模式 (mission=1, sub_mode=0) 与中位摇杆压制；板载自主互动彻底关闭需固件开放 SDK 开关",
+                    t("已发送相机手动模式 (mission=1, sub_mode=0) 与中位摇杆压制；板载自主互动彻底关闭需固件开放 SDK 开关", "Requested Camera / Manual mode (mission=1, sub_mode=0) and neutral joystick. Fully disabling onboard interaction requires firmware support."),
                   ),
                 )
-                .catch((err) => notify(`切换手动压制失败: ${(err as Error).message}`));
+                .catch((err) => notify(fmt("切换手动压制失败: {0}", "Could not switch to manual override: {0}", (err as Error).message)));
             }}
-            title="检测到 Beni 板载生物性/自主互动引擎激活 (ego_active=1)，可能短暂干扰动作或发声；点击尝试切回相机手动模式压制"
+            title={t("检测到 Beni 板载生物性/自主互动引擎激活 (ego_active=1)，可能短暂干扰动作或发声；点击尝试切回相机手动模式压制", "Onboard autonomous interaction is active (ego_active=1) and may briefly affect motion or audio. Click to request Camera / Manual mode.")}
           >
             <Icon name="shield" size={12} />
-            自主互动 (EGO) · 压制
+            {t("自主互动 (EGO) · 压制", "Override autonomous interaction (EGO)")}
           </button>
         )}
         {boosting && (
@@ -1595,33 +1596,33 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               e.stopPropagation();
               stopTracking();
             }}
-            title="停止视觉追踪"
+            title={t("停止视觉追踪", "Stop visual tracking")}
           >
             <Icon name="crosshair" size={12} />
-            追踪中 · 停止
+            {t("追踪中 · 停止", "Tracking · Stop")}
           </button>
         )}
       </div>
 
       {/* Top-right: link latency, battery, nearest obstacle */}
       <div className="osd-tr">
-        <span className="osd-pill" title="数据通道往返延迟">
+        <span className="osd-pill" title={t("数据通道往返延迟", "Data channel round-trip time")}>
           <span className="osd-ico">
             <Glyph name="signal" size={13} />
           </span>
           RTT <strong>{rtt !== null && rtt !== undefined ? `${rtt} ms` : "—"}</strong>
         </span>
-        <span className={`osd-pill ${soc !== null && soc < 25 ? "warn" : ""}`} title="电池电量">
+        <span className={`osd-pill ${soc !== null && soc < 25 ? "warn" : ""}`} title={t("电池电量", "Battery level")}>
           <span className="osd-ico">
             <Glyph name="battery" size={13} />
           </span>
-          电量 <strong>{soc !== null ? `${Math.round(soc)}%` : "—"}</strong>
+          {t("电量", "Battery")} <strong>{soc !== null ? `${Math.round(soc)}%` : "—"}</strong>
         </span>
         <span className={`osd-pill ${obstacleWarn ? "warn" : ""}`} title={obstacleTitle}>
           <span className="osd-ico">
             <Glyph name="radar" size={13} />
           </span>
-          障碍 <strong>{obstacleText}</strong>
+          {t("障碍", "Obstacle")} <strong>{obstacleText}</strong>
         </span>
       </div>
 
@@ -1660,8 +1661,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   width: w ?? "18%",
                   height: h ?? "32%",
                 }}
-                title={`锁定并追踪视觉目标 #${t.id}`}
-                aria-label={`追踪视觉目标 ${t.id}`}
+                title={fmt("锁定并追踪视觉目标 #{0}", "Lock on and track target #{0}", t.id)}
+                aria-label={fmt("追踪视觉目标 {0}", "Track visual target {0}", t.id)}
                 onClick={(e) => {
                   e.stopPropagation();
                   trackTarget(t.id);
@@ -1713,7 +1714,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const panelBody =
     panelTab === "mode" ? (
       <>
-        <div className="mission-grid" role="group" aria-label="任务模式">
+        <div className="mission-grid" role="group" aria-label={t("任务模式", "Mission mode")}>
           {MISSIONS.map((m) => (
             <button
               key={m.id}
@@ -1732,25 +1733,25 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             </button>
           ))}
         </div>
-        <div className="mission-params" title="Manual 参数：再次点击 Manual 后生效">
+        <div className="mission-params" title={t("Manual 参数：再次点击 Manual 后生效", "Manual settings apply when you click Manual again")}>
           <Segmented<number>
             compact
-            ariaLabel="驾驶模式"
+            ariaLabel={t("驾驶模式", "Drive mode")}
             value={driveMode}
             onChange={setDriveMode}
             options={[
-              { value: 0, label: "标准", title: "drive_mode = 0" },
-              { value: 1, label: "独立云台", title: "drive_mode = 1" },
+              { value: 0, label: t("标准", "Standard"), title: "drive_mode = 0" },
+              { value: 1, label: t("独立云台", "Independent gimbal"), title: "drive_mode = 1" },
             ]}
           />
           <Segmented<number>
             compact
-            ariaLabel="控制方向"
+            ariaLabel={t("控制方向", "Control orientation")}
             value={controlOrientation}
             onChange={setControlOrientation}
             options={[
-              { value: 2, label: "横屏", title: "control_orientation = 2" },
-              { value: 1, label: "竖屏", title: "control_orientation = 1（竖屏校验）" },
+              { value: 2, label: t("横屏", "Landscape"), title: "control_orientation = 2" },
+              { value: 1, label: t("竖屏", "Portrait"), title: t("control_orientation = 1（竖屏校验）", "control_orientation = 1 (portrait check)") },
             ]}
           />
         </div>
@@ -1764,17 +1765,17 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           />
         </div>
         <div className="led-compact-side">
-          <div className="swatch-row" role="group" aria-label="灯效预设">
+          <div className="swatch-row" role="group" aria-label={t("灯效预设", "Lighting presets")}>
             {LED_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
                 disabled={!connected}
                 className={`swatch-btn ${connected && snap.led.preset === preset.id ? "selected" : ""}`}
-                title={`灯效：${preset.label}`}
-                aria-label={`灯效：${preset.label}`}
+                title={fmt("灯效：{0}", "Lighting: {0}", preset.label)}
+                aria-label={fmt("灯效：{0}", "Lighting: {0}", preset.label)}
                 aria-pressed={connected && snap.led.preset === preset.id}
-                onClick={() => void post("/api/led/preset", { preset: preset.id }, `灯效切换为「${preset.label}」`)}
+                onClick={() => void post("/api/led/preset", { preset: preset.id }, fmt("灯效切换为「{0}」", "Switched lighting to {0}", preset.label))}
               >
                 <span
                   style={{
@@ -1787,14 +1788,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               </button>
             ))}
           </div>
-          <div className="pill-row" role="group" aria-label="陪伴动作">
+          <div className="pill-row" role="group" aria-label={t("陪伴动作", "Companion gestures")}>
             {GESTURES.map((g) => (
               <button
                 key={g.id}
                 type="button"
                 disabled={!connected}
                 className="option-pill compact-pill"
-                onClick={() => void post("/api/gesture", { kind: g.id, duration_ms: 1200 }, `执行动作：${g.label}`)}
+                onClick={() => void post("/api/gesture", { kind: g.id, duration_ms: 1200 }, fmt("执行动作：{0}", "Run gesture: {0}", g.label))}
               >
                 {g.label}
               </button>
@@ -1803,11 +1804,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               type="button"
               className="btn btn-xs btn-ghost"
               disabled={!connected}
-              title="G9 14-LED 逐灯走马自检"
-              onClick={() => void post("/api/g9/led-walk", { step_ms: 220 }, "G9 14-LED 逐灯走马完成")}
+              title={t("G9 14-LED 逐灯走马自检", "G9 sequential test of all 14 LEDs")}
+              onClick={() => void post("/api/g9/led-walk", { step_ms: 220 }, t("G9 14-LED 逐灯走马完成", "G9 test of all 14 LEDs complete"))}
             >
               <Icon name="sparkle" size={12} />
-              G9 走马
+              {t("G9 走马", "G9 LED test")}
             </button>
           </div>
         </div>
@@ -1820,7 +1821,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           disabled={!connected}
           value={sayText}
           onChange={(e) => setSayText(e.target.value)}
-          placeholder="输入要让 Beni 立刻说出来的话…"
+          placeholder={t("输入要让 Beni 立刻说出来的话…", "Enter something for Beni to say…")}
         />
         <div className="pill-row">
           <button
@@ -1830,7 +1831,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             onClick={() => void sendSay()}
           >
             <Icon name="play" size={11} />
-            播报
+            {t("播报", "Speak")}
           </button>
           <button
             type="button"
@@ -1838,43 +1839,43 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             disabled={!connected}
             onClick={() =>
               apiRequest<{ spokenText: string }>("/api/voice/cancel", { method: "POST", role, body: {} })
-                .then((r) => notify(`已打断播报，已说出：「${r.spokenText}」`))
+                .then((r) => notify(fmt("已打断播报，已说出：「{0}」", "Speech interrupted. Spoken so far: “{0}”", r.spokenText)))
                 .catch((e) => notify((e as Error).message))
             }
           >
             <Icon name="stop" size={10} />
-            打断
+            {t("打断", "Interrupt")}
           </button>
           <select
-            aria-label="语音合成引擎"
+            aria-label={t("语音合成引擎", "Speech synthesis engine")}
             className="mini-select"
             disabled={!connected}
             value={provider}
             onChange={(e) => setProvider(e.target.value)}
           >
-            <option value="auto">跟随当前设置</option>
+            <option value="auto">{t("跟随当前设置", "Use current settings")}</option>
             <option value="deepseek">DeepSeek TTS</option>
-            <option value="system">系统默认 (Apple Gryphon)</option>
-            <option value="bailian">阿里云百炼</option>
+            <option value="system">{t("系统默认 (Apple Gryphon)", "System default (Apple Gryphon)")}</option>
+            <option value="bailian">{t("阿里云百炼", "Alibaba Cloud Bailian")}</option>
             <option value="openrouter">OpenRouter</option>
-            <option value="custom">自定义端点</option>
-            <option value="tone">提示音</option>
+            <option value="custom">{t("自定义端点", "Custom endpoint")}</option>
+            <option value="tone">{t("提示音", "Sounds")}</option>
           </select>
           <button
             type="button"
             className="btn btn-xs btn-ghost"
             disabled={!connected}
-            onClick={() => void post("/api/sfx", { sound_effect_id: 0 }, "播放内置音效 0（汪汪）")}
+            onClick={() => void post("/api/sfx", { sound_effect_id: 0 }, t("播放内置音效 0（汪汪）", "Play built-in sound 0 (bark)"))}
           >
-            音效 0
+            {t("音效 0", "Sound 0")}
           </button>
           <button
             type="button"
             className="btn btn-xs btn-ghost"
             disabled={!connected}
-            onClick={() => void post("/api/sfx", { sound_effect_id: 1 }, "播放内置音效 1（开心）")}
+            onClick={() => void post("/api/sfx", { sound_effect_id: 1 }, t("播放内置音效 1（开心）", "Play built-in sound 1 (happy)"))}
           >
-            音效 1
+            {t("音效 1", "Sound 1")}
           </button>
           <button
             type="button"
@@ -1888,13 +1889,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             type="button"
             className="btn btn-xs btn-ghost"
             disabled={!connected || busy}
-            title="G7 扬声器全链路校准"
+            title={t("G7 扬声器全链路校准", "G7 end-to-end speaker calibration")}
             onClick={() => void runG7()}
           >
-            G7 校准
+            {t("G7 校准", "G7 calibration")}
           </button>
           <span className="pill-row-note">
-            {connected ? `已发送 ${snap.audio.frames_sent} 帧 Opus` : "连接后可直出语音"}
+            {connected ? fmt("已发送 {0} 帧 Opus", "Sent {0} Opus frames", snap.audio.frames_sent) : t("连接后可直出语音", "Connect to play speech")}
           </span>
         </div>
       </div>
@@ -1902,17 +1903,17 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
   /** Legacy `/api/voice/utterance` transcript + quick phrases — debug-only drawer over the Agent console. */
   const debugDrawer = debugOpen && role === "debug" && (
-    <div className="ac-drawer" role="region" aria-label="旧版语音直控与原始转写调试">
+    <div className="ac-drawer" role="region" aria-label={t("旧版语音直控与原始转写调试", "Legacy direct voice control and raw transcript debugging")}>
       <div className="ac-drawer-head">
         <Icon name="terminal" size={13} />
-        <strong>直控调试</strong>
-        <span>旧版语音直控 · 原始转写（/api/voice/utterance）</span>
+        <strong>{t("直控调试", "Direct control")}</strong>
+        <span>{t("旧版语音直控 · 原始转写（/api/voice/utterance）", "Legacy direct voice control · Raw transcript (/api/voice/utterance)")}</span>
         <button
           type="button"
           className="ac-icon-btn"
           onClick={() => setDebugOpen(false)}
-          title="关闭直控调试"
-          aria-label="关闭直控调试"
+          title={t("关闭直控调试", "Close direct controls")}
+          aria-label={t("关闭直控调试", "Close direct controls")}
         >
           <Icon name="close" size={13} />
         </button>
@@ -1924,11 +1925,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               <span className="chat-empty-icon">
                 <Icon name="mic" size={20} />
               </span>
-              <strong>{connected ? "暂无原始转写" : "连接机器人后可用"}</strong>
+              <strong>{connected ? t("暂无原始转写", "No raw transcripts yet") : t("连接机器人后可用", "Available when connected")}</strong>
               <span className="text-sm">
                 {connected
-                  ? "此处绕过 Agent，直接走本地语音直控链路；说「停下」会触发本地快停。"
-                  : "建连后可注入模拟语音、查看原始转写与本地停止词快停。"}
+                  ? t("此处绕过 Agent，直接走本地语音直控链路；说「停下」会触发本地快停。", "This sends speech directly to local voice control. Say “stop” for an immediate stop.")
+                  : t("建连后可注入模拟语音、查看原始转写与本地停止词快停。", "Connect to inject simulated speech, inspect raw transcripts, or test local stop words.")}
               </span>
             </div>
           ) : (
@@ -1939,7 +1940,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 <div key={item.id} className={`chat-msg ${bubbleRole}`}>
                   {(bubbleRole === "child" || bubbleRole === "beni") && (
                     <div className="chat-meta">
-                      {ROLE_LABEL[item.role] ?? item.role} · {new Date(item.ts_ms).toLocaleTimeString()}
+                      {ROLE_LABEL[item.role] ?? item.role} · {new Date(item.ts_ms).toLocaleTimeString(t("zh-CN", "en-US"))}
                       {st ? ` · ${st}` : ""}
                     </div>
                   )}
@@ -1957,7 +1958,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 key={phrase}
                 type="button"
                 disabled={!connected || sendingUtterance}
-                className={`option-pill compact-pill ${phrase.includes("停") ? "danger" : ""}`}
+                className={`option-pill compact-pill ${phrase.includes(t("停", "Stop")) ? "danger" : ""}`}
                 onClick={() => void sendUtterance(phrase)}
               >
                 {phrase}
@@ -1971,7 +1972,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               disabled={!connected}
               className={`mic-trigger ${listening ? "live" : ""}`}
               onClick={toggleBrowserMic}
-              title={listening ? "停止收音" : "麦克风说话（Web Speech zh-CN）"}
+              title={listening ? t("停止收音", "Stop listening") : t("麦克风说话（Web Speech zh-CN）", "Speak into the microphone (Web Speech, English)")}
             >
               <Icon name={listening ? "stop" : "mic"} size={18} />
             </button>
@@ -1980,10 +1981,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               disabled={!connected || sendingUtterance}
               placeholder={
                 !connected
-                  ? "未连接机器人，暂不可发送语音输入"
+                  ? t("未连接机器人，暂不可发送语音输入", "Connect the robot to send voice input")
                   : listening
-                    ? "正在聆听…"
-                    : "注入一句原始语音文本，回车发送（说「停下」立刻急停）"
+                    ? t("正在聆听…", "Listening…")
+                    : t("注入一句原始语音文本，回车发送（说「停下」立刻急停）", "Type a voice command and press Enter. Say “stop” for an immediate stop.")
               }
               value={childInput}
               onChange={(e) => setChildInput(e.target.value)}
@@ -1996,7 +1997,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               className="btn btn-primary btn-icon"
               disabled={!connected || sendingUtterance || !childInput.trim()}
               onClick={() => void sendUtterance(childInput)}
-              title="发送"
+              title={t("发送", "Send")}
             >
               <Icon name="send" size={16} />
             </button>
@@ -2028,10 +2029,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             className={`ac-head-btn ac-debug-btn ${debugOpen ? "active" : ""}`}
             aria-pressed={debugOpen}
             onClick={() => setDebugOpen((v) => !v)}
-            title="旧版语音直控与原始转写调试"
+            title={t("旧版语音直控与原始转写调试", "Legacy direct voice control and raw transcript debugging")}
           >
             <Icon name="terminal" size={13} />
-            <span className="ac-btn-label">直控调试</span>
+            <span className="ac-btn-label">{t("直控调试", "Direct control")}</span>
           </button>
         ) : undefined
       }
@@ -2080,7 +2081,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             triggerHaptic("light");
             setMobilePrefs({ show3dPip: true });
           }}
-          title="展开 3D 数字孪生小窗"
+          title={t("展开 3D 数字孪生小窗", "Expand 3D digital twin")}
         >
           <Glyph name="cube" size={12} />
           <span>3D</span>
@@ -2106,8 +2107,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             triggerHaptic("light");
             setMobilePrefs({ show3dPip: false });
           }}
-          title="收起 3D 小窗"
-          aria-label="收起 3D 小窗"
+          title={t("收起 3D 小窗", "Collapse 3D view")}
+          aria-label={t("收起 3D 小窗", "Collapse 3D view")}
         >
           <Icon name="close" size={11} />
         </button>
@@ -2118,12 +2119,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const pauseBanner = paused && (
     <div className="notice danger cockpit-banner">
       <div>
-        <strong>机器人当前处于 PAUSED 锁定状态</strong>
-        触发方：{snap.body_state.pause?.by ?? "未知"} · 原因：{snap.body_state.pause?.reason ?? "急停"}
-        。仅监护人或调试台可解除恢复。
+        <strong>{t("机器人当前处于 PAUSED 锁定状态", "Robot is locked in PAUSED state")}</strong>
+        {t("触发方：", "Triggered by: ")}{snap.body_state.pause?.by ?? t("未知", "Unknown")} {t("· 原因：", "· Reason: ")}{snap.body_state.pause?.reason ?? t("急停", "Emergency stop")}
+        {t("。仅监护人或调试台可解除恢复。", ". Only a guardian or the debug console can resume.")}
       </div>
       <button type="button" className="btn btn-sm btn-ok" onClick={() => void resumeFromPause()}>
-        解除暂停
+        {t("解除暂停", "Resume")}
       </button>
     </div>
   );
@@ -2138,13 +2139,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       {/* Top Live Stage — larger in Drive pane, compact pinned strip in Agent pane */}
       <section
         className={`phone-stage ${phonePane === "agent" ? "is-compact" : ""}`}
-        aria-label="实时主画面"
+        aria-label={t("实时主画面", "Live main view")}
       >
         <div className="hero-media">
           {hudDrivingOpen ? (
             <div className="hero-empty">
               <Icon name="joystick" size={20} />
-              <strong>全屏横屏驾驶中</strong>
+              <strong>{t("全屏横屏驾驶中", "Fullscreen landscape drive")}</strong>
             </div>
           ) : stageIs3d ? (
             <div className="hero-3d">
@@ -2164,11 +2165,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         {/* Clean non-overlapping top floating overlay */}
         <div className="touch-stage-top">
           <div className="touch-stage-group">
-            <div className="touch-cam-seg" role="tablist" aria-label="画面切换">
+            <div className="touch-cam-seg" role="tablist" aria-label={t("画面切换", "Switch view")}>
               {(
                 [
-                  ["main", "主摄"],
-                  ["stereo", "双目"],
+                  ["main", t("主摄", "Main camera")],
+                  ["stereo", t("双目", "Stereo")],
                 ] as Array<[CameraId, string]>
               ).map(([c, label]) => (
                 <button
@@ -2191,7 +2192,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 onClick={previewLive ? stopPreview : startPreview}
               >
                 <Icon name={previewLive ? "stop" : "play"} size={11} />
-                <span>{previewLive ? (displayFps ? `${displayFps}fps` : "停流") : "开流"}</span>
+                <span>{previewLive ? (displayFps ? `${displayFps}fps` : t("停流", "Stop stream")) : t("开流", "Start stream")}</span>
               </button>
             )}
 
@@ -2223,12 +2224,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   onClick={() => toggleVideoFit(true)}
                   title={
                     isCover
-                      ? "当前：铺满画面（裁切部分视野）· 点击切换为完整视野"
-                      : "当前：完整视野（保留全部画面）· 点击切换为铺满画面"
+                      ? t("当前：铺满画面（裁切部分视野）· 点击切换为完整视野", "Current: fill (cropped). Click for the full field of view.")
+                      : t("当前：完整视野（保留全部画面）· 点击切换为铺满画面", "Current: fit (full image). Click to fill the screen.")
                   }
                 >
                   <Glyph name={isCover ? "fitFill" : "fitContain"} size={12} />
-                  <span>{isCover ? "铺满" : "完整"}</span>
+                  <span>{isCover ? t("铺满", "Fill") : t("完整", "Fit")}</span>
                 </button>
               );
             })()}
@@ -2236,10 +2237,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               type="button"
               className="touch-glass-pill is-accent"
               onClick={() => openDrivingHud(false)}
-              title="进入全屏横屏 FPS 驾驶模式"
+              title={t("进入全屏横屏 FPS 驾驶模式", "Enter fullscreen landscape first-person drive")}
             >
               <Glyph name="maximize" size={12} />
-              <span>{phonePane === "agent" ? "全屏" : "全屏横屏"}</span>
+              <span>{phonePane === "agent" ? t("全屏", "Fullscreen") : t("全屏横屏", "Fullscreen landscape")}</span>
             </button>
           </div>
         </div>
@@ -2267,13 +2268,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
       {/* Bottom primary area: 1A Touch Driving Deck OR 1B Full Agent Console */}
       {phonePane === "drive" ? (
-        <section className="phone-drive-card" aria-label="触控驾驶控制">
-          <div className="phone-posture-grid" role="radiogroup" aria-label="机身姿态">
+        <section className="phone-drive-card" aria-label={t("触控驾驶控制", "Touch drive controls")}>
+          <div className="phone-posture-grid" role="radiogroup" aria-label={t("机身姿态", "Body posture")}>
             {(
               [
-                ["stowed", "收纳"],
-                ["crouch", "蹲伏"],
-                ["stand", "站立"],
+                ["stowed", t("收纳", "Stow")],
+                ["crouch", t("蹲伏", "Crouch")],
+                ["stand", t("站立", "Stand")],
               ] as Array<[PostureState, string]>
             ).map(([id, label]) => (
               <button
@@ -2297,22 +2298,22 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               disabled={!connected}
               onClick={() => {
                 if (posture === "stand") fireJump();
-                else showHint("需先站立再跳跃", true);
+                else showHint(t("需先站立再跳跃", "Stand up before jumping"), true);
               }}
             >
               <Glyph name={safetyLocked ? "lock" : "jump"} size={13} />
-              <span>跳跃</span>
+              <span>{t("跳跃", "Jump")}</span>
             </button>
           </div>
 
           <div className="phone-sticks-zone">
             <TouchJoystick
-              label="位移"
-              axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+              label={t("位移", "Movement")}
+              axisLabels={{ up: t("前", "Forward"), down: t("后", "Back"), left: t("左", "Left"), right: t("右", "Right") }}
               disabled={!canDrive}
               size={viewport.width <= 375 ? 116 : 128}
               onGrab={() => {
-                if (postureRef.current === "stowed") showHint("请先点上方「站立」离开收纳", true);
+                if (postureRef.current === "stowed") showHint(t("请先点上方「站立」离开收纳", "Select Stand above to leave the stowed position"), true);
               }}
               onChange={(vec) => {
                 moveStickRef.current = vec;
@@ -2327,7 +2328,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 {...boostPointerHandlers}
               >
                 <Glyph name={safetyLocked ? "lock" : "bolt"} size={13} />
-                <span>{safetyLocked ? "已限速" : "按住加速"}</span>
+                <span>{safetyLocked ? t("已限速", "Speed limited") : t("按住加速", "Hold to boost")}</span>
               </button>
 
               {onToggleSafetyLock && (
@@ -2338,7 +2339,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   onClick={onToggleSafetyLock}
                 >
                   <Glyph name={safetyLocked ? "lock" : "unlock"} size={13} />
-                  <span>{safetyLocked ? "安全锁" : "已解锁"}</span>
+                  <span>{safetyLocked ? t("安全锁", "Safety lock") : t("已解锁", "Unlocked")}</span>
                 </button>
               )}
 
@@ -2352,13 +2353,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 }}
               >
                 <Icon name="sparkle" size={13} />
-                <span>眼灯/语音</span>
+                <span>{t("眼灯/语音", "Eyes / voice")}</span>
               </button>
             </div>
 
             <TouchJoystick
-              label="方向 / 云台"
-              axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+              label={t("方向 / 云台", "Steering / gimbal")}
+              axisLabels={{ up: t("仰", "Up"), down: t("俯", "Down"), left: t("左转", "Turn left"), right: t("右转", "Turn right") }}
               disabled={!canDrive}
               size={viewport.width <= 375 ? 116 : 128}
               onChange={(vec) => {
@@ -2367,7 +2368,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             />
           </div>
 
-          <div className="phone-mission-row" role="group" aria-label="任务模式">
+          <div className="phone-mission-row" role="group" aria-label={t("任务模式", "Mission mode")}>
             {MISSIONS.map((m) => (
               <button
                 key={m.id}
@@ -2397,12 +2398,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
       <div className={`ipad-shell mode-deck ${ipadAgentOpen ? "agent-open" : "agent-hidden"}`}>
         {/* Upper-left Unobstructed Live Camera Stage */}
-        <section className="ipad-stage" aria-label="iPad 主视窗">
+        <section className="ipad-stage" aria-label={t("iPad 主视窗", "iPad main view")}>
           <div className="hero-media">
             {hudDrivingOpen ? (
               <div className="hero-empty">
                 <Icon name="joystick" size={22} />
-                <strong>全屏横屏驾驶中</strong>
+                <strong>{t("全屏横屏驾驶中", "Fullscreen landscape drive")}</strong>
               </div>
             ) : stageIs3d ? (
               <div className="hero-3d">
@@ -2455,11 +2456,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           {/* Clean Top Stage Bar: Camera | Fit | Agent | Fullscreen */}
           <div className={`touch-stage-top ipad-stage-top ${ipadAgentOpen ? "is-compact" : ""}`}>
             <div className="touch-stage-group">
-              <div className="touch-cam-seg" role="tablist" aria-label="画面切换">
+              <div className="touch-cam-seg" role="tablist" aria-label={t("画面切换", "Switch view")}>
                 {(
                   [
-                    ["main", ipadAgentOpen ? "主摄" : "主摄实景"],
-                    ["stereo", "双目"],
+                    ["main", ipadAgentOpen ? t("主摄", "Main camera") : t("主摄实景", "Main camera feed")],
+                    ["stereo", t("双目", "Stereo")],
                     ["3d", "3D"],
                   ] as Array<[StageView, string]>
                 ).map(([v, label]) => (
@@ -2487,8 +2488,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     {previewLive
                       ? ipadAgentOpen
                         ? `${displayFps ?? "—"} FPS`
-                        : `${displayFps ?? "—"} FPS · 停流`
-                      : "开启预览"}
+                        : fmt("{0} FPS · 停流", "{0} FPS · Stop stream", displayFps ?? "—")
+                      : t("开启预览", "Start preview")}
                   </span>
                 </button>
               )}
@@ -2528,12 +2529,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     onClick={() => toggleVideoFit(true)}
                     title={
                       isCover
-                        ? "当前：铺满画面 · 点击切换为完整视野"
-                        : "当前：完整视野 · 点击切换为铺满画面"
+                        ? t("当前：铺满画面 · 点击切换为完整视野", "Current: fill. Click to fit the full image.")
+                        : t("当前：完整视野 · 点击切换为铺满画面", "Current: fit. Click to fill the screen.")
                     }
                   >
                     <Glyph name={isCover ? "fitFill" : "fitContain"} size={13} />
-                    <span>{isCover ? "铺满" : ipadAgentOpen ? "完整" : "完整视野"}</span>
+                    <span>{isCover ? t("铺满", "Fill") : ipadAgentOpen ? t("完整", "Fit") : t("完整视野", "Full view")}</span>
                   </button>
                 );
               })()}
@@ -2546,7 +2547,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   triggerHaptic("light");
                   setIpadAgentOpen((v) => !v);
                 }}
-                title={ipadAgentOpen ? "收起右上 Agent" : "展开右上 Agent"}
+                title={ipadAgentOpen ? t("收起右上 Agent", "Collapse agent panel") : t("展开右上 Agent", "Expand agent panel")}
               >
                 <Icon name="panelRight" size={12} />
                 <span>Agent</span>
@@ -2556,10 +2557,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 type="button"
                 className="touch-glass-pill is-accent"
                 onClick={() => openDrivingHud(false)}
-                title="切换到 100% 画面全屏模式"
+                title={t("切换到 100% 画面全屏模式", "Switch to video-only fullscreen")}
               >
                 <Glyph name="maximize" size={13} />
-                <span>{ipadAgentOpen ? "全屏" : "画面全屏"}</span>
+                <span>{ipadAgentOpen ? t("全屏", "Fullscreen") : t("画面全屏", "Fullscreen video")}</span>
               </button>
             </div>
           </div>
@@ -2599,16 +2600,16 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         {/* Full-Width Bottom Cockpit Deck:
             Far-Left Move Stick | Posture & Mode · Quick Gestures & LED · 3D Digital Twin | Far-Right Direction/Look Stick */}
         {!hudDrivingOpen && (
-          <section className="ipad-bottom-deck" aria-label="iPad 底部驾驶控制栏">
+          <section className="ipad-bottom-deck" aria-label={t("iPad 底部驾驶控制栏", "iPad drive controls")}>
             <div className="ipad-deck-stick left">
               <TouchJoystick
                 variant="deck"
-                label="位移"
-                axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+                label={t("位移", "Movement")}
+                axisLabels={{ up: t("前", "Forward"), down: t("后", "Back"), left: t("左", "Left"), right: t("右", "Right") }}
                 disabled={!canDrive}
                 size={114}
                 onGrab={() => {
-                  if (postureRef.current === "stowed") showHint("请先点「站立」离开收纳", true);
+                  if (postureRef.current === "stowed") showHint(t("请先点「站立」离开收纳", "Select Stand to leave the stowed position"), true);
                 }}
                 onChange={(vec) => {
                   moveStickRef.current = vec;
@@ -2619,13 +2620,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             <div className="ipad-deck-center">
               {/* Group 1: Posture + Mission + Boost */}
               <div className="ipad-deck-group">
-                <div className="ipad-deck-label">姿态与模式</div>
+                <div className="ipad-deck-label">{t("姿态与模式", "Posture and mode")}</div>
                 <div className="ipad-deck-row">
                   {(
                     [
-                      ["stowed", "收纳"],
-                      ["crouch", "蹲伏"],
-                      ["stand", "站立"],
+                      ["stowed", t("收纳", "Stow")],
+                      ["crouch", t("蹲伏", "Crouch")],
+                      ["stand", t("站立", "Stand")],
                     ] as Array<[PostureState, string]>
                   ).map(([id, label]) => (
                     <button
@@ -2646,10 +2647,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     disabled={!connected}
                     onClick={() => {
                       if (posture === "stand") fireJump();
-                      else showHint("请先站立再跳跃", true);
+                      else showHint(t("请先站立再跳跃", "Stand up before jumping"), true);
                     }}
                   >
-                    跳跃
+                    {t("跳跃", "Jump")}
                   </button>
                 </div>
                 <div className="ipad-deck-row">
@@ -2669,10 +2670,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     className={`ipad-deck-btn boost ${stickBoost ? "is-down" : ""}`}
                     disabled={!canDrive || safetyLocked}
                     {...boostPointerHandlers}
-                    title="按住双倍摇杆速度"
+                    title={t("按住双倍摇杆速度", "Hold for double joystick speed")}
                   >
                     <Glyph name="bolt" size={12} />
-                    <span>{stickBoost ? "BOOST" : "加速"}</span>
+                    <span>{stickBoost ? "BOOST" : t("加速", "Boost")}</span>
                   </button>
                 </div>
               </div>
@@ -2681,7 +2682,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
               {/* Group 2: Quick Gestures + LED/Speaker + Telemetry */}
               <div className="ipad-deck-group">
-                <div className="ipad-deck-label">快捷动作与机身</div>
+                <div className="ipad-deck-label">{t("快捷动作与机身", "Quick actions and body controls")}</div>
                 <div className="ipad-deck-row">
                   {GESTURES.slice(0, 4).map((g) => (
                     <button
@@ -2689,9 +2690,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                       type="button"
                       className="ipad-deck-btn subtle"
                       disabled={!connected}
-                      onClick={() => void post("/api/gesture", { kind: g.id, duration_ms: 1200 }, `执行动作：${g.label}`)}
+                      onClick={() => void post("/api/gesture", { kind: g.id, duration_ms: 1200 }, fmt("执行动作：{0}", "Run gesture: {0}", g.label))}
                     >
-                      {g.label.replace("好奇", "").replace("开心", "")}
+                      {g.compactLabel ?? g.label}
                     </button>
                   ))}
                 </div>
@@ -2706,10 +2707,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     }}
                   >
                     <Icon name="volume" size={12} />
-                    <span>眼灯 / 扬声器</span>
+                    <span>{t("眼灯 / 扬声器", "Eyes / speaker")}</span>
                   </button>
                   <span className={`ipad-deck-stat ${obstacleWarn ? "warn" : ""}`}>
-                    {connected ? `${(velocityCms / 100).toFixed(2)} m/s · ${obstacleText}` : "未连接机身"}
+                    {connected ? `${(velocityCms / 100).toFixed(2)} m/s · ${obstacleText}` : t("未连接机身", "Robot disconnected")}
                   </span>
                 </div>
               </div>
@@ -2734,8 +2735,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             <div className="ipad-deck-stick right">
               <TouchJoystick
                 variant="deck"
-                label="方向 / 视角"
-                axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+                label={t("方向 / 视角", "Steering / view")}
+                axisLabels={{ up: t("仰", "Up"), down: t("俯", "Down"), left: t("左转", "Turn left"), right: t("右转", "Turn right") }}
                 disabled={!canDrive}
                 size={114}
                 onChange={(vec) => {
@@ -2759,14 +2760,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       <div className="cockpit-grid">
         {/* Left ~62%: hero live stage + 3D twin / driving deck */}
         <div className="cockpit-main">
-          <section className="stage-card" aria-label="实时舞台">
+          <section className="stage-card" aria-label={t("实时舞台", "Live view")}>
             <header className="stage-head">
-              <div className="stage-views" role="tablist" aria-label="主视窗视图">
+              <div className="stage-views" role="tablist" aria-label={t("主视窗视图", "Main view")}>
                 {(
                   [
-                    ["main", "主摄实景", "camera"],
-                    ["stereo", "双目", "stereo"],
-                    ["3d", "3D 机身", "cube"],
+                    ["main", t("主摄实景", "Main camera feed"), "camera"],
+                    ["stereo", t("双目", "Stereo"), "stereo"],
+                    ["3d", t("3D 机身", "3D body"), "cube"],
                   ] as Array<[StageView, string, keyof typeof GLYPHS]>
                 ).map(([view, label, glyph]) => (
                   <button
@@ -2788,10 +2789,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   type="button"
                   className={`stage-quick ${previewLive ? "live" : ""}`}
                   onClick={previewLive ? stopPreview : startPreview}
-                  title={previewLive ? "关闭视频预览" : `开启${cameraLabel}实时预览`}
+                  title={previewLive ? t("关闭视频预览", "Stop video preview") : fmt("开启{0}实时预览", "Start {0} preview", cameraLabel)}
                 >
                   <Icon name={previewLive ? "stop" : "play"} size={11} />
-                  <span>{previewLive ? "停止预览" : "开启预览"}</span>
+                  <span>{previewLive ? t("停止预览", "Stop preview") : t("开启预览", "Start preview")}</span>
                 </button>
               )}
 
@@ -2821,13 +2822,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   title={
                     driveBlock ??
                     (kbdActive
-                      ? "键盘驾驶已启用（主摄/双目/3D 机身通用）：WASD/方向键移动 · IJKL 云台 · Space 起跳 · C 蹲趴 · Esc 暂停"
-                      : "点击此处或画面即可启用键盘驾驶（输入框与弹窗内自动静音）")
+                      ? t("键盘驾驶已启用（主摄/双目/3D 机身通用）：WASD/方向键移动 · IJKL 云台 · Space 起跳 · C 蹲趴 · Esc 暂停", "Keyboard drive active in all views. Move with WASD or arrows, aim with IJKL, jump with Space, crouch with C, pause with Esc.")
+                      : t("点击此处或画面即可启用键盘驾驶（输入框与弹窗内自动静音）", "Click here or the video to enable keyboard drive. It pauses in text fields and dialogs."))
                   }
                 >
                   <Glyph name="keyboard" size={15} />
-                  <span>{kbdActive ? "键盘控制中" : "键盘"}</span>
-                  <span className="stage-pill-sub">{kbdActive ? "· Esc 暂停" : "· 点击启用"}</span>
+                  <span>{kbdActive ? t("键盘控制中", "Keyboard active") : t("键盘", "Keyboard")}</span>
+                  <span className="stage-pill-sub">{kbdActive ? t("· Esc 暂停", "· Esc to pause") : t("· 点击启用", "· Click to enable")}</span>
                 </button>
                 <button
                   type="button"
@@ -2835,26 +2836,26 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   onClick={() =>
                     showHint(
                       gamepadConnected
-                        ? `${gamepadName ?? "手柄"} 已连接 — ${GAMEPAD_LEGEND_MSG}`
-                        : `尚未检测到手柄：连接蓝牙或 USB 游戏手柄（Xbox / DualSense / Switch Pro 等）并轻按任意键即自动激活`,
+                        ? fmt("{0} 已连接 — {1}", "{0} connected — {1}", gamepadName ?? t("手柄", "Gamepad"), GAMEPAD_LEGEND_MSG)
+                        : t(`尚未检测到手柄：连接蓝牙或 USB 游戏手柄（Xbox / DualSense / Switch Pro 等）并轻按任意键即自动激活`, "No gamepad detected. Connect a Bluetooth or USB controller (Xbox, DualSense, Switch Pro, etc.) and press any button."),
                     )
                   }
-                  title={gamepadConnected ? `${gamepadName ?? "手柄"} 已连接 · ${GAMEPAD_LEGEND_MSG}` : "连接蓝牙/USB 手柄后按任意键即自动接入控制"}
+                  title={gamepadConnected ? fmt("{0} 已连接 · {1}", "{0} connected · {1}", gamepadName ?? t("手柄", "Gamepad"), GAMEPAD_LEGEND_MSG) : t("连接蓝牙/USB 手柄后按任意键即自动接入控制", "Connect a Bluetooth or USB gamepad and press any button")}
                 >
                   <StatusDot tone={gamepadActive ? "accent" : gamepadConnected ? "ok" : "neutral"} />
-                  <span>{gamepadConnected ? (gamepadName ?? "手柄已连") : "手柄"}</span>
+                  <span>{gamepadConnected ? (gamepadName ?? t("手柄已连", "Gamepad connected")) : t("手柄", "Gamepad")}</span>
                   {gamepadConnected && (
-                    <span className="stage-pill-sub">{gamepadActive ? "· 操控中" : "· 就绪"}</span>
+                    <span className="stage-pill-sub">{gamepadActive ? t("· 操控中", "· Controlling") : t("· 就绪", "· Ready")}</span>
                   )}
                 </button>
                 <button
                   type="button"
                   className={`stage-pill hud-drive-pill ${hudDrivingOpen ? "active" : ""}`}
                   onClick={() => openDrivingHud(false)}
-                  title="打开全屏触控 FPS 驾驶模式"
+                  title={t("打开全屏触控 FPS 驾驶模式", "Open fullscreen touch driving controls")}
                 >
                   <Icon name="joystick" size={14} />
-                  <span>驾驶 HUD</span>
+                  <span>{t("驾驶 HUD", "Drive HUD")}</span>
                 </button>
                 {!stageIs3d && (() => {
                   const isCover = resolveVideoFit(false) === "cover";
@@ -2866,12 +2867,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                       onClick={() => toggleVideoFit(false)}
                       title={
                         isCover
-                          ? "当前：铺满画面（牺牲部分上下/左右视野填满视窗）· 点击切换为「完整视野」"
-                          : "当前：完整视野（保留全部上下/左右视野不裁切）· 点击切换为「铺满画面」"
+                          ? t("当前：铺满画面（牺牲部分上下/左右视野填满视窗）· 点击切换为「完整视野」", "Current: fill (cropped to fit). Click to see the full field of view.")
+                          : t("当前：完整视野（保留全部上下/左右视野不裁切）· 点击切换为「铺满画面」", "Current: full field of view. Click to fill the screen.")
                       }
                     >
                       <Glyph name={isCover ? "fitFill" : "fitContain"} size={14} />
-                      <span>{isCover ? "铺满" : "完整视野"}</span>
+                      <span>{isCover ? t("铺满", "Fill") : t("完整视野", "Full view")}</span>
                     </button>
                   );
                 })()}
@@ -2880,7 +2881,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   className={`stage-pill hud-pill ${hudEnabled ? "on" : ""}`}
                   aria-pressed={hudEnabled}
                   onClick={() => setHudEnabled((v) => !v)}
-                  title={hudEnabled ? "隐藏画面仪表叠加层" : "显示画面仪表叠加层"}
+                  title={hudEnabled ? t("隐藏画面仪表叠加层", "Hide instrument overlay") : t("显示画面仪表叠加层", "Show instrument overlay")}
                 >
                   HUD
                 </button>
@@ -2888,10 +2889,10 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   type="button"
                   className="stage-pill"
                   onClick={toggleFullscreen}
-                  title={isFullscreen ? "退出全屏" : "全屏显示实时舞台"}
+                  title={isFullscreen ? t("退出全屏", "Exit fullscreen") : t("全屏显示实时舞台", "Show live view fullscreen")}
                 >
                   <Glyph name={isFullscreen ? "minimize" : "maximize"} size={14} />
-                  <span>{isFullscreen ? "退出" : "全屏"}</span>
+                  <span>{isFullscreen ? t("退出", "Exit") : t("全屏", "Fullscreen")}</span>
                 </button>
               </div>
             </header>
@@ -2907,8 +2908,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   <span className="hero-empty-icon">
                     <Icon name="joystick" size={20} />
                   </span>
-                  <strong>全屏驾驶 HUD 运行中</strong>
-                  <span>退出 HUD 后恢复常规舞台画面</span>
+                  <strong>{t("全屏驾驶 HUD 运行中", "Fullscreen drive HUD active")}</strong>
+                  <span>{t("退出 HUD 后恢复常规舞台画面", "Exit the HUD to return to the standard view")}</span>
                 </div>
               ) : stageIs3d ? (
                 <div className="hero-3d">
@@ -2934,13 +2935,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   }}
                 >
                   <Glyph name="minimize" size={13} />
-                  退出全屏
+                  {t("退出全屏", "Exit fullscreen")}
                 </button>
               )}
             </div>
           </section>
 
-          <section className="deck" aria-label="数字孪生与驾驶控制">
+          <section className="deck" aria-label={t("数字孪生与驾驶控制", "Digital twin and drive controls")}>
             <div className="deck-tile">
               {hudDrivingOpen ? (
                 <div className="tile-cam-empty">
@@ -2954,8 +2955,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     type="button"
                     className="tile-expand"
                     onClick={() => selectStageView(camera)}
-                    title={`在主舞台显示${cameraLabel}画面`}
-                    aria-label={`在主舞台显示${cameraLabel}画面`}
+                    title={fmt("在主舞台显示{0}画面", "Show {0} in the main view", cameraLabel)}
+                    aria-label={fmt("在主舞台显示{0}画面", "Show {0} in the main view", cameraLabel)}
                   >
                     <Glyph name="expand" size={13} />
                   </button>
@@ -2974,18 +2975,18 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
             <div className="deck-ctl">
               <div className="deck-top">
-                <h2 className="deck-title">驾驶控制</h2>
+                <h2 className="deck-title">{t("驾驶控制", "Drive controls")}</h2>
 
-                <div className="ladder" role="radiogroup" aria-label="机身姿态">
-                  {rung("stowed", "趴地收纳")}
+                <div className="ladder" role="radiogroup" aria-label={t("机身姿态", "Body posture")}>
+                  {rung("stowed", t("趴地收纳", "Stowed"))}
                   <span className="rung-link" aria-hidden="true">
                     ⇄
                   </span>
-                  {rung("crouch", "低姿蹲伏")}
+                  {rung("crouch", t("低姿蹲伏", "Low crouch"))}
                   <span className="rung-link" aria-hidden="true">
                     ⇄
                   </span>
-                  {rung("stand", "正常站立")}
+                  {rung("stand", t("正常站立", "Standing"))}
                   <span className="rung-link dash" aria-hidden="true" />
                   <button
                     type="button"
@@ -2995,16 +2996,16 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     disabled={!connected}
                     onClick={() => {
                       if (posture === "stand") fireJump();
-                      else showHint("需先站立才能跳跃（点击「正常站立」或按 Space 逐级起身）");
+                      else showHint(t("需先站立才能跳跃（点击「正常站立」或按 Space 逐级起身）", "Stand up before jumping. Select Standing or press Space to rise one step at a time."));
                     }}
                     title={
                       safetyLocked
-                        ? "安全锁开启中，跳跃已限制（顶栏「安全锁」可解除）"
-                        : "站立时按 Space 或点击跳跃，可边走边跳"
+                        ? t("安全锁开启中，跳跃已限制（顶栏「安全锁」可解除）", "Safety lock is on. Unlock it in the top bar to jump.")
+                        : t("站立时按 Space 或点击跳跃，可边走边跳", "While standing, press Space or click Jump. Beni can jump while moving.")
                     }
                   >
                     <Glyph name={safetyLocked ? "lock" : "jump"} size={13} />
-                    <span>跳跃</span>
+                    <span>{t("跳跃", "Jump")}</span>
                   </button>
                 </div>
 
@@ -3018,21 +3019,21 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     }}
                   >
                     {useJoystickDeck ? <Glyph name="keyboard" size={13} /> : <Icon name="joystick" size={13} />}
-                    <span>{useJoystickDeck ? "切键帽" : "双摇杆"}</span>
+                    <span>{useJoystickDeck ? t("切键帽", "Key controls") : t("双摇杆", "Dual sticks")}</span>
                   </button>
 
                   <div className="deck-status">
                     {!connected ? (
-                      <span className="speed-chip">离线</span>
+                      <span className="speed-chip">{t("离线", "Offline")}</span>
                     ) : safetyLocked ? (
                       <span className="speed-chip limit">
                         <Glyph name="lock" size={12} />
-                        限速 ≤1 m/s
+                        {t("限速 ≤1 m/s", "Limit ≤1 m/s")}
                       </span>
                     ) : (
                       <span className={`speed-chip boost ${boosting ? "on" : ""}`}>
                         <Glyph name="bolt" size={12} />
-                        {boosting ? "高速中" : "可高速"}
+                        {boosting ? t("高速中", "Boosting") : t("可高速", "Boost available")}
                       </span>
                     )}
                   </div>
@@ -3043,20 +3044,20 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 {useJoystickDeck ? (
                   <div className="touch-drive-zone">
                     <TouchJoystick
-                      label="位移"
-                      sublabel="前后 / 转向"
-                      axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+                      label={t("位移", "Movement")}
+                      sublabel={t("前后 / 转向", "Forward / turn")}
+                      axisLabels={{ up: t("前", "Forward"), down: t("后", "Back"), left: t("左", "Left"), right: t("右", "Right") }}
                       disabled={!canDrive}
                       size={128}
                       onGrab={() => {
-                        if (postureRef.current === "stowed") showHint("请先点击「正常站立」离开趴地收纳", true);
+                        if (postureRef.current === "stowed") showHint(t("请先点击「正常站立」离开趴地收纳", "Select Standing to leave the stowed position"), true);
                       }}
                       onChange={(vec) => {
                         moveStickRef.current = vec;
                       }}
                     />
 
-                    <div className="touch-deck-actions" role="group" aria-label="快捷动作与加速">
+                    <div className="touch-deck-actions" role="group" aria-label={t("快捷动作与加速", "Quick actions and boost")}>
                       <button
                         type="button"
                         className={`touch-act-btn boost ${stickBoost ? "is-down" : ""}`}
@@ -3064,7 +3065,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                         {...boostPointerHandlers}
                       >
                         <Glyph name={safetyLocked ? "lock" : "bolt"} size={13} />
-                        <span>{safetyLocked ? "限速中" : "按住加速"}</span>
+                        <span>{safetyLocked ? t("限速中", "Speed limited") : t("按住加速", "Hold to boost")}</span>
                       </button>
                       <button type="button" className="touch-act-btn" disabled={!connected} onClick={stepUp}>
                         <Glyph name="jump" size={13} />
@@ -3077,9 +3078,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     </div>
 
                     <TouchJoystick
-                      label="方向 / 云台"
-                      sublabel="仰俯 / 摆头"
-                      axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+                      label={t("方向 / 云台", "Steering / gimbal")}
+                      sublabel={t("仰俯 / 摆头", "Tilt / pan")}
+                      axisLabels={{ up: t("仰", "Up"), down: t("俯", "Down"), left: t("左转", "Turn left"), right: t("右转", "Turn right") }}
                       disabled={!canDrive}
                       size={128}
                       onChange={(vec) => {
@@ -3089,20 +3090,20 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   </div>
                 ) : (
                   <>
-                    <div className="key-cluster" role="group" aria-label="移动">
+                    <div className="key-cluster" role="group" aria-label={t("移动", "Move")}>
                       <span />
-                      {keycap("KeyW", "W", "前进")}
+                      {keycap("KeyW", "W", t("前进", "Forward"))}
                       <span />
-                      {keycap("KeyA", "A", "左转")}
-                      {keycap("KeyS", "S", "后退")}
-                      {keycap("KeyD", "D", "右转")}
+                      {keycap("KeyA", "A", t("左转", "Turn left"))}
+                      {keycap("KeyS", "S", t("后退", "Backward"))}
+                      {keycap("KeyD", "D", t("右转", "Turn right"))}
                     </div>
 
                     <div className="deck-mid">
-                      <div className="mod-keys" role="group" aria-label="姿态与加速">
+                      <div className="mod-keys" role="group" aria-label={t("姿态与加速", "Posture and boost")}>
                         <div className="mod-row">
-                          {keycap("Shift", "Shift", safetyLocked ? "限速中" : "加速", { variant: "keycap-mod" })}
-                          <span className="mod-label">{safetyLocked ? "限速中" : "加速"}</span>
+                          {keycap("Shift", "Shift", safetyLocked ? t("限速中", "Speed limited") : t("加速", "Boost"), { variant: "keycap-mod" })}
+                          <span className="mod-label">{safetyLocked ? t("限速中", "Speed limited") : t("加速", "Boost")}</span>
                         </div>
                         <div className="mod-row">
                           {keycap("KeyC", "C", cSub, { tap: stepDown, variant: "keycap-mod" })}
@@ -3115,27 +3116,27 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                       </div>
 
                       <div className="gimbal">
-                        <div className="key-cluster small" role="group" aria-label="云台控制">
+                        <div className="key-cluster small" role="group" aria-label={t("云台控制", "Gimbal controls")}>
                           <span />
-                          {keycap("KeyI", "I", "抬头")}
+                          {keycap("KeyI", "I", t("抬头", "Tilt up"))}
                           <span />
-                          {keycap("KeyJ", "J", "左摆")}
-                          {keycap("KeyK", "K", "低头")}
-                          {keycap("KeyL", "L", "右摆")}
+                          {keycap("KeyJ", "J", t("左摆", "Pan left"))}
+                          {keycap("KeyK", "K", t("低头", "Tilt down"))}
+                          {keycap("KeyL", "L", t("右摆", "Pan right"))}
                         </div>
-                        <span className="cluster-caption">云台控制</span>
+                        <span className="cluster-caption">{t("云台控制", "Gimbal controls")}</span>
                       </div>
                     </div>
                   </>
                 )}
 
                 <div className="deck-panel">
-                  <div className="deck-panel-tabs" role="tablist" aria-label="模式与机身直控">
+                  <div className="deck-panel-tabs" role="tablist" aria-label={t("模式与机身直控", "Mode and body controls")}>
                     {(
                       [
-                        ["mode", "模式"],
-                        ["led", "眼灯与动作"],
-                        ["speaker", "扬声器"],
+                        ["mode", t("模式", "Mode")],
+                        ["led", t("眼灯与动作", "Eyes and gestures")],
+                        ["speaker", t("扬声器", "Speaker")],
                       ] as Array<[PanelTab, string]>
                     ).map(([id, label]) => (
                       <button
@@ -3161,12 +3162,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   {hint ??
                     driveBlock ??
                     (gamepadConnected
-                      ? `${gamepadName ?? "手柄"} 已就绪 · 左摇杆移动 · 右摇杆云台 · A 起跳 · B 蹲趴 · Y 切视角（主摄/双目/3D）`
+                      ? fmt("{0} 已就绪 · 左摇杆移动 · 右摇杆云台 · A 起跳 · B 蹲趴 · Y 切视角（主摄/双目/3D）", "{0} ready · Left stick to move · Right stick for gimbal · A to jump · B to crouch · Y to switch main/stereo/3D views", gamepadName ?? t("手柄", "Gamepad"))
                       : useJoystickDeck
-                        ? "左摇杆位移 · 右摇杆方向与云台 · 点上方「驾驶 HUD」进入全屏 FPS 驾驶"
+                        ? t("左摇杆位移 · 右摇杆方向与云台 · 点上方「驾驶 HUD」进入全屏 FPS 驾驶", "Left stick to move, right stick to steer and aim. Select Drive HUD above for fullscreen first-person drive.")
                         : kbdActive
-                          ? "WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · 主摄/双目/3D 通用 · Esc 暂停"
-                          : "WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · 点击启用键盘或连接蓝牙/USB 手柄")}
+                          ? t("WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · 主摄/双目/3D 通用 · Esc 暂停", "WASD/arrows to move · IJKL for gimbal · Space to rise/jump · C to crouch/stow · Shift to boost · Esc to pause · Works in all views")
+                          : t("WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · 点击启用键盘或连接蓝牙/USB 手柄", "WASD/arrows to move · IJKL for gimbal · Space to rise/jump · C to crouch/stow · Click to enable keyboard or connect a gamepad"))}
                 </span>
                 {connected && (
                   <span className="deck-telemetry mono">
@@ -3183,9 +3184,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     className={`deck-raw-toggle ${rawOpen ? "open" : ""}`}
                     aria-expanded={rawOpen}
                     onClick={() => setRawOpen((v) => !v)}
-                    title="展开 / 收起摇杆原始帧"
+                    title={t("展开 / 收起摇杆原始帧", "Expand or collapse raw joystick frames")}
                   >
-                    原始帧
+                    {t("原始帧", "Raw frames")}
                     <Glyph name="chevron" size={12} />
                   </button>
                 )}
@@ -3224,7 +3225,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       }`}
       role="dialog"
       aria-modal="true"
-      aria-label="全屏横屏 FPS 驾驶模式"
+      aria-label={t("全屏横屏 FPS 驾驶模式", "Fullscreen landscape first-person drive")}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Full-bleed live camera feed or 3D twin */}
@@ -3283,17 +3284,17 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             type="button"
             className="hud-chip-btn hud-exit-btn"
             onClick={closeDrivingHud}
-            title="退出全屏横屏驾驶 (Esc)"
+            title={t("退出全屏横屏驾驶 (Esc)", "Exit fullscreen landscape drive (Esc)")}
           >
             <Icon name="close" size={13} />
-            <span>退出</span>
+            <span>{t("退出", "Exit")}</span>
           </button>
 
-          <div className="driving-hud-views" role="tablist" aria-label="HUD 画面视图">
+          <div className="driving-hud-views" role="tablist" aria-label={t("HUD 画面视图", "HUD view")}>
             {(
               [
-                ["main", "主摄"],
-                ["stereo", "双目"],
+                ["main", t("主摄", "Main camera")],
+                ["stereo", t("双目", "Stereo")],
                 ["3d", "3D"],
               ] as Array<[StageView, string]>
             ).map(([v, label]) => (
@@ -3317,7 +3318,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               onClick={previewLive ? stopPreview : startPreview}
             >
               <Icon name={previewLive ? "stop" : "play"} size={11} />
-              <span>{previewLive ? "停流" : "开流"}</span>
+              <span>{previewLive ? t("停流", "Stop stream") : t("开流", "Start stream")}</span>
             </button>
           )}
 
@@ -3352,7 +3353,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         </div>
 
         {connected && (
-          <div className="driving-hud-telemetry" aria-label="实时遥测">
+          <div className="driving-hud-telemetry" aria-label={t("实时遥测", "Live telemetry")}>
             <span className="hud-stat">
               <Glyph name="signal" size={12} />
               {rtt !== null && rtt !== undefined ? `${rtt}ms` : "—"}
@@ -3380,12 +3381,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 onClick={() => toggleVideoFit(true)}
                 title={
                   isCover
-                    ? "当前：铺满画面（裁切部分视野）· 点击切换为完整视野"
-                    : "当前：完整视野（保留全部视野）· 点击切换为铺满画面"
+                    ? t("当前：铺满画面（裁切部分视野）· 点击切换为完整视野", "Current: fill (cropped). Click for the full field of view.")
+                    : t("当前：完整视野（保留全部视野）· 点击切换为铺满画面", "Current: fit (full field of view). Click to fill the screen.")
                 }
               >
                 <Glyph name={isCover ? "fitFill" : "fitContain"} size={13} />
-                <span className="hud-btn-text">{isCover ? "铺满" : "完整"}</span>
+                <span className="hud-btn-text">{isCover ? t("铺满", "Fill") : t("完整", "Fit")}</span>
               </button>
             );
           })()}
@@ -3397,7 +3398,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               onClick={() => setHudAgentOpen((v) => !v)}
             >
               <Icon name="sparkle" size={13} />
-              <span className="hud-btn-text">Agent 浮窗</span>
+              <span className="hud-btn-text">{t("Agent 浮窗", "Agent overlay")}</span>
             </button>
           )}
 
@@ -3409,13 +3410,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               onClick={onToggleSafetyLock}
             >
               <Glyph name={safetyLocked ? "lock" : "unlock"} size={13} />
-              <span className="hud-btn-text">{safetyLocked ? "已锁" : "已解"}</span>
+              <span className="hud-btn-text">{safetyLocked ? t("已锁", "Locked") : t("已解", "Unlocked")}</span>
             </button>
           )}
 
           {paused && (
             <button type="button" className="hud-chip-btn ok" onClick={() => void resumeFromPause()}>
-              解除暂停
+              {t("解除暂停", "Resume")}
             </button>
           )}
 
@@ -3430,7 +3431,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               }}
             >
               <Icon name="octagon" size={14} stroke={2.2} />
-              <span>急停</span>
+              <span>{t("急停", "Emergency stop")}</span>
             </button>
           )}
         </div>
@@ -3482,18 +3483,18 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               {...boostPointerHandlers}
             >
               <Glyph name="bolt" size={13} />
-              <span>{stickBoost ? "BOOST 中" : "按住加速"}</span>
+              <span>{stickBoost ? t("BOOST 中", "Boosting") : t("按住加速", "Hold to boost")}</span>
             </button>
           )}
           <TouchJoystick
             variant="hud"
-            label="位移"
-            axisLabels={{ up: "前", down: "后", left: "左", right: "右" }}
+            label={t("位移", "Movement")}
+            axisLabels={{ up: t("前", "Forward"), down: t("后", "Back"), left: t("左", "Left"), right: t("右", "Right") }}
             disabled={!canDrive}
             rotated90={forceRotate90}
             size={hudStickSize}
             onGrab={() => {
-              if (postureRef.current === "stowed") showHint("请先点右侧「站立」离开收纳", true);
+              if (postureRef.current === "stowed") showHint(t("请先点右侧「站立」离开收纳", "Select Stand on the right to leave the stowed position"), true);
             }}
             onChange={(vec) => {
               moveStickRef.current = vec;
@@ -3503,7 +3504,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
         <div className="driving-hud-right-cluster">
           {/* FPS Arc Action Cluster (Right thumb quick posture + jump + voice mic) */}
-          <div className="fps-arc-cluster" role="group" aria-label="快捷姿态与语音">
+          <div className="fps-arc-cluster" role="group" aria-label={t("快捷姿态与语音", "Quick posture and voice")}>
             <div className="fps-arc-row">
               {quickMic && (
                 <button
@@ -3511,7 +3512,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   className={`fps-mic-btn ${
                     quickMic.pttRecording ? "is-ptt" : quickMic.handsFreeOn ? "is-hf" : ""
                   }`}
-                  aria-label="按住说话，单击切换免提"
+                  aria-label={t("按住说话，单击切换免提", "Hold to talk, tap to toggle hands-free")}
                   {...quickMic.handlers}
                 >
                   <Icon
@@ -3526,19 +3527,19 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 disabled={!connected}
                 onClick={() => {
                   if (posture === "stand") fireJump();
-                  else showHint("请先切换到「站立」再跳跃");
+                  else showHint(t("请先切换到「站立」再跳跃", "Select Stand before jumping"));
                 }}
               >
                 <Glyph name={safetyLocked ? "lock" : "jump"} size={13} />
-                <span>跳跃</span>
+                <span>{t("跳跃", "Jump")}</span>
               </button>
             </div>
             <div className="fps-arc-row">
               {(
                 [
-                  ["stand", "站立"],
-                  ["crouch", "蹲伏"],
-                  ["stowed", "收纳"],
+                  ["stand", t("站立", "Stand")],
+                  ["crouch", t("蹲伏", "Crouch")],
+                  ["stowed", t("收纳", "Stow")],
                 ] as Array<[PostureState, string]>
               ).map(([id, label]) => (
                 <button
@@ -3559,8 +3560,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           <div className="driving-hud-stick-col right">
             <TouchJoystick
               variant="hud"
-              label="方向 / 视角"
-              axisLabels={{ up: "仰", down: "俯", left: "左转", right: "右转" }}
+              label={t("方向 / 视角", "Steering / view")}
+              axisLabels={{ up: t("仰", "Up"), down: t("俯", "Down"), left: t("左转", "Turn left"), right: t("右转", "Turn right") }}
               disabled={!canDrive}
               rotated90={forceRotate90}
               size={hudStickSize}
@@ -3581,25 +3582,25 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         className="modal-dialog touch-extras-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="眼灯、动作与扬声器控制"
+        aria-label={t("眼灯、动作与扬声器控制", "Eye lights, gestures, and speaker")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
           <div>
-            <h2 className="sheet-title">机身直控</h2>
-            <div className="sheet-sub">眼灯表情、陪伴动作、扬声器播报与手动参数</div>
+            <h2 className="sheet-title">{t("机身直控", "Body controls")}</h2>
+            <div className="sheet-sub">{t("眼灯表情、陪伴动作、扬声器播报与手动参数", "Eye expressions, companion gestures, speech, and manual settings")}</div>
           </div>
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => setTouchExtrasOpen(false)}>
-            关闭
+            {t("关闭", "Close")}
           </button>
         </div>
         <div className="modal-body">
-          <div className="deck-panel-tabs" role="tablist" aria-label="直控分组">
+          <div className="deck-panel-tabs" role="tablist" aria-label={t("直控分组", "Control groups")}>
             {(
               [
-                ["led", "眼灯与动作"],
-                ["speaker", "扬声器"],
-                ["mode", "任务模式"],
+                ["led", t("眼灯与动作", "Eyes and gestures")],
+                ["speaker", t("扬声器", "Speaker")],
+                ["mode", t("任务模式", "Mission mode")],
               ] as Array<[PanelTab, string]>
             ).map(([id, label]) => (
               <button
@@ -3637,16 +3638,16 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             className="modal-dialog"
             role="dialog"
             aria-modal="true"
-            aria-label="G7 校准报告"
+            aria-label={t("G7 校准报告", "G7 calibration report")}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-head">
               <div>
-                <h2 className="sheet-title">G7 扬声器校准报告</h2>
-                <div className="sheet-sub">全链路播放与回采结果</div>
+                <h2 className="sheet-title">{t("G7 扬声器校准报告", "G7 speaker calibration report")}</h2>
+                <div className="sheet-sub">{t("全链路播放与回采结果", "Playback and loopback results")}</div>
               </div>
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setG7Report(null)}>
-                关闭
+                {t("关闭", "Close")}
               </button>
             </div>
             <div className="modal-body">

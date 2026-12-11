@@ -159,6 +159,9 @@ def generate(development_team: Optional[str] = None):
         build_files[f"link:{name}"] = uid(f"buildfile:link:{name}")
         build_files[f"embed:{name}"] = uid(f"buildfile:embed:{name}")
 
+    localized_info = uid("variant:InfoPlist.strings")
+    localized_info_build = uid("buildfile:res:InfoPlist.strings")
+    info_translations = {lang: uid(f"fileref:{lang}:InfoPlist.strings") for lang in ("en", "zh-Hans")}
     file_refs["Info.plist"] = uid("fileref:Info.plist")
     file_refs["Assets.xcassets"] = uid("fileref:Assets.xcassets")
     build_files["res:Assets.xcassets"] = uid("buildfile:res:Assets.xcassets")
@@ -218,6 +221,7 @@ def generate(development_team: Optional[str] = None):
         f"\t\t{build_files['res:staged']} /* staged in Resources */ = {{isa = PBXBuildFile; fileRef = {file_refs['staged']} /* staged */; }};"
     )
     lines += [
+        f"\t\t{localized_info_build} /* InfoPlist.strings in Resources */ = {{isa = PBXBuildFile; fileRef = {localized_info} /* InfoPlist.strings */; }};",
         "/* End PBXBuildFile section */",
         "",
         "/* Begin PBXCopyFilesBuildPhase section */",
@@ -247,6 +251,10 @@ def generate(development_team: Optional[str] = None):
     for name, rel in FRAMEWORKS:
         lines.append(
             f"\t\t{file_refs[name]} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = {name}; path = {rel}; sourceTree = \"<group>\"; }};"
+        )
+    for lang, ref in info_translations.items():
+        lines.append(
+            f'\t\t{ref} /* {lang} */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "{lang}"; path = "Resources/{lang}.lproj/InfoPlist.strings"; sourceTree = "<group>"; }};'
         )
     lines.append(
         f"\t\t{file_refs['Info.plist']} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = \"<group>\"; }};"
@@ -305,6 +313,7 @@ def generate(development_team: Optional[str] = None):
         f"\t\t{grp_resources} /* Resources */ = {{",
         "\t\t\tisa = PBXGroup;",
         "\t\t\tchildren = (",
+        f"\t\t\t\t{localized_info} /* InfoPlist.strings */,",
         f"\t\t\t\t{file_refs['staged']} /* staged */,",
         "\t\t\t);",
         "\t\t\tname = Resources;",
@@ -371,6 +380,7 @@ def generate(development_team: Optional[str] = None):
         "\t\t\thasScannedForEncodings = 0;",
         "\t\t\tknownRegions = (",
         "\t\t\t\ten,",
+        '\t\t\t\t"zh-Hans",',
         "\t\t\t\tzh_CN,",
         "\t\t\t\tBase,",
         "\t\t\t);",
@@ -390,6 +400,7 @@ def generate(development_team: Optional[str] = None):
         "\t\t\tbuildActionMask = 2147483647;",
         "\t\t\tfiles = (",
         f"\t\t\t\t{build_files['res:Assets.xcassets']} /* Assets.xcassets in Resources */,",
+        f"\t\t\t\t{localized_info_build} /* InfoPlist.strings in Resources */,",
         f"\t\t\t\t{build_files['res:staged']} /* staged in Resources */,",
         "\t\t\t);",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
@@ -409,6 +420,17 @@ def generate(development_team: Optional[str] = None):
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
         "/* End PBXSourcesBuildPhase section */",
+        "",
+        "/* Begin PBXVariantGroup section */",
+        f"\t\t{localized_info} /* InfoPlist.strings */ = {{",
+        "\t\t\tisa = PBXVariantGroup;",
+        "\t\t\tchildren = (",
+        *[f"\t\t\t\t{ref} /* {lang} */," for lang, ref in info_translations.items()],
+        "\t\t\t);",
+        "\t\t\tname = InfoPlist.strings;",
+        '\t\t\tsourceTree = "<group>";',
+        "\t\t};",
+        "/* End PBXVariantGroup section */",
         "",
         "/* Begin XCBuildConfiguration section */",
         f"\t\t{cfg_proj_debug} /* Debug */ = {{",

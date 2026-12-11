@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uploadVoiceAudio, type UiRole } from "../api";
@@ -59,15 +60,15 @@ export function useVoiceQuickMic({
 
   const startPtt = useCallback(async () => {
     if (demoMode) {
-      notify("浏览器仿真模式不支持麦克风上传，请连接本机 beni-daemon");
+      notify(t("浏览器仿真模式不支持麦克风上传，请连接本机 beni-daemon", "Browser simulation does not support microphone uploads. Connect to local beni-daemon."));
       return;
     }
     if (!handsFree.connected) {
-      notify("请先连接机器人再使用语音指令");
+      notify(t("请先连接机器人再使用语音指令", "Connect the robot before sending voice commands"));
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      notify("当前页面受 Safari 非 HTTPS 限制无法开启网页麦克风（Stage 2 原生 App 将支持离线/原生采音）");
+      notify(t("当前页面受 Safari 非 HTTPS 限制无法开启网页麦克风（Stage 2 原生 App 将支持离线/原生采音）", "Safari requires HTTPS for web microphone access. The native app can capture audio locally."));
       return;
     }
     try {
@@ -103,7 +104,7 @@ export function useVoiceQuickMic({
         });
         chunksRef.current = [];
         if (blob.size < 400) {
-          notify("按住时间太短，已取消发送");
+          notify(t("按住时间太短，已取消发送", "Press was too short. Recording discarded."));
           return;
         }
         setUploading(true);
@@ -112,14 +113,14 @@ export function useVoiceQuickMic({
             if (res.transcript) {
               notify(
                 res.delegated_task
-                  ? `已派发执行：「${res.delegated_task}」`
+                  ? fmt("已派发执行：「{0}」", "Dispatched: “{0}”", res.delegated_task)
                   : res.layered_ack
-                    ? `Beni：「${res.layered_ack}」`
-                    : `语音已送达：「${res.transcript}」`,
+                    ? fmt("Beni：「{0}」", "Beni: “{0}”", res.layered_ack)
+                    : fmt("语音已送达：「{0}」", "Voice sent: “{0}”", res.transcript),
               );
             }
           })
-          .catch((err) => notify(`语音发送失败: ${(err as Error).message}`))
+          .catch((err) => notify(fmt("语音发送失败: {0}", "Could not send voice: {0}", (err as Error).message)))
           .finally(() => setUploading(false));
       };
       recorderRef.current = recorder;
@@ -129,7 +130,7 @@ export function useVoiceQuickMic({
       triggerHaptic("medium");
     } catch (err) {
       cleanupTracks();
-      notify(`无法打开麦克风: ${(err as Error).message}`);
+      notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (err as Error).message));
     }
   }, [cleanupTracks, demoMode, handsFree.connected, notify, role]);
 
@@ -176,7 +177,7 @@ export function useVoiceQuickMic({
       } else if (allowTap) {
         triggerHaptic("medium");
         if (demoMode) {
-          notify("仿真模式下暂不支持免提唤醒");
+          notify(t("仿真模式下暂不支持免提唤醒", "Hands-free wake is unavailable in simulation"));
         } else {
           void handsFree.toggle();
         }

@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -7,6 +8,7 @@ import {
   uploadVoiceAudio,
   type DshConsoleImage,
   type DshConsoleItem,
+  type DshConsoleModel,
   type DshConsoleToolCall,
   type DshConsoleOptions,
   type DshConsoleSessionSummary,
@@ -51,13 +53,27 @@ interface AgentConsoleProps {
 }
 
 const PRESET_LABEL: Record<string, string> = {
-  "beni-companion": "Beni 语音陪伴",
-  "beni-dev": "Beni 工程联调",
-  standard: "标准编程",
-  ptc: "PTC 代码模式",
-  minimal: "精简模式",
-  cordis: "Cordis 开发",
+  "beni-companion": t("Beni 语音陪伴", "Beni voice companion"),
+  "beni-dev": t("Beni 工程联调", "Beni engineering"),
+  standard: t("标准编程", "Standard coding"),
+  ptc: t("PTC 代码模式", "PTC code mode"),
+  minimal: t("精简模式", "Minimal"),
+  cordis: t("Cordis 开发", "Cordis development"),
 };
+
+const omniModelLabels: Record<string, [name: string, zh: string, en: string]> = {
+  "qwen3.8-omni-flash-realtime": ["Qwen3.8 Omni Realtime", "百炼实时语音", "Bailian real-time voice"],
+  "qwen-audio-3.1-realtime-flash": ["Qwen-Audio-3.1-Realtime-Flash", "超低延迟实时语音", "Ultra-low-latency real-time voice"],
+};
+
+function modelLabel(model: DshConsoleModel): string {
+  const label = model.provider === "ohmybeni-omni" && Object.hasOwn(omniModelLabels, model.id)
+    ? omniModelLabels[model.id] : undefined;
+  if (!label) return model.name;
+  const [name, zh, en] = label;
+  if (model.name !== name && model.name !== `${name} (${zh})`) return model.name;
+  return `${name} (${t(zh, en)})`;
+}
 
 function shortToolArgs(raw: string): string {
   try {
@@ -119,7 +135,7 @@ const ShotStrip: React.FC<{
         failed.has(img.id) ? (
           <span key={img.id} className="ac-shot ac-shot-missing" title={img.name ?? img.id}>
             <Icon name="eyeOff" size={15} />
-            图像不可用
+            {t("图像不可用", "Image unavailable")}
           </span>
         ) : (
           <button
@@ -127,11 +143,11 @@ const ShotStrip: React.FC<{
             type="button"
             className="ac-shot"
             onClick={() => onOpen(img)}
-            title={`${img.name ?? "Beni 视觉快照"} · 点击查看原图`}
+            title={fmt("{0} · 点击查看原图", "{0} · View original", img.name ?? t("Beni 视觉快照", "Beni camera snapshot"))}
           >
             <img
               src={resolveDaemonUrl(img.url)}
-              alt={img.name ?? "Beni 视觉快照"}
+              alt={img.name ?? t("Beni 视觉快照", "Beni camera snapshot")}
               loading="lazy"
               draggable={false}
               onError={() => setFailed((prev) => new Set(prev).add(img.id))}
@@ -154,19 +170,19 @@ const Lightbox: React.FC<{ image: DshConsoleImage; onClose: () => void }> = ({ i
 
   const src = resolveDaemonUrl(image.url);
   return createPortal(
-    <div className="lightbox" role="dialog" aria-modal="true" aria-label="视觉快照原图" onClick={onClose}>
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label={t("视觉快照原图", "Full-size snapshot")} onClick={onClose}>
       <figure className="lightbox-frame" onClick={(e) => e.stopPropagation()}>
-        <img src={src} alt={image.name ?? "Beni 视觉快照"} />
+        <img src={src} alt={image.name ?? t("Beni 视觉快照", "Beni camera snapshot")} />
         <figcaption className="lightbox-bar">
-          <span className="lightbox-name">{image.name ?? "Beni 视觉快照"}</span>
+          <span className="lightbox-name">{image.name ?? t("Beni 视觉快照", "Beni camera snapshot")}</span>
           <span className="lightbox-meta">{image.mediaType}</span>
           {!src.startsWith("data:") && (
             <a href={src} target="_blank" rel="noopener noreferrer" className="lightbox-link">
-              新标签打开
+              {t("新标签打开", "Open in a new tab")}
               <Icon name="externalLink" size={12} />
             </a>
           )}
-          <button type="button" className="lightbox-close" onClick={onClose} aria-label="关闭原图">
+          <button type="button" className="lightbox-close" onClick={onClose} aria-label={t("关闭原图", "Close original")}>
             <Icon name="close" size={15} />
           </button>
         </figcaption>
@@ -445,7 +461,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       return {
         key: "thinking",
         role: "assistant",
-        text: "正在思考…",
+        text: t("正在思考…", "Thinking…"),
         running: true,
       };
     }
@@ -470,9 +486,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
         body: { profile: dshStatus?.profile || "ohmybeni", port: dshStatus?.port || 8890 },
       });
       onDshStatusChange(res.data);
-      notify("DeepSeek Harness 已启动并接入主页面控制台");
+      notify(t("DeepSeek Harness 已启动并接入主页面控制台", "DeepSeek Harness started and connected to the dashboard console"));
     } catch (e) {
-      notify(`启动 DSH 失败: ${(e as Error).message}`);
+      notify(fmt("启动 DSH 失败: {0}", "Could not start DSH: {0}", (e as Error).message));
     } finally {
       setStartingDsh(false);
     }
@@ -498,7 +514,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     } catch (e) {
       setPendingUserText(null);
       setInput(text);
-      notify(`发送给 Agent 失败: ${(e as Error).message}`);
+      notify(fmt("发送给 Agent 失败: {0}", "Could not send to agent: {0}", (e as Error).message));
     } finally {
       setSending(false);
     }
@@ -507,9 +523,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
   const handleCancel = async () => {
     try {
       await dshConsoleRequest("/cancel", { method: "POST", body: {} });
-      notify("已请求 Agent 停止当前生成");
+      notify(t("已请求 Agent 停止当前生成", "Asked the agent to stop generating"));
     } catch (e) {
-      notify(`停止生成失败: ${(e as Error).message}`);
+      notify(fmt("停止生成失败: {0}", "Could not stop generation: {0}", (e as Error).message));
     }
   };
 
@@ -525,9 +541,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       setSessionId(res.sessionId);
       setRunning(false);
       await loadMeta();
-      notify(`已新建「${PRESET_LABEL[preset] ?? preset}」会话`);
+      notify(fmt("已新建「{0}」会话", "Created a new {0} session", PRESET_LABEL[preset] ?? preset));
     } catch (e) {
-      notify(`新建会话失败: ${(e as Error).message}`);
+      notify(fmt("新建会话失败: {0}", "Could not create session: {0}", (e as Error).message));
     }
   };
 
@@ -547,7 +563,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       setRunning(Boolean(snap.running));
       await loadMeta();
     } catch (e) {
-      notify(`切换会话失败: ${(e as Error).message}`);
+      notify(fmt("切换会话失败: {0}", "Could not switch session: {0}", (e as Error).message));
     }
   };
 
@@ -563,7 +579,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       await dshConsoleRequest("/model", { method: "POST", body: { provider, model } });
       await loadMeta();
     } catch (e) {
-      notify(`切换模型失败: ${(e as Error).message}`);
+      notify(fmt("切换模型失败: {0}", "Could not switch model: {0}", (e as Error).message));
     }
   };
 
@@ -574,7 +590,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      notify("当前浏览器不支持 MediaRecorder 实时录音");
+      notify(t("当前浏览器不支持 MediaRecorder 实时录音", "This browser does not support live MediaRecorder audio"));
       return;
     }
     try {
@@ -603,7 +619,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
         });
         mediaChunksRef.current = [];
         if (blob.size < 400) {
-          notify("录音过短，已取消发送");
+          notify(t("录音过短，已取消发送", "Recording too short to send"));
           return;
         }
         setUploadingAudio(true);
@@ -616,17 +632,17 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               }
               notify(
                 res.delegated_task
-                  ? `前台已回应，已派发 DeepSeek 执行：「${res.delegated_task}」`
+                  ? fmt("前台已回应，已派发 DeepSeek 执行：「{0}」", "Immediate reply sent. Forwarded to DeepSeek: “{0}”", res.delegated_task)
                   : res.layered_ack
-                    ? `前台秒回：「${res.layered_ack}」`
+                    ? fmt("前台秒回：「{0}」", "Immediate reply: “{0}”", res.layered_ack)
                     : res.dsh_dispatched
-                      ? `实时语音已送达：「${res.transcript}」`
-                      : `语音已识别：「${res.transcript}」`,
+                      ? fmt("实时语音已送达：「{0}」", "Live voice sent: “{0}”", res.transcript)
+                      : fmt("语音已识别：「{0}」", "Recognized: “{0}”", res.transcript),
               );
             }
           })
           .catch((e) => {
-            notify(`实时语音发送失败: ${(e as Error).message}`);
+            notify(fmt("实时语音发送失败: {0}", "Could not send live voice: {0}", (e as Error).message));
           })
           .finally(() => setUploadingAudio(false));
       };
@@ -634,7 +650,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       recorder.start();
       setRecording(true);
     } catch (e) {
-      notify(`无法打开麦克风: ${(e as Error).message}`);
+      notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (e as Error).message));
     }
   };
 
@@ -655,7 +671,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       }
       await loadMeta();
     } catch (e) {
-      notify(`切换思考档位失败: ${(e as Error).message}`);
+      notify(fmt("切换思考档位失败: {0}", "Could not change reasoning level: {0}", (e as Error).message));
     }
   };
 
@@ -670,13 +686,13 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       return `DeepSeek · ${found ? found.name : vid}`;
     }
     if (prov === "system") {
-      return omni?.system_tts_voice ? `系统 · ${omni.system_tts_voice}` : "系统默认 · 离线";
+      return omni?.system_tts_voice ? fmt("系统 · {0}", "System · {0}", omni.system_tts_voice) : t("系统默认 · 离线", "System default · Offline");
     }
     if (prov === "openrouter") {
       return `OpenRouter · ${omni?.openrouter_voice || "alloy"}`;
     }
     if (prov === "custom") {
-      return `自定义 TTS · ${omni?.custom_tts_voice || "默认"}`;
+      return fmt("自定义 TTS · {0}", "Custom TTS · {0}", omni?.custom_tts_voice || t("默认", "Default"));
     }
     const arch = omni?.voice_architecture ?? "asr_worker_tts";
     const model = omni?.model ?? "qwen-audio-3.1-realtime-flash";
@@ -684,7 +700,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     const pool = use31 ? (omni?.tts_voices ?? omni?.voices ?? []) : (omni?.voices ?? []);
     const vid = use31 ? omni?.tts_voice || "longanwen_v3.1" : omni?.voice || "Serena";
     const found = pool.find((v) => v.id === vid);
-    return `百炼 · ${found ? found.name : vid}`;
+    return fmt("百炼 · {0}", "Bailian · {0}", found ? found.name : vid);
   })();
 
   const aec = handsFree.aecTelemetry;
@@ -700,59 +716,57 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       : handsFree.liveTranscript
     : "";
   const handsFreeShort = !handsFree.connected
-    ? "未连静音"
+    ? t("未连静音", "Muted offline")
     : !handsFree.enabled
-      ? "免提唤醒"
+      ? t("免提唤醒", "Hands-free wake")
     : handsFree.awaitingGesture
-      ? "点页面启麦"
+      ? t("点页面启麦", "Click to enable mic")
       : liveSubtitleShort && (handsFree.phase === "capturing" || handsFree.phase === "processing")
-        ? `「${liveSubtitleShort}」`
+        ? fmt("「{0}」", "“{0}”", liveSubtitleShort)
         : duplex && aec.dtd_state === "Barge"
-          ? "聆听插话…"
+          ? t("聆听插话…", "Listening for interruptions…")
           : canInterrupt && handsFree.phase !== "capturing" && handsFree.phase !== "processing"
-            ? "可随时插话"
+            ? t("可随时插话", "Interrupt anytime")
             : handsFree.phase === "capturing"
-              ? "收音中…"
+              ? t("收音中…", "Recording…")
               : handsFree.phase === "processing"
-                ? "识别中…"
+                ? t("识别中…", "Recognizing…")
                 : handsFree.phase === "muted_echo"
-                  ? "防回声"
+                  ? t("防回声", "Echo guard")
                   : handsFree.phase === "awake"
                     ? omni?.wake_mode === "continuous"
-                      ? "连续免提"
-                      : `已唤醒 ${handsFree.awakeRemainingSec}s`
-                    : `喊“${wakeWord}”`;
+                      ? t("连续免提", "Continuous hands-free")
+                      : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
+                    : fmt("喊“{0}”", "Say “{0}”", wakeWord);
 
   const handsFreeTitle = !handsFree.connected
-    ? "未连接机器人时已自动关闭语音监听"
+    ? t("未连接机器人时已自动关闭语音监听", "Voice listening is off while the robot is disconnected")
     : !handsFree.enabled
-      ? `开启免提唤醒：直接说“${wakeWord}，…”即可开始对话与控制`
+      ? fmt("开启免提唤醒：直接说“{0}，…”即可开始对话与控制", "Enable hands-free wake, then say “{0}, …” to talk to Beni", wakeWord)
     : handsFree.awaitingGesture
-      ? "免提唤醒已默认开启：点击页面任意处即可激活浏览器麦克风"
+      ? t("免提唤醒已默认开启：点击页面任意处即可激活浏览器麦克风", "Hands-free wake is on. Click the page to activate your microphone.")
       : handsFree.liveTranscript
-        ? `实时识别中：「${handsFree.liveTranscript}」`
+        ? fmt("实时识别中：「{0}」", "Recognizing: “{0}”", handsFree.liveTranscript)
         : `${handsFreeShort}${
             handsFree.lastSpeakerMatched && handsFree.lastSpeakerName
-              ? ` · 说话人：${handsFree.lastSpeakerName}${
-                  handsFree.lastSpeakerScore !== null ? ` (${Math.round(handsFree.lastSpeakerScore * 100)}%)` : ""
-                }`
+              ? fmt(" · 说话人：{0}{1}", " · Speaker: {0}{1}", handsFree.lastSpeakerName, handsFree.lastSpeakerScore !== null ? ` (${Math.round(handsFree.lastSpeakerScore * 100)}%)` : "")
               : handsFree.lastAction === "ignored_non_whitelist"
-                ? " · 最近已拦截非白名单人声"
+                ? t(" · 最近已拦截非白名单人声", " · A voice outside the allowlist was recently blocked")
                 : ""
-          }${handsFree.lastTranscript ? ` · 最近：「${handsFree.lastTranscript}」` : ""}`;
+          }${handsFree.lastTranscript ? fmt(" · 最近：「{0}」", " · Latest: “{0}”", handsFree.lastTranscript) : ""}`;
 
   const statusTone = !consoleReady ? (isBooting ? "warn" : "neutral") : running ? "accent" : "ok";
   const statusLabel = !consoleReady
     ? isBooting
-      ? "启动中"
+      ? t("启动中", "Starting")
       : dshStatus?.mode === "external"
-        ? "外部"
-        : "未启动"
+        ? t("外部", "External")
+        : t("未启动", "Stopped")
     : running
-      ? "思考中"
+      ? t("思考中", "Thinking")
       : simulated
-        ? "仿真就绪"
-        : "就绪";
+        ? t("仿真就绪", "Simulation ready")
+        : t("就绪", "Ready");
 
   const renderCall = (call: DshConsoleToolCall) => {
     const res = toolResultsByCallId.get(call.id);
@@ -769,27 +783,27 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 <Icon name="close" size={11} stroke={3} />
               ) : null}
             </span>
-            <span className="ac-tool-label">{state === "running" ? "正在调用工具" : "已调用工具"}</span>
+            <span className="ac-tool-label">{state === "running" ? t("正在调用工具", "Calling tool") : t("已调用工具", "Tool called")}</span>
             <code className="ac-tool-name">{call.name}</code>
             <span className="ac-tool-state">
               {state === "done"
-                ? "· 执行成功"
+                ? t("· 执行成功", "· Succeeded")
                 : state === "error"
-                  ? "· 执行失败"
+                  ? t("· 执行失败", "· Failed")
                   : state === "running"
-                    ? "· 执行中…"
-                    : "· 未返回结果"}
+                    ? t("· 执行中…", "· Running…")
+                    : t("· 未返回结果", "· No result")}
             </span>
             {args && <span className="ac-tool-args">{args}</span>}
             <ChevronIcon />
           </summary>
           <div className="ac-tool-detail">
-            <span className="ac-tool-k">参数</span>
+            <span className="ac-tool-k">{t("参数", "Arguments")}</span>
             <pre>{prettyToolArgs(call.args)}</pre>
             {res && (
               <>
-                <span className="ac-tool-k">{res.error ? "错误输出" : "原始输出"}</span>
-                <pre>{res.text || (typeof res.error === "string" ? res.error : "(空输出)")}</pre>
+                <span className="ac-tool-k">{res.error ? t("错误输出", "Error output") : t("原始输出", "Raw output")}</span>
+                <pre>{res.text || (typeof res.error === "string" ? res.error : t("(空输出)", "(No output)"))}</pre>
               </>
             )}
           </div>
@@ -806,15 +820,15 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       </div>
       <strong>
         {isBooting
-          ? "DeepSeek Harness 正在启动…"
+          ? t("DeepSeek Harness 正在启动…", "DeepSeek Harness is starting…")
           : dshStatus?.mode === "external"
-            ? "当前使用外部 DSH 页面"
-            : "Agent 控制台尚未启动"}
+            ? t("当前使用外部 DSH 页面", "Using external DSH")
+            : t("Agent 控制台尚未启动", "Agent console is offline")}
       </strong>
       <p className="text-sm muted">
         {dshStatus?.mode === "external"
-          ? "外部 URL 模式下请点击「完整界面 ↗」操作。"
-          : "启动本机 DSH 后即可直接与 Beni 对话。"}
+          ? t("外部 URL 模式下请点击「完整界面 ↗」操作。", "Select Full interface ↗ to use the external DSH page.")
+          : t("启动本机 DSH 后即可直接与 Beni 对话。", "Start local DSH to talk to Beni.")}
       </p>
       <div className="row" style={{ justifyContent: "center" }}>
         {!demoMode && dshStatus?.dsh_available && dshStatus?.mode !== "external" && (
@@ -825,17 +839,17 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
             onClick={() => void handleStartDsh()}
           >
             <Icon name="play" size={14} />
-            {startingDsh || isBooting ? "正在启动 DSH…" : "一键启动 DSH"}
+            {startingDsh || isBooting ? t("正在启动 DSH…", "Starting DSH…") : t("一键启动 DSH", "Start DSH")}
           </button>
         )}
         {onOpenFullAgent && (
           <button type="button" className="btn btn-sm btn-subtle" onClick={() => onOpenFullAgent(sessionId)}>
             <Icon name="externalLink" size={14} />
-            打开 Agent 页
+            {t("打开 Agent 页", "Open agent page")}
           </button>
         )}
         <button type="button" className="btn btn-sm btn-ghost" onClick={onOpenDshSettings}>
-          DSH 设置
+          {t("DSH 设置", "DSH settings")}
         </button>
       </div>
     </div>
@@ -846,17 +860,17 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       {/* Compact single-row voice brain chip + inline hands-free wake toggle */}
       <div className="ac-voice">
         <div className="ac-voice-row">
-          <span className="ac-voice-k">语音大脑</span>
+          <span className="ac-voice-k">{t("语音大脑", "Voice engine")}</span>
           <button
             type="button"
             className="voice-chip"
             onClick={onOpenVoiceSettings}
-            title="在设置中热切换语音大脑架构（分层双脑 / SOTA 管线 / 单模型直连）、模型、音色及唤醒词"
+            title={t("在设置中热切换语音大脑架构（分层双脑 / SOTA 管线 / 单模型直连）、模型、音色及唤醒词", "Change voice architecture, model, voice, and wake words in settings")}
           >
             <Icon name="volume" size={12} />
             <span>{voiceChipLabel}</span>
           </button>
-          <span className="ac-voice-k">麦克风</span>
+          <span className="ac-voice-k">{t("麦克风", "Microphone")}</span>
           <MicPickerPopoverButton
             handsFree={handsFree}
             demoMode={demoMode}
@@ -865,8 +879,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
             compact={compact}
           />
           {simulated && (
-            <span className="ac-sim-tag" title="浏览器仿真模式：回复为脚本化示例，连接本机 beni-daemon --dsh 后由 DeepSeek Harness 真实执行">
-              仿真
+            <span className="ac-sim-tag" title={t("浏览器仿真模式：回复为脚本化示例，连接本机 beni-daemon --dsh 后由 DeepSeek Harness 真实执行", "Browser simulation uses scripted replies. Connect to a local beni-daemon --dsh to use DeepSeek Harness.")}>
+              {t("仿真", "Simulation")}
             </span>
           )}
 
@@ -883,46 +897,44 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 className="hf-speaker-badge"
                 title={
                   handsFree.lastSpeakerScore !== null
-                    ? `声纹识别：${handsFree.lastSpeakerName} (${Math.round(handsFree.lastSpeakerScore * 100)}%)`
-                    : `声纹识别：${handsFree.lastSpeakerName}`
+                    ? fmt("声纹识别：{0} ({1}%)", "Speaker match: {0} ({1}%)", handsFree.lastSpeakerName, Math.round(handsFree.lastSpeakerScore * 100))
+                    : fmt("声纹识别：{0}", "Speaker match: {0}", handsFree.lastSpeakerName)
                 }
               >
                 {handsFree.lastSpeakerName}
               </span>
             ) : handsFree.enabled && handsFree.lastAction === "ignored_non_whitelist" ? (
-              <span className="hf-speaker-badge blocked" title="已按家庭白名单拦截非成员人声">
-                已拦截
+              <span className="hf-speaker-badge blocked" title={t("已按家庭白名单拦截非成员人声", "Blocked a speaker outside the family allowlist")}>
+                {t("已拦截", "Blocked")}
               </span>
             ) : null}
             {mailboxPendingCount > 0 ? (
               <span
                 className="hf-gk-badge queued"
-                title={`班尼正在执行上一轮，信箱已暂存 ${mailboxPendingCount} 条待合并指令`}
+                title={fmt("班尼正在执行上一轮，信箱已暂存 {0} 条待合并指令", "Beni is completing the previous turn. {0} messages are queued.", mailboxPendingCount)}
               >
-                待合并 {mailboxPendingCount} 条
+                {t("待合并", "Queued")} {mailboxPendingCount} {t("条", "messages")}
               </span>
             ) : handsFree.enabled && handsFree.lastAction === "ignored_side_chat" ? (
               <span
                 className="hf-gk-badge ignored"
-                title={`听觉守门员已过滤旁白（不进入主脑）：${handsFree.lastGatekeeperReason || "非对班尼说话"}${
-                  handsFree.lastGatekeeperLatencyMs !== null ? ` · ${handsFree.lastGatekeeperLatencyMs}ms` : ""
-                }`}
+                title={fmt("听觉守门员已过滤旁白（不进入主脑）：{0}{1}", "Speech filter excluded a side remark: {0}{1}", handsFree.lastGatekeeperReason || t("非对班尼说话", "Not addressed to Beni"), handsFree.lastGatekeeperLatencyMs !== null ? ` · ${handsFree.lastGatekeeperLatencyMs}ms` : "")}
               >
-                已过滤旁白
+                {t("已过滤旁白", "Side remark filtered")}
               </span>
             ) : handsFree.enabled && handsFree.lastAction === "ignored_backchannel" ? (
               <span
                 className="hf-gk-badge backchannel"
-                title={`播报中简短附和（继续播报不打断）：${handsFree.lastGatekeeperReason || "听众附和"}`}
+                title={fmt("播报中简短附和（继续播报不打断）：{0}", "Brief acknowledgement during speech. Playback continues: {0}", handsFree.lastGatekeeperReason || t("听众附和", "Listener acknowledgement"))}
               >
-                附和继续
+                {t("附和继续", "Continue speaking")}
               </span>
             ) : handsFree.enabled && handsFree.lastGatekeeperAction === "INTERRUPT_AND_DISPATCH" ? (
               <span
                 className="hf-gk-badge preempt"
-                title={`已打断当前任务并优先派发：${handsFree.lastGatekeeperReason || "高优覆盖"}`}
+                title={fmt("已打断当前任务并优先派发：{0}", "Interrupted current task and prioritized: {0}", handsFree.lastGatekeeperReason || t("高优覆盖", "Priority override"))}
               >
-                已打断
+                {t("已打断", "Interrupted")}
               </span>
             ) : null}
             {handsFree.enabled && (
@@ -937,18 +949,18 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               type="button"
               role="switch"
               aria-checked={handsFree.enabled}
-              aria-label="免提唤醒"
+              aria-label={t("免提唤醒", "Hands-free wake")}
               className={`mini-switch ${handsFree.enabled ? "on" : ""}`}
               disabled={demoMode || !handsFree.connected}
               onClick={() => void handsFree.toggle()}
               title={
                 demoMode
-                  ? "浏览器仿真模式不支持免提收音"
+                  ? t("浏览器仿真模式不支持免提收音", "Hands-free recording is unavailable in browser simulation")
                   : !handsFree.connected
-                    ? "未连接机器人时自动关闭语音监听"
+                    ? t("未连接机器人时自动关闭语音监听", "Voice listening turns off when the robot disconnects")
                     : handsFree.enabled
-                      ? "关闭免提语音监听"
-                      : `开启免提唤醒，直接喊「${wakeWord}」或「${wakeWord}，…」`
+                      ? t("关闭免提语音监听", "Turn off hands-free listening")
+                      : fmt("开启免提唤醒，直接喊「{0}」或「{1}，…」", "Enable hands-free wake and say “{0}” or “{1}, …”", wakeWord, wakeWord)
               }
             />
           </div>
@@ -966,9 +978,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
         {visibleItems.length === 0 && !pendingUserText ? (
           <div className="ac-empty">
             <BeniBadge />
-            <strong>和 Beni 说点什么</strong>
+            <strong>{t("和 Beni 说点什么", "Talk to Beni")}</strong>
             <span className="text-sm muted">
-              说一句话，或输入指令让 Beni 行动。
+              {t("说一句话，或输入指令让 Beni 行动。", "Speak or type a command for Beni.")}
             </span>
           </div>
         ) : (
@@ -980,9 +992,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                     {item.coalescedCount && item.coalescedCount >= 2 && (
                       <span
                         className="ac-coalesced-tag"
-                        title={`BENI-29 信箱已将 ${item.coalescedCount} 条语音指令合并为单轮执行`}
+                        title={fmt("BENI-29 信箱已将 {0} 条语音指令合并为单轮执行", "The mailbox combined {0} voice commands into one turn", item.coalescedCount)}
                       >
-                        合并 {item.coalescedCount} 条指令
+                        {t("合并", "Merged")} {item.coalescedCount} {t("条指令", "commands")}
                       </span>
                     )}
                     {item.text && <div className="ac-bubble-user">{item.text}</div>}
@@ -996,12 +1008,12 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 if (item.phase !== "asked") return null;
                 return (
                   <div key={item.seq} className="ac-note warn">
-                    工具 <code>{item.toolName ?? "unknown"}</code> 等待审批
+                    {t("工具", "Tool")} <code>{item.toolName ?? "unknown"}</code> {t("等待审批", "Awaiting approval")}
                     {onOpenFullAgent && (
                       <>
-                        ：
+                        {t("：", ": ")}
                         <button type="button" className="ac-link" onClick={() => onOpenFullAgent(sessionId)}>
-                          前往完整界面处理 ↗
+                          {t("前往完整界面处理 ↗", "Review in full interface ↗")}
                         </button>
                       </>
                     )}
@@ -1011,7 +1023,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               if (item.kind === "turn") {
                 return (
                   <div key={item.seq} className="ac-note danger">
-                    执行中断：{String(item.error)}
+                    {t("执行中断：", "Execution interrupted: ")}{String(item.error)}
                   </div>
                 );
               }
@@ -1026,7 +1038,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                       <div className="ac-say-body">
                         {item.reasoning && (
                           <details className="ac-think">
-                            <summary>思考过程（{item.reasoning.length} 字）</summary>
+                            <summary>{t("思考过程（", "Reasoning (")}{item.reasoning.length} {t("字）", " characters)")}</summary>
                             <div className="ac-think-body">{item.reasoning}</div>
                           </details>
                         )}
@@ -1045,7 +1057,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               </div>
             )}
             {running && !pendingUserText && (
-              <div className="ac-typing" aria-label="Beni 正在思考">
+              <div className="ac-typing" aria-label={t("Beni 正在思考", "Beni is thinking")}>
                 <BeniBadge />
                 <span className="ac-typing-dots">
                   <i />
@@ -1080,22 +1092,22 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 void handleSend();
               }
             }}
-            placeholder={compact ? "对 Beni 说话…" : "对 Beni 说话或输入指令…"}
+            placeholder={compact ? t("对 Beni 说话…", "Talk to Beni…") : t("对 Beni 说话或输入指令…", "Talk to Beni or type a command…")}
           />
           <button
             type="button"
             className={`ac-mic ${recording ? "live" : ""}`}
             disabled={uploadingAudio || demoMode}
             onClick={() => void handleToggleVoiceMic()}
-            aria-label={recording ? "结束录音并发送" : "按下说话"}
+            aria-label={recording ? t("结束录音并发送", "Stop recording and send") : t("按下说话", "Press to talk")}
             title={
               demoMode
-                ? "浏览器仿真模式不支持实时语音上传"
+                ? t("浏览器仿真模式不支持实时语音上传", "Browser simulation does not support live voice uploads")
                 : recording
-                  ? "点击结束录音并立刻发送"
+                  ? t("点击结束录音并立刻发送", "Click to finish recording and send now")
                   : uploadingAudio
-                    ? "语音识别中…"
-                    : "点击麦克风直接语音对话"
+                    ? t("语音识别中…", "Recognizing speech…")
+                    : t("点击麦克风直接语音对话", "Click the microphone to talk")
             }
           >
             <Icon name={recording ? "stop" : "mic"} size={compact ? 14 : 16} />
@@ -1106,8 +1118,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 type="button"
                 className="ac-send ac-stop ac-send-inline"
                 onClick={() => void handleCancel()}
-                aria-label="停止"
-                title="停止当前生成"
+                aria-label={t("停止", "Stop")}
+                title={t("停止当前生成", "Stop generation")}
               >
                 <Icon name="stop" size={11} />
               </button>
@@ -1117,8 +1129,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 className="ac-send ac-send-inline"
                 disabled={sending || !input.trim()}
                 onClick={() => void handleSend()}
-                aria-label="发送"
-                title="发送"
+                aria-label={t("发送", "Send")}
+                title={t("发送", "Send")}
               >
                 <Icon name="send" size={12} />
               </button>
@@ -1129,14 +1141,14 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           <div className="ac-toolbar">
             {options && options.models.length > 0 && (
               <select
-                aria-label="模型"
+                aria-label={t("模型", "Model")}
                 className="ac-select"
                 value={currentModelKey}
                 onChange={(e) => void handleModelChange(e.target.value)}
               >
                 {options.models.map((m) => (
                   <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
-                    {m.name}
+                    {modelLabel(m)}
                   </option>
                 ))}
               </select>
@@ -1144,7 +1156,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
 
             {activeModelObj && activeModelObj.efforts.length > 0 && (
               <select
-                aria-label="思考强度"
+                aria-label={t("思考强度", "Reasoning level")}
                 className="ac-select ac-select-narrow"
                 value={options?.model?.reasoningEffort ?? activeModelObj.defaultEffort ?? ""}
                 onChange={(e) => void handleEffortChange(e.target.value)}
@@ -1159,11 +1171,11 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
 
             {options && options.presets.length > 0 && (
               <select
-                aria-label="Agent 模式"
+                aria-label={t("Agent 模式", "Agent mode")}
                 className="ac-select"
                 value={options.preset ?? options.defaultPreset}
                 onChange={(e) => void handleNewSession(e.target.value)}
-                title="切换模式将新建一个对应预设的会话"
+                title={t("切换模式将新建一个对应预设的会话", "Switching modes starts a session with the selected preset")}
               >
                 {options.presets.map((p) => (
                   <option key={p.id} value={p.id} disabled={p.failed}>
@@ -1175,12 +1187,12 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
 
             <div className="ac-toolbar-end">
               {(recording || uploadingAudio) && (
-                <span className="ac-rec-note">{recording ? "录音中…再点麦克风发送" : "识别中…"}</span>
+                <span className="ac-rec-note">{recording ? t("录音中…再点麦克风发送", "Recording… Click the microphone again to send") : t("识别中…", "Recognizing…")}</span>
               )}
               {running && (
                 <button type="button" className="ac-send ac-stop" onClick={() => void handleCancel()}>
                   <Icon name="stop" size={11} />
-                  停止
+                  {t("停止", "Stop")}
                 </button>
               )}
               {(!running || input.trim()) && (
@@ -1191,7 +1203,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                   onClick={() => void handleSend()}
                 >
                   <Icon name="send" size={13} />
-                  发送
+                  {t("发送", "Send")}
                 </button>
               )}
             </div>
@@ -1205,7 +1217,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     <div className={`ac-root ${compact ? "is-compact" : ""}`}>
       {/* One clean header: title + status + session switcher + utilities */}
       <header className="ac-head">
-        <h2 className="ac-title">{compact ? "Agent" : "Agent 控制台"}</h2>
+        <h2 className="ac-title">{compact ? "Agent" : t("Agent 控制台", "Agent console")}</h2>
         <span className={`ac-status ${statusTone}`} title={statusLabel}>
           <StatusDot tone={statusTone} />
           <span className="ac-status-text">{statusLabel}</span>
@@ -1214,12 +1226,12 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
         <div className="ac-head-tools">
           {consoleReady && !compact && (
             <select
-              aria-label="切换 DSH 会话"
+              aria-label={t("切换 DSH 会话", "Switch DSH session")}
               className="ac-select ac-session-select"
               value={sessionId ?? ""}
               onChange={(e) => void handleSelectSession(e.target.value)}
             >
-              {sessions.length === 0 && <option value="">新会话</option>}
+              {sessions.length === 0 && <option value="">{t("新会话", "New session")}</option>}
               {sessions.map((s) => (
                 <option key={s.sessionId} value={s.sessionId}>
                   {(s.title || s.sessionId.slice(0, 10)).slice(0, 28)}
@@ -1233,7 +1245,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               type="button"
               className="ac-head-btn"
               onClick={() => void handleNewSession()}
-              title="新建一个同模式 DSH 会话"
+              title={t("新建一个同模式 DSH 会话", "Start a DSH session in the same mode")}
             >
               <svg
                 width={13}
@@ -1247,7 +1259,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               >
                 <path d="M12 5v14M5 12h14" />
               </svg>
-              <span className="ac-btn-label">新会话</span>
+              <span className="ac-btn-label">{t("新会话", "New session")}</span>
             </button>
           )}
           {!compact && onOpenFullAgent && (
@@ -1255,9 +1267,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               type="button"
               className="ac-head-btn"
               onClick={() => onOpenFullAgent(sessionId)}
-              title="在独立 Agent 页面继续当前会话（完整 DeepSeek Harness UI）"
+              title={t("在独立 Agent 页面继续当前会话（完整 DeepSeek Harness UI）", "Continue this session on the agent page in the full DeepSeek Harness interface")}
             >
-              <span className="ac-btn-label">完整界面</span>
+              <span className="ac-btn-label">{t("完整界面", "Full interface")}</span>
               <Icon name="externalLink" size={13} />
             </button>
           )}
@@ -1267,8 +1279,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               type="button"
               className="ac-head-btn ac-collapse-btn"
               onClick={onCollapse}
-              title="关闭 Agent 浮窗"
-              aria-label="关闭 Agent 浮窗"
+              title={t("关闭 Agent 浮窗", "Close agent overlay")}
+              aria-label={t("关闭 Agent 浮窗", "Close agent overlay")}
             >
               <Icon name="close" size={13} />
             </button>

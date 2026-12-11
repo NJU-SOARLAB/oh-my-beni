@@ -142,12 +142,21 @@ function ensureOhmybeniProfilePatch(profileDir, profileName) {
   // Only manage the dedicated `ohmybeni*` profile overlay; never touch `desktop` or `web`!
   if (!profileName.startsWith("ohmybeni")) return;
   const patchPath = path.join(profileDir, "cordis.patch.yml");
-  const existing = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, "utf8") : "";
+  const original = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, "utf8") : "";
+  // DSH uses one catalog name for every locale. Upgrade only our generated model entries.
+  const existing = original.replace(/^      ohmybeni-omni:\r?\n(?:^[ ]{8,}[^\n]*(?:\n|$))*/gm, (provider) =>
+    provider
+      .replace(/^(          - id: qwen3\.8-omni-flash-realtime\r?\n            name: Qwen3\.8 Omni Realtime) \(百炼实时语音\)(?=\r?$)/m, "$1")
+      .replace(/^(          - id: qwen-audio-3\.1-realtime-flash\r?\n            name: Qwen-Audio-3\.1-Realtime-Flash) \(超低延迟实时语音\)(?=\r?$)/m, "$1"),
+  );
 
   const hasPreset = /id:\s*agent-preset-registry\b/.test(existing);
   const hasDefaultModel = /id:\s*agent-default-model\b/.test(existing);
   const hasOmniProvider = /ohmybeni-omni\s*:/.test(existing);
-  if (hasPreset && hasDefaultModel && hasOmniProvider) return;
+  if (hasPreset && hasDefaultModel && hasOmniProvider) {
+    if (original !== existing) fs.writeFileSync(patchPath, existing, { mode: 0o600 });
+    return;
+  }
 
   const blocks = [];
   const trimmed = existing.trim();
@@ -195,14 +204,14 @@ function ensureOhmybeniProfilePatch(profileDir, profileName) {
         "        imageOffloadCountQuantum: 4",
         "        models:",
         "          - id: qwen3.8-omni-flash-realtime",
-        "            name: Qwen3.8 Omni Realtime (百炼实时语音)",
+        "            name: Qwen3.8 Omni Realtime",
         "            contextWindow: 120000",
         "            maxTokens: 16384",
         "            input:",
         "              - text",
         "              - image",
         "          - id: qwen-audio-3.1-realtime-flash",
-        "            name: Qwen-Audio-3.1-Realtime-Flash (超低延迟实时语音)",
+        "            name: Qwen-Audio-3.1-Realtime-Flash",
         "            contextWindow: 64000",
         "            maxTokens: 8192",
         "            input:",

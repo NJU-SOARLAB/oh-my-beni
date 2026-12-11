@@ -1,6 +1,9 @@
+import { LanguageSwitch } from "./components/LanguageSwitch";
+import { t, fmt, getLanguage, setLanguage, languageStorageKey, type Language } from "./i18n";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiRequest,
+  getDaemonBaseUrl,
   getDaemonWsUrl,
   HEIGHT_STAND,
   setDaemonBaseUrl,
@@ -44,10 +47,10 @@ import {
 type TabId = "voice" | "telemetry" | "dsh" | "explorer";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; mobileLabel: string; icon: IconName }> = [
-  { id: "voice", label: "互动与驾驶", mobileLabel: "互动驾驶", icon: "joystick" },
-  { id: "telemetry", label: "遥测与健康", mobileLabel: "遥测", icon: "activity" },
+  { id: "voice", label: t("互动与驾驶", "Drive & voice"), mobileLabel: t("互动驾驶", "Drive & voice"), icon: "joystick" },
+  { id: "telemetry", label: t("遥测与健康", "Telemetry & health"), mobileLabel: t("遥测", "Telemetry"), icon: "activity" },
   { id: "dsh", label: "Agent", mobileLabel: "Agent", icon: "sparkle" },
-  { id: "explorer", label: "协议实验室", mobileLabel: "协议", icon: "compass" },
+  { id: "explorer", label: t("协议实验室", "Protocol lab"), mobileLabel: t("协议", "Protocol"), icon: "compass" },
 ];
 
 interface ToastItem {
@@ -57,7 +60,7 @@ interface ToastItem {
 }
 
 function toneForMessage(msg: string): Tone {
-  if (/失败|被拒|错误|拦截|Forbidden|ERROR/i.test(msg)) return "danger";
+  if (/失败|被拒|错误|拦截|Forbidden|ERROR|failed|rejected|denied/i.test(msg)) return "danger";
   if (/急停|PAUSED|快停|安全锁已解除/.test(msg)) return "warn";
   return "ok";
 }
@@ -159,6 +162,34 @@ export const App: React.FC = () => {
     setToasts((cur) => [...cur.slice(-2), { id, msg, tone: toneForMessage(msg) }]);
     window.setTimeout(() => setToasts((cur) => cur.filter((t) => t.id !== id)), 3600);
   }, []);
+
+  useEffect(() => {
+    const followOtherTab = (event: StorageEvent) => {
+      if (event.key === languageStorageKey() && (event.newValue === "en" || event.newValue === "zh")
+          && event.newValue !== getLanguage()) window.location.reload();
+    };
+    window.addEventListener("storage", followOtherTab);
+    return () => window.removeEventListener("storage", followOtherTab);
+  }, []);
+
+  const [languageBusy, setLanguageBusy] = useState(false);
+  async function changeLanguage(next: Language) {
+    if (next === getLanguage() || languageBusy) return;
+    setLanguageBusy(true);
+    try {
+      if (!demoMode) {
+        const saved = await apiRequest<{ data: { language: Language } }>("/api/settings/language", {
+          method: "POST", body: { language: next }, role,
+        });
+        if (saved?.data?.language !== next) throw new Error(t("守护进程未确认更改", "The daemon did not confirm the change"));
+      }
+      setLanguage(next);
+      window.location.reload();
+    } catch (error) {
+      notify(fmt("语言切换失败：{0}", "Language change failed: {0}", error instanceof Error ? error.message : error));
+      setLanguageBusy(false);
+    }
+  }
 
   useEffect(() => {
     setDemoMode(demoMode);
@@ -349,11 +380,11 @@ export const App: React.FC = () => {
         await apiRequest("/api/estop", {
           method: "POST",
           role: roleRef.current,
-          body: { by, reason: "用户触发全局急停" },
+          body: { by, reason: t("用户触发全局急停", "User triggered emergency stop") },
         });
-        notify("全局急停已执行：已发送 ispause=1 并切断语音与运动");
+        notify(t("全局急停已执行：已发送 ispause=1 并切断语音与运动", "Emergency stop engaged. Motion and speech stopped (ispause=1)."));
       } catch (e) {
-        notify(`急停失败: ${(e as Error).message}`);
+        notify(fmt("急停失败: {0}", "Emergency stop failed: {0}", (e as Error).message));
       }
     },
     [notify],
@@ -377,7 +408,7 @@ export const App: React.FC = () => {
   // The ONE safety lock: on = no jumping and no >1 m/s boost. It never gates keyboard driving.
   const setSafetyLock = async (locked: boolean) => {
     if (role !== "debug") {
-      notify("安全锁仅「调试」角色可切换");
+      notify(t("安全锁仅「调试」角色可切换", "The Debug role is required to change the safety lock"));
       return;
     }
     const body: SafetyRequest = { companion_mode: locked };
@@ -395,11 +426,11 @@ export const App: React.FC = () => {
       triggerHaptic("medium");
       notify(
         locked
-          ? "安全锁已开启：限制跳跃与 >1 m/s 高速，键盘驾驶不受影响"
-          : "安全锁已解除：可跳跃（Space）与高速加速（Shift）",
+          ? t("安全锁已开启：限制跳跃与 >1 m/s 高速，键盘驾驶不受影响", "Safety lock on. Jumps and speeds above 1 m/s are restricted; keyboard driving is available.")
+          : t("安全锁已解除：可跳跃（Space）与高速加速（Shift）", "Safety lock off. Space enables jumping and Shift enables boost."),
       );
     } catch (e) {
-      notify(`安全锁变更被拒: ${(e as Error).message}`);
+      notify(fmt("安全锁变更被拒: {0}", "Safety lock change rejected: {0}", (e as Error).message));
     } finally {
       setSafetyBusy(false);
     }
@@ -408,7 +439,7 @@ export const App: React.FC = () => {
   const sendStand = (stand: boolean) => {
     const body: StandRequest = stand ? { stand: true, height: HEIGHT_STAND } : { stand: false };
     return apiRequest("/api/stand", { method: "POST", role, body })
-      .then(() => notify(stand ? "已发送站立指令 (islock=0)" : "已发送折叠趴下指令 (islock=1)"))
+      .then(() => notify(stand ? t("已发送站立指令 (islock=0)", "Stand command sent (islock=0)") : t("已发送折叠趴下指令 (islock=1)", "Fold command sent (islock=1)")))
       .catch((e) => notify((e as Error).message));
   };
 
@@ -416,17 +447,23 @@ export const App: React.FC = () => {
     apiRequest("/api/disconnect", { method: "POST", role, body: {} })
       .then(() => {
         triggerHaptic("light");
-        notify("已断开机器人连接");
+        notify(t("已断开机器人连接", "Robot disconnected"));
       })
-      .catch((e) => notify(`断开连接失败: ${(e as Error).message}`));
+      .catch((e) => notify(fmt("断开连接失败: {0}", "Disconnect failed: {0}", (e as Error).message)));
 
   const connectDaemon = (url: string) => {
+    const previousBase = getDaemonBaseUrl();
     setDaemonBaseUrl(url);
+    if (getDaemonBaseUrl() !== previousBase || demoMode) {
+      // Load this robot's saved language together with its dashboard.
+      window.location.reload();
+      return;
+    }
     setDemoMode(false);
     setDemoModeState(false);
     setSnap(null);
     setConnNonce((n) => n + 1);
-    notify(`正在连接 ${url || "同源"} beni-daemon…`);
+    notify(fmt("正在连接 {0} beni-daemon…", "Connecting to {0} beni-daemon…", url || t("同源", "same-origin")));
   };
 
   const mode = snap?.body_state.mode ?? "READY";
@@ -450,28 +487,28 @@ export const App: React.FC = () => {
       : handsFree.liveTranscript
     : "";
   const handsFreeLabel = !robotConnected
-    ? "未连静音"
+    ? t("未连静音", "Offline · muted")
     : !handsFree.enabled
-      ? "免提唤醒"
+      ? t("免提唤醒", "Hands-free")
     : handsFree.awaitingGesture
-      ? "点页面启麦"
+      ? t("点页面启麦", "Click to enable mic")
       : liveSubtitleSnippet && (handsFree.phase === "capturing" || handsFree.phase === "processing")
         ? `「${liveSubtitleSnippet}」`
         : duplex && aec.dtd_state === "Barge"
-          ? "聆听插话…"
+          ? t("聆听插话…", "Listening for interruption…")
           : handsFree.phase === "capturing"
-            ? "收音中…"
+            ? t("收音中…", "Listening…")
             : handsFree.phase === "processing"
-              ? "识别中…"
+              ? t("识别中…", "Transcribing…")
               : canInterrupt && snap?.audio.speaking
-                ? "可随时插话"
+                ? t("可随时插话", "Ready for interruptions")
                 : handsFree.phase === "muted_echo"
-                  ? "防回声"
+                  ? t("防回声", "Echo guard")
                   : handsFree.phase === "awake"
                     ? omni?.wake_mode === "continuous"
-                      ? "连续免提"
-                      : `已唤醒 ${handsFree.awakeRemainingSec}s`
-                    : `喊「${firstWakeWord}」`;
+                      ? t("连续免提", "Continuous listening")
+                      : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
+                    : fmt("喊「{0}」", "Say “{0}”", firstWakeWord);
 
   const isMacNative = getRuntimePlatform() === "macos";
   const isPhoneLockedView = viewport.layoutClass === "phone" && tab === "voice";
@@ -581,7 +618,7 @@ export const App: React.FC = () => {
             <span className="brand-wordmark">OhMyBeni</span>
           </a>
 
-          <nav className="primary-nav" aria-label="主导航">
+          <nav className="primary-nav" aria-label={t("主导航", "Main navigation")}>
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
@@ -622,7 +659,7 @@ export const App: React.FC = () => {
                 type="button"
                 className="tb-chip tb-ros2-chip tb-desktop-only"
                 onClick={() => openSettings("ros2")}
-                title={`ROS 2 DDS 桥接${ros2Status.state === "running" ? "运行中" : "异常"} · ROS_DOMAIN_ID=${ros2Status.config.domain_id} · ${ros2Status.monitor.node_fqn}（点击配置）`}
+                title={fmt("ROS 2 DDS 桥接{0} · ROS_DOMAIN_ID={1} · {2}（点击配置）", "ROS 2 DDS bridge {0} · ROS_DOMAIN_ID={1} · {2} (click to configure)", ros2Status.state === "running" ? t("运行中", "running") : t("异常", "error"), ros2Status.config.domain_id, ros2Status.monitor.node_fqn)}
               >
                 <StatusDot tone={ros2Status.state === "running" ? "ok" : "danger"} />
                 <strong>ROS2</strong>
@@ -637,7 +674,7 @@ export const App: React.FC = () => {
                   type="button"
                   className="tb-chip"
                   onClick={() => openSettings("robot")}
-                  title={`机器人 ${snap.connection.robot_addr} · ${isLocked ? "折叠" : "站立"} · 点击设置`}
+                  title={fmt("机器人 {0} · {1} · 点击设置", "Robot {0} · {1} · Click for settings", snap.connection.robot_addr, isLocked ? t("折叠", "Folded") : t("站立", "Stand"))}
                 >
                   <StatusDot tone={toneForMode(mode)} />
                   <strong>{mode}</strong>
@@ -651,10 +688,10 @@ export const App: React.FC = () => {
                     type="button"
                     className="tb-btn tb-disconnect-btn"
                     onClick={() => void disconnectRobot()}
-                    title="断开当前机器人连接"
+                    title={t("断开当前机器人连接", "Disconnect the current robot")}
                   >
-                    <span className="tb-disconnect-full">断开连接</span>
-                    <span className="tb-disconnect-short">断开</span>
+                    <span className="tb-disconnect-full">{t("断开连接", "Disconnect robot")}</span>
+                    <span className="tb-disconnect-short">{t("断开", "Disconnect")}</span>
                   </button>
                 )}
               </div>
@@ -664,10 +701,10 @@ export const App: React.FC = () => {
                   type="button"
                   className="tb-chip"
                   onClick={() => openSettings("robot")}
-                  title={demoMode ? "当前为浏览器仿真模式，点击连接本机 beni-daemon" : "未连接机器人，点击配置真机"}
+                  title={demoMode ? t("当前为浏览器仿真模式，点击连接本机 beni-daemon", "Browser simulation. Click to connect to the local beni-daemon.") : t("未连接机器人，点击配置真机", "No robot connected. Click to configure pairing.")}
                 >
                   <StatusDot tone={wsConnected ? "warn" : demoMode ? "info" : "danger"} />
-                  <span>{wsConnected ? "未连真机" : demoMode ? "浏览器仿真" : "守护离线"}</span>
+                  <span>{wsConnected ? t("未连真机", "No robot") : demoMode ? t("浏览器仿真", "Simulation") : t("守护离线", "Daemon offline")}</span>
                 </button>
               </div>
             )}
@@ -677,12 +714,12 @@ export const App: React.FC = () => {
               <span className="tb-desktop-only">
                 <Segmented<"stand" | "fold">
                   compact
-                  ariaLabel="机器人姿态"
+                  ariaLabel={t("机器人姿态", "Robot posture")}
                   value={isLocked ? "fold" : "stand"}
                   onChange={(v) => void sendStand(v === "stand")}
                   options={[
-                    { value: "stand", label: "站立" },
-                    { value: "fold", label: "趴下" },
+                    { value: "stand", label: t("站立", "Stand") },
+                    { value: "fold", label: t("趴下", "Fold") },
                   ]}
                 />
               </span>
@@ -695,20 +732,20 @@ export const App: React.FC = () => {
                 role="switch"
                 className={`safety-pill tb-desktop-only ${snap.companion_mode ? "locked" : "unlocked"}`}
                 aria-checked={snap.companion_mode}
-                aria-label="安全锁"
+                aria-label={t("安全锁", "Safety lock")}
                 aria-disabled={role !== "debug" || undefined}
                 disabled={safetyBusy}
                 onClick={() => void setSafetyLock(!snap.companion_mode)}
                 title={
                   (snap.companion_mode
-                    ? "安全锁已开启：仅限制「跳跃」与「>1 m/s 高速」，键盘驾驶与姿态切换不受影响。点击解除。"
-                    : "安全锁已解除：允许跳跃（Space）与高速加速（按住 Shift）。点击重新开启。") +
-                  (role !== "debug" ? "（仅「调试」角色可切换）" : "")
+                    ? t("安全锁已开启：仅限制「跳跃」与「>1 m/s 高速」，键盘驾驶与姿态切换不受影响。点击解除。", "Safety lock on. Jumping and speeds above 1 m/s are restricted. Keyboard driving and posture controls remain available. Click to unlock.")
+                    : t("安全锁已解除：允许跳跃（Space）与高速加速（按住 Shift）。点击重新开启。", "Safety lock off. Press Space to jump or hold Shift to boost. Click to lock.")) +
+                  (role !== "debug" ? t("（仅「调试」角色可切换）", " (Debug role required)") : "")
                 }
               >
                 <LockGlyph open={!snap.companion_mode} />
-                <span>安全锁</span>
-                <span className="safety-pill-sub">{snap.companion_mode ? "限速禁跳" : "已解除"}</span>
+                <span>{t("安全锁", "Safety lock")}</span>
+                <span className="safety-pill-sub">{snap.companion_mode ? t("限速禁跳", "Speed cap · no jumps") : t("已解除", "Unlocked")}</span>
                 <span className="safety-switch" aria-hidden="true" />
               </button>
             )}
@@ -722,8 +759,8 @@ export const App: React.FC = () => {
                     target="_blank"
                     rel="noopener noreferrer"
                     className="tb-icon-btn"
-                    title="在新标签页打开完整 DSH"
-                    aria-label="在新标签页打开完整 DSH"
+                    title={t("在新标签页打开完整 DSH", "Open DSH in a new tab")}
+                    aria-label={t("在新标签页打开完整 DSH", "Open DSH in a new tab")}
                   >
                     <Icon name="externalLink" size={14} />
                   </a>
@@ -732,8 +769,8 @@ export const App: React.FC = () => {
                   type="button"
                   className={`tb-icon-btn tb-desktop-only ${dshSidecarOpen ? "active" : ""}`}
                   onClick={() => setDshSidecarOpen((v) => !v)}
-                  title={dshSidecarOpen ? "隐藏右侧 Beni 伴随栏" : "显示右侧 Beni 伴随栏"}
-                  aria-label="切换右侧 Beni 伴随栏"
+                  title={dshSidecarOpen ? t("隐藏右侧 Beni 伴随栏", "Hide Beni sidebar") : t("显示右侧 Beni 伴随栏", "Show Beni sidebar")}
+                  aria-label={t("切换右侧 Beni 伴随栏", "Toggle Beni sidebar")}
                 >
                   <Icon name="panelRight" size={14} />
                 </button>
@@ -749,10 +786,10 @@ export const App: React.FC = () => {
                 onClick={() => void handsFree.toggle()}
                 title={
                   !robotConnected
-                    ? "未连接机器人时自动关闭语音监听，避免空闲设备误听"
+                    ? t("未连接机器人时自动关闭语音监听，避免空闲设备误听", "Listening stops automatically when the robot disconnects")
                     : handsFree.enabled
-                      ? `免提语音监听已开启（点击关闭）· 模式：${omni?.wake_mode === "continuous" ? "全免提连续对话" : `唤醒词「${firstWakeWord}」`}${handsFree.activeDeviceLabel ? ` · 麦克风：${handsFree.activeDeviceLabel}` : ""}`
-                      : `开启免提语音唤醒：直接喊「${firstWakeWord}」或「${firstWakeWord}，帮我…」下发语音指令`
+                      ? fmt("免提语音监听已开启（点击关闭）· 模式：{0}{1}", "Hands-free listening is on (click to turn off) · {0}{1}", omni?.wake_mode === "continuous" ? t("全免提连续对话", "Continuous conversation") : fmt("唤醒词「{0}」", "Wake word “{0}”", firstWakeWord), handsFree.activeDeviceLabel ? fmt(" · 麦克风：{0}", " · Microphone: {0}", handsFree.activeDeviceLabel) : "")
+                      : fmt("开启免提语音唤醒：直接喊「{0}」或「{1}，帮我…」下发语音指令", "Enable hands-free voice. Say “{0}” or “{1}, help me…” to give a command.", firstWakeWord, firstWakeWord)
                 }
               >
                 <Icon name={handsFree.enabled ? "waveform" : "mic"} size={13} />
@@ -762,8 +799,8 @@ export const App: React.FC = () => {
                     className="hf-speaker-badge"
                     title={
                       handsFree.lastSpeakerScore !== null
-                        ? `声纹识别：${handsFree.lastSpeakerName} (${Math.round(handsFree.lastSpeakerScore * 100)}%)`
-                        : `声纹识别：${handsFree.lastSpeakerName}`
+                        ? fmt("声纹识别：{0} ({1}%)", "Speaker identified: {0} ({1}%)", handsFree.lastSpeakerName, Math.round(handsFree.lastSpeakerScore * 100))
+                        : fmt("声纹识别：{0}", "Speaker identified: {0}", handsFree.lastSpeakerName)
                     }
                   >
                     {handsFree.lastSpeakerName}
@@ -781,12 +818,13 @@ export const App: React.FC = () => {
               <MicPickerPopoverButton handsFree={handsFree} demoMode={demoMode} notify={notify} />
             </div>
 
+            <LanguageSwitch onChange={changeLanguage} busy={languageBusy} />
             <button
               type="button"
               className="tb-icon-btn tb-desktop-only"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              title={theme === "light" ? "切换暗色模式" : "切换亮色模式"}
-              aria-label="切换明暗主题"
+              title={theme === "light" ? t("切换暗色模式", "Switch to dark mode") : t("切换亮色模式", "Switch to light mode")}
+              aria-label={t("切换明暗主题", "Switch color theme")}
             >
               <Icon name={theme === "light" ? "moon" : "sun"} size={14} />
             </button>
@@ -794,12 +832,12 @@ export const App: React.FC = () => {
             <span className="tb-desktop-only">
               <Segmented<UiRole>
                 compact
-                ariaLabel="权限主体"
+                ariaLabel={t("权限主体", "Access role")}
                 value={role}
                 onChange={setRole}
                 options={[
-                  { value: "debug", label: "调试", title: "Debug：全功能调试" },
-                  { value: "guardian", label: "监护", title: "Guardian：屏蔽原始协议" },
+                  { value: "debug", label: t("调试", "Debug"), title: t("Debug：全功能调试", "Debug: all engineering controls") },
+                  { value: "guardian", label: t("监护", "Guardian"), title: t("Guardian：屏蔽原始协议", "Guardian: raw protocol controls unavailable") },
                 ]}
               />
             </span>
@@ -820,8 +858,8 @@ export const App: React.FC = () => {
                         : "robot",
                 )
               }
-              title="系统设置（机器人凭据 / Agent 与大模型 / 语音与系统朗读 / ROS 2 / 手机与触控）"
-              aria-label="系统设置"
+              title={t("系统设置（机器人凭据 / Agent 与大模型 / 语音与系统朗读 / ROS 2 / 手机与触控）", "Settings (robot pairing, agent and models, speech, ROS 2, mobile controls)")}
+              aria-label={t("系统设置", "Settings")}
             >
               <Icon name="settings" size={14} />
             </button>
@@ -832,13 +870,11 @@ export const App: React.FC = () => {
                 className="tb-resume"
                 onClick={() =>
                   apiRequest("/api/resume", { method: "POST", role, body: { by: `dashboard-${role}` } })
-                    .then(() => notify("已解除暂停锁定，恢复 READY"))
-                    .catch((e) => notify(`解除暂停失败: ${(e as Error).message}`))
+                    .then(() => notify(t("已解除暂停锁定，恢复 READY", "Pause released · READY")))
+                    .catch((e) => notify(fmt("解除暂停失败: {0}", "Failed to resume: {0}", (e as Error).message)))
                 }
-                title="解除急停/暂停锁定，恢复 READY"
-              >
-                解除暂停
-              </button>
+                title={t("解除急停/暂停锁定，恢复 READY", "Release emergency stop or pause and return to READY")}
+              >{t("解除暂停", "Resume")}</button>
             )}
 
             <button
@@ -846,11 +882,9 @@ export const App: React.FC = () => {
               className="estop-btn"
               disabled={!robotConnected}
               onClick={() => void triggerEstop()}
-              title={robotConnected ? "全局急停（Shift + Esc）" : "未连接机器人"}
+              title={robotConnected ? t("全局急停（Shift + Esc）", "Emergency stop (Shift + Esc)") : t("未连接机器人", "Robot disconnected")}
             >
-              <Icon name="octagon" size={14} stroke={2.2} />
-              急停
-            </button>
+              <Icon name="octagon" size={14} stroke={2.2} />{t("急停", "E-stop")}</button>
           </div>
         </div>
       </header>
@@ -861,10 +895,8 @@ export const App: React.FC = () => {
           <div className="loading-state">
             <div>
               <div className="spinner" />
-              <div style={{ color: "var(--text)", fontWeight: 650 }}>正在连接 beni-daemon…</div>
-              <div className="text-sm" style={{ marginTop: 6 }}>
-                本机请运行 <code>beni-daemon daemon --dsh</code>（默认 http://127.0.0.1:8765）
-              </div>
+              <div style={{ color: "var(--text)", fontWeight: 650 }}>{t("正在连接 beni-daemon…", "Connecting to beni-daemon…")}</div>
+              <div className="text-sm" style={{ marginTop: 6 }}>{t("本机请运行 ", "Run locally: ")}<code>beni-daemon daemon --dsh</code>{t("（默认 http://127.0.0.1:8765）", " (default http://127.0.0.1:8765)")}</div>
             </div>
           </div>
         ) : (
@@ -936,12 +968,12 @@ export const App: React.FC = () => {
       {(quickMic.pttRecording || quickMic.uploading) && (
         <div className="ptt-float-banner" role="status" aria-live="polite">
           <span className={`status-dot ${quickMic.pttRecording ? "danger" : "warn"}`} />
-          <span>{quickMic.pttRecording ? "正在聆听，松开发送语音指令…" : "正在识别并下发给 Beni…"}</span>
+          <span>{quickMic.pttRecording ? t("正在聆听，松开发送语音指令…", "Listening. Release to send your voice command…") : t("正在识别并下发给 Beni…", "Transcribing and sending to Beni…")}</span>
         </div>
       )}
 
       {/* Native 5-Slot Phone Bottom Tab Bar with Raised Center Mic FAB (Hold-to-Talk + Tap-for-Hands-Free) */}
-      <nav className="mobile-bottom-nav" aria-label="移动端主导航">
+      <nav className="mobile-bottom-nav" aria-label={t("移动端主导航", "Mobile navigation")}>
         <button
           type="button"
           className={`mobile-tab-btn ${tab === "voice" && phonePane === "drive" ? "active" : ""}`}
@@ -955,7 +987,7 @@ export const App: React.FC = () => {
           <span className="mobile-tab-icon">
             <Icon name="joystick" size={19} stroke={tab === "voice" && phonePane === "drive" ? 2.1 : 1.8} />
           </span>
-          <span className="mobile-tab-label">驾驶</span>
+          <span className="mobile-tab-label">{t("驾驶", "Drive")}</span>
         </button>
 
         <button
@@ -999,10 +1031,10 @@ export const App: React.FC = () => {
             }`}
             aria-label={
               quickMic.pttRecording
-                ? "松开发送语音"
+                ? t("松开发送语音", "Release to send voice")
                 : quickMic.handsFreeOn
-                  ? "免提唤醒运行中，单击关闭，长按说话"
-                  : "按住说话，单击开启免提唤醒"
+                  ? t("免提唤醒运行中，单击关闭，长按说话", "Hands-free is on. Tap to turn off or hold to speak.")
+                  : t("按住说话，单击开启免提唤醒", "Hold to speak or tap for hands-free mode")
             }
             {...quickMic.handlers}
           >
@@ -1022,12 +1054,12 @@ export const App: React.FC = () => {
             }`}
           >
             {quickMic.pttRecording
-              ? "松开发送"
+              ? t("松开发送", "Release to send")
               : quickMic.uploading
-                ? "识别中"
+                ? t("识别中", "Transcribing")
                 : quickMic.handsFreeOn
-                  ? "免提中"
-                  : "按住说"}
+                  ? t("免提中", "Hands-free on")
+                  : t("按住说", "Hold to talk")}
           </span>
         </div>
 
@@ -1048,7 +1080,7 @@ export const App: React.FC = () => {
               <StatusDot tone="ok" />
             ) : null}
           </span>
-          <span className="mobile-tab-label">遥测</span>
+          <span className="mobile-tab-label">{t("遥测", "Telemetry")}</span>
         </button>
 
         <button
@@ -1063,7 +1095,7 @@ export const App: React.FC = () => {
           <span className="mobile-tab-icon">
             <Icon name="compass" size={19} stroke={tab === "explorer" ? 2.1 : 1.8} />
           </span>
-          <span className="mobile-tab-label">协议</span>
+          <span className="mobile-tab-label">{t("协议", "Protocol")}</span>
         </button>
       </nav>
 
@@ -1097,6 +1129,8 @@ export const App: React.FC = () => {
       />
 
       <OnboardingWizard
+        onLanguageChange={changeLanguage}
+        languageBusy={languageBusy}
         open={onboardingOpen}
         role={role}
         demoMode={demoMode}

@@ -183,7 +183,7 @@ export function attachSilentActionGuidance<T>(goalOut: T, _silentActionLoop = fa
 async function daemonFetchJson(
   daemonHttpUrl: string,
   apiPath: string,
-  opts: { method?: "GET" | "POST"; body?: unknown; role?: string } = {},
+  opts: { method?: "GET" | "POST"; body?: unknown; role?: string; timeoutMs?: number } = {},
 ): Promise<unknown> {
   const url = `${daemonHttpUrl.replace(/\/$/, "")}${apiPath}`;
   const res = await fetch(url, {
@@ -193,7 +193,7 @@ async function daemonFetchJson(
       "x-beni-role": opts.role ?? "debug",
     },
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
   });
   const text = await res.text();
   let parsed: unknown;
@@ -1482,6 +1482,36 @@ function mountPresetIntoContext(
       },
     });
     if (typeof disposePrompt === "function") disposers.push(disposePrompt);
+  }
+
+  // An already open session assembles a fresh prompt for each model step. Await the
+  // local setting here so that a completed language switch applies to the very next reply.
+  if (ctx.on) {
+    let language: "zh" | "en" = "zh";
+    disposers.push(ctx.on("system-prompt/assemble", async (_assembly, _context, next) => {
+      const presentation = await (next as () => Promise<{
+        sections: Array<{ name: string; order: number; text: string }>;
+      }>)();
+      if (host.daemonHttpUrl) {
+        try {
+          const settings = await daemonFetchJson(host.daemonHttpUrl, "/api/settings/language", { timeoutMs: 800 });
+          const selected = (settings as { data?: { language?: string } }).data?.language;
+          if (selected === "zh" || selected === "en") language = selected;
+        } catch {
+          // Keep the last confirmed language across a temporary daemon disconnect.
+        }
+      }
+      return {
+        ...presentation,
+        sections: [...presentation.sections, {
+          name: "ohmybeni:conversation-language",
+          order: 131,
+          text: language === "en"
+            ? "Write and speak your replies to the user in English."
+            : "Write and speak your replies to the user in Mandarin Chinese.",
+        }],
+      };
+    }));
   }
 
   // 2. Register Beni tools into the preset-scoped `ctx.tools` registry (DSH 0.2.2-rc.5 contract)

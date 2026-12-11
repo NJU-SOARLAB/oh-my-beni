@@ -1,3 +1,4 @@
+import { t, fmt, getLanguage, setLanguage } from "./i18n";
 import type {
   DashboardSnapshot,
   DshConsoleItem,
@@ -150,7 +151,7 @@ class BrowserDemoEngine {
     members: [
       {
         id: "spk-demo-dad",
-        name: "爸爸",
+        name: t("爸爸", "Dad"),
         role: "家长",
         sample_count: 3,
         median_f0_hz: 118.4,
@@ -161,7 +162,7 @@ class BrowserDemoEngine {
       },
       {
         id: "spk-demo-mom",
-        name: "妈妈",
+        name: t("妈妈", "Mom"),
         role: "家长",
         sample_count: 3,
         median_f0_hz: 224.8,
@@ -177,13 +178,13 @@ class BrowserDemoEngine {
     {
       id: "gk-demo-1",
       ts_ms: Date.now() - 8_000,
-      speaker: "爸爸",
+      speaker: t("爸爸", "Dad"),
       speaker_role: "家长",
-      utterance: "今晚吃红烧肉还是番茄炒蛋？",
+      utterance: t("今晚吃红烧肉还是番茄炒蛋？", "Should we have braised pork or scrambled eggs with tomatoes for dinner?"),
       action: "IGNORE",
-      tone: "平静",
+      tone: t("平静", "Calm"),
       confidence: 0.98,
-      reason: "家人日常商量晚饭",
+      reason: t("家人日常商量晚饭", "Family discussing dinner"),
       backend: "deepseek",
       model: "deepseek-chat",
       latency_ms: 612,
@@ -193,13 +194,13 @@ class BrowserDemoEngine {
     {
       id: "gk-demo-2",
       ts_ms: Date.now() - 22_000,
-      speaker: "宝宝",
+      speaker: t("宝宝", "Kiddo"),
       speaker_role: "孩子",
-      utterance: "讲得真好！",
+      utterance: t("讲得真好！", "What a great story!"),
       action: "BACKCHANNEL",
-      tone: "开心",
+      tone: t("开心", "Happy"),
       confidence: 0.96,
-      reason: "播报中附和继续",
+      reason: t("播报中附和继续", "Listener encouraged the story to continue"),
       backend: "fast_track",
       model: "deterministic",
       latency_ms: 0,
@@ -209,13 +210,13 @@ class BrowserDemoEngine {
     {
       id: "gk-demo-3",
       ts_ms: Date.now() - 35_000,
-      speaker: "宝宝",
+      speaker: t("宝宝", "Kiddo"),
       speaker_role: "孩子",
-      utterance: "我想听小恐龙的故事",
+      utterance: t("我想听小恐龙的故事", "I want to hear a dinosaur story"),
       action: "DISPATCH",
-      tone: "好奇",
+      tone: t("好奇", "Curious"),
       confidence: 0.95,
-      reason: "顺承班尼刚才提问",
+      reason: t("顺承班尼刚才提问", "Responded to Beni's previous question"),
       backend: "deepseek",
       model: "deepseek-chat",
       latency_ms: 584,
@@ -238,7 +239,7 @@ class BrowserDemoEngine {
     asr_custom_configured: false,
     asr_custom_key_masked: null,
     asr_custom_model: "whisper-1",
-    asr_custom_language: "zh",
+    asr_custom_language: getLanguage(),
     deepseek_tts_voice: "stella",
     deepseek_key_configured: true,
     deepseek_key_masked: "sk-demo****0001",
@@ -286,26 +287,26 @@ class BrowserDemoEngine {
     api_key_masked: null,
     secret_path: "secrets/bailian_realtime.json",
     voices: [
-      { id: "Serena", name: "苏瑶", gender: "female", category: "plain", style: "温柔自然" },
-      { id: "Cici", name: "绵绵", gender: "female", category: "plain", style: "活泼可爱，软糯" },
-      { id: "Tina", name: "甜甜", gender: "female", category: "plain", style: "甜美温暖" },
+      { id: "Serena", name: t("苏瑶", "Su Yao"), gender: "female", category: "plain", style: t("温柔自然", "Gentle and natural") },
+      { id: "Cici", name: t("绵绵", "Mianmian"), gender: "female", category: "plain", style: t("活泼可爱，软糯", "Lively, cute and soft") },
+      { id: "Tina", name: t("甜甜", "Tiantian"), gender: "female", category: "plain", style: t("甜美温暖", "Sweet and warm") },
     ],
     tts_voices: [
-      { id: "longanwen_v3.1", name: "龙安温", gender: "female", category: "plain", style: "优雅知性（3.1 默认推荐）" },
-      { id: "longanli_v3.1", name: "龙安莉", gender: "female", category: "plain", style: "利落从容" },
-      { id: "longanlang_v3.1", name: "龙安朗", gender: "male", category: "plain", style: "清爽利落" },
+      { id: "longanwen_v3.1", name: t("龙安温", "Long Anwen"), gender: "female", category: "plain", style: t("优雅知性（3.1 默认推荐）", "Elegant and articulate (3.1 default)") },
+      { id: "longanli_v3.1", name: t("龙安莉", "Long Anli"), gender: "female", category: "plain", style: t("利落从容", "Clear and composed") },
+      { id: "longanlang_v3.1", name: t("龙安朗", "Long Anlang"), gender: "male", category: "plain", style: t("清爽利落", "Crisp and clear") },
     ],
     deepseek_voices: [
-      { id: "stella", name: "Stella", gender: "female", category: "plain", style: "自然明亮、口语流畅（DeepSeek 默认推荐）" },
-      { id: "tide", name: "Tide", gender: "male", category: "plain", style: "低沉松弛、青年男声" },
+      { id: "stella", name: "Stella", gender: "female", category: "plain", style: t("自然明亮、口语流畅（DeepSeek 默认推荐）", "Bright and conversational (DeepSeek default)") },
+      { id: "tide", name: "Tide", gender: "male", category: "plain", style: t("低沉松弛、青年男声", "Relaxed, low-pitched young male voice") },
     ],
     openrouter_voices: [
-      { id: "alloy", name: "Alloy", gender: "female", category: "plain", style: "中性平衡（默认）" },
-      { id: "nova", name: "Nova", gender: "female", category: "plain", style: "温暖明快女声" },
-      { id: "shimmer", name: "Shimmer", gender: "female", category: "plain", style: "清透柔和女声" },
-      { id: "echo", name: "Echo", gender: "male", category: "plain", style: "清晰自然男声" },
-      { id: "fable", name: "Fable", gender: "male", category: "plain", style: "故事感表达" },
-      { id: "onyx", name: "Onyx", gender: "male", category: "plain", style: "低沉厚重男声" },
+      { id: "alloy", name: "Alloy", gender: "female", category: "plain", style: t("中性平衡（默认）", "Balanced and neutral (default)") },
+      { id: "nova", name: "Nova", gender: "female", category: "plain", style: t("温暖明快女声", "Warm, bright female voice") },
+      { id: "shimmer", name: "Shimmer", gender: "female", category: "plain", style: t("清透柔和女声", "Clear, soft female voice") },
+      { id: "echo", name: "Echo", gender: "male", category: "plain", style: t("清晰自然男声", "Clear, natural male voice") },
+      { id: "fable", name: "Fable", gender: "male", category: "plain", style: t("故事感表达", "Expressive storytelling") },
+      { id: "onyx", name: "Onyx", gender: "male", category: "plain", style: t("低沉厚重男声", "Deep, resonant male voice") },
     ],
   };
 
@@ -489,7 +490,7 @@ class BrowserDemoEngine {
           id: "welcome-1",
           ts_ms: now,
           role: "system",
-          text: "当前运行在浏览器在线交互仿真模式（无需本地 beni-daemon），可直接体验 3D 数字孪生、15 维 ESKF 轨迹与模块热切换；如需连接真机，可在顶栏填写本地或远端 beni-daemon 地址。",
+          text: t("当前运行在浏览器在线交互仿真模式（无需本地 beni-daemon），可直接体验 3D 数字孪生、15 维 ESKF 轨迹与模块热切换；如需连接真机，可在顶栏填写本地或远端 beni-daemon 地址。", "Explore the digital twin, 15-state ESKF trajectory, and module switching in browser simulation. To connect a real Beni, enter its local or remote daemon address in the top bar."),
           status: "spoken",
         },
       ],
@@ -804,7 +805,7 @@ class BrowserDemoEngine {
           run: () =>
             this.pushConsole({
               kind: "assistant",
-              text: "（在线仿真）好的，我用主摄看一眼前方。",
+              text: t("（在线仿真）好的，我用主摄看一眼前方。", "(Simulation) I'll look ahead with the main camera."),
               calls: [{ id: callId, name: "beni_look", args: JSON.stringify({ camera: "main" }) }],
             }),
         },
@@ -838,8 +839,8 @@ class BrowserDemoEngine {
             this.pushConsole({
               kind: "assistant",
               text: seen
-                ? `（在线仿真）这是我现在看到的画面：前方约 ${seen.dist.toFixed(1)} 米处有一把浅米色布艺休闲椅，木质扶手，上面搭着一条橘色盖毯。`
-                : "（在线仿真）这是我现在看到的画面：视野里暂时没有明显目标，可以让我转个方向再看看。",
+                ? fmt("（在线仿真）这是我现在看到的画面：前方约 {0} 米处有一把浅米色布艺休闲椅，木质扶手，上面搭着一条橘色盖毯。", "(Simulation) About {0} m ahead I can see a beige armchair with wooden arms and an orange blanket.", seen.dist.toFixed(1))
+                : t("（在线仿真）这是我现在看到的画面：视野里暂时没有明显目标，可以让我转个方向再看看。", "(Simulation) There's no clear subject in view. You can ask me to turn and look again."),
             }),
         },
       ]);
@@ -855,7 +856,7 @@ class BrowserDemoEngine {
           run: () =>
             this.pushConsole({
               kind: "assistant",
-              text: wantsStand ? "（在线仿真）没问题，我现在切换到站立姿态。" : "（在线仿真）好的，我趴下休息一会儿。",
+              text: wantsStand ? t("（在线仿真）没问题，我现在切换到站立姿态。", "(Simulation) I'll stand up now.") : t("（在线仿真）好的，我趴下休息一会儿。", "(Simulation) I'll lie down and rest."),
               calls: [
                 {
                   id: callId,
@@ -883,8 +884,8 @@ class BrowserDemoEngine {
           after: 500,
           run: say(
             wantsStand
-              ? "（在线仿真）我已经站起来了，当前为正常站立姿态，随时可以继续移动。"
-              : "（在线仿真）我已经趴好了，需要时再叫我起来。",
+              ? t("（在线仿真）我已经站起来了，当前为正常站立姿态，随时可以继续移动。", "(Simulation) I'm standing and ready to move.")
+              : t("（在线仿真）我已经趴好了，需要时再叫我起来。", "(Simulation) I'm lying down. Let me know when you'd like me to get up."),
           ),
         },
       ]);
@@ -895,7 +896,7 @@ class BrowserDemoEngine {
       {
         after: 600,
         run: say(
-          `（在线仿真）我听到了「${text.slice(0, 60)}」。当前是浏览器仿真回复——连接本机 beni-daemon --dsh 后，这里由 DeepSeek Harness 真实执行。可以试试「看看前面有什么」或「请站起来」。`,
+          fmt("（在线仿真）我听到了「{0}」。当前是浏览器仿真回复——连接本机 beni-daemon --dsh 后，这里由 DeepSeek Harness 真实执行。可以试试「看看前面有什么」或「请站起来」。", "(Simulation) I heard “{0}”. Connect to local beni-daemon --dsh to use DeepSeek Harness. Try “Look ahead” or “Please stand up”.", text.slice(0, 60)),
         ),
       },
     ]);
@@ -949,13 +950,13 @@ class BrowserDemoEngine {
         error: null,
         preset: "beni-companion",
         defaultPreset: "beni-companion",
-        presets: [{ id: "beni-companion", name: "Beni 语音陪伴", description: "浏览器仿真", failed: false }],
+        presets: [{ id: "beni-companion", name: t("Beni 语音陪伴", "Beni voice companion"), description: t("浏览器仿真", "Browser simulation"), failed: false }],
         models: [
           {
             provider: DEMO_MODEL.provider,
-            providerName: "浏览器仿真",
+            providerName: t("浏览器仿真", "Browser simulation"),
             id: DEMO_MODEL.id,
-            name: "DeepSeek-V4.1-Flash（仿真）",
+            name: t("DeepSeek-V4.1-Flash（仿真）", "DeepSeek-V4.1-Flash (simulation)"),
             efforts: [
               { id: "off", name: "Off" },
               { id: "low", name: "Low" },
@@ -975,7 +976,7 @@ class BrowserDemoEngine {
         items: [
           {
             sessionId: this.consoleSessionId(),
-            title: `仿真会话 ${this.consoleSession}`,
+            title: fmt("仿真会话 {0}", "Simulated session {0}", this.consoleSession),
             updatedAt: Date.now(),
             running: this.consoleRunning,
             preset: "beni-companion",
@@ -985,7 +986,7 @@ class BrowserDemoEngine {
     }
     if (route === "/prompt") {
       const text = String(body.text ?? "").trim();
-      if (!text) return Promise.reject(new Error("空指令"));
+      if (!text) return Promise.reject(new Error(t("空指令", "Empty command")));
       this.clearConsoleScript();
       this.pushConsole({ kind: "user", text });
       this.scriptConsoleReply(text);
@@ -994,7 +995,7 @@ class BrowserDemoEngine {
     if (route === "/cancel") {
       const wasRunning = this.consoleRunning;
       this.clearConsoleScript();
-      if (wasRunning) this.pushConsole({ kind: "assistant", text: "（在线仿真）已停止当前生成。" });
+      if (wasRunning) this.pushConsole({ kind: "assistant", text: t("（在线仿真）已停止当前生成。", "(Simulation) Generation stopped.") });
       else this.flushConsoleWaiters();
       return Promise.resolve({ ok: true } as T);
     }
@@ -1019,6 +1020,15 @@ class BrowserDemoEngine {
     const role = options.role ?? "debug";
     const body = (options.body ?? {}) as Record<string, unknown>;
 
+    if (path === "/api/settings/language") {
+      if (options.method === "POST") {
+        if (body.language !== "en" && body.language !== "zh") {
+          throw new Error(t("不支持的语言", "Unsupported language"));
+        }
+        setLanguage(body.language);
+      }
+      return { ok: true, data: { language: getLanguage() } } as T;
+    }
     if (path.startsWith("/api/dsh/console")) {
       return this.handleConsole<T>(path, options);
     }
@@ -1097,7 +1107,7 @@ class BrowserDemoEngine {
       this.snap.body_state.mode = "PAUSED";
       this.snap.body_state.pause = {
         by: String(body.by ?? "dashboard"),
-        reason: String(body.reason ?? "急停"),
+        reason: String(body.reason ?? t("急停", "Emergency stop")),
         sinceMs: Date.now(),
       };
       this.snap.joystick.ispause = 1;
@@ -1107,7 +1117,7 @@ class BrowserDemoEngine {
     }
     if (path === "/api/resume") {
       if (role !== "guardian" && role !== "debug") {
-        throw new Error("非对称恢复策略：仅监护人或调试角色可解除急停");
+        throw new Error(t("非对称恢复策略：仅监护人或调试角色可解除急停", "Only guardians and users in the debug role can clear an emergency stop"));
       }
       this.snap.body_state.mode = "READY";
       this.snap.body_state.pause = undefined;
@@ -1180,7 +1190,7 @@ class BrowserDemoEngine {
       } else {
         const reply =
           path === "/api/voice/utterance"
-            ? `（在线仿真回复）你好呀！我听到你说「${text}」，我的 15 维 ESKF 正在实时追踪姿态。`
+            ? fmt("（在线仿真回复）你好呀！我听到你说「{0}」，我的 15 维 ESKF 正在实时追踪姿态。", "(Simulation) Hello! I heard “{0}”. My 15-state ESKF is tracking my attitude in real time.", text)
             : text;
         if (path === "/api/voice/utterance") {
           this.snap.transcript.push({
@@ -1198,7 +1208,7 @@ class BrowserDemoEngine {
           try {
             window.speechSynthesis.cancel();
             const u = new SpeechSynthesisUtterance(reply);
-            u.lang = "zh-CN";
+            u.lang = t("zh-CN", "en-US");
             window.speechSynthesis.speak(u);
           } catch {
             // ignore headless speechSynthesis restrictions
@@ -1233,9 +1243,9 @@ class BrowserDemoEngine {
               { freq_hz: 2.4, amplitude: peakAmp * 0.38, axis: "Y" },
             ],
             bands: [
-              { label: "低频摆动", min_hz: 0.5, max_hz: 5.0, rms: peakAmp * 0.25 },
-              { label: "中频共振", min_hz: 5.0, max_hz: hz >= 60 ? 20.0 : 15.0, rms: peakAmp * 0.68 },
-              { label: hz >= 60 ? "高频电机" : "高频抖动", min_hz: hz >= 60 ? 20.0 : 15.0, max_hz: hz * 0.5, rms: peakAmp * 0.14 },
+              { label: t("低频摆动", "Low-frequency sway"), min_hz: 0.5, max_hz: 5.0, rms: peakAmp * 0.25 },
+              { label: t("中频共振", "Mid-frequency resonance"), min_hz: 5.0, max_hz: hz >= 60 ? 20.0 : 15.0, rms: peakAmp * 0.68 },
+              { label: hz >= 60 ? t("高频电机", "High-frequency motor") : t("高频抖动", "High-frequency vibration"), min_hz: hz >= 60 ? 20.0 : 15.0, max_hz: hz * 0.5, rms: peakAmp * 0.14 },
             ],
           };
         };
@@ -1253,7 +1263,7 @@ class BrowserDemoEngine {
           dt_median_ms: 1000 / hz,
           dt_max_ms: 1000 / hz + 1.2,
           health: "smooth",
-          diagnosis: `平稳（加速度 RMS 0.21 m/s²，角速度 RMS 0.08 rad/s） · 主峰 ${id === "body" ? "11.8" : "8.2"} Hz（Z轴 0.28 m/s²，中频腿部/底盘共振）`,
+          diagnosis: fmt("平稳（加速度 RMS 0.21 m/s²，角速度 RMS 0.08 rad/s） · 主峰 {0} Hz（Z轴 0.28 m/s²，中频腿部/底盘共振）", "Stable (acceleration RMS 0.21 m/s², angular velocity RMS 0.08 rad/s) · Peak {0} Hz (Z axis 0.28 m/s², mid-frequency leg/chassis resonance)", id === "body" ? "11.8" : "8.2"),
           freqs_hz,
           accel: mkSpec("m/s²", id === "body" ? 11.8 : 8.2, 0.28),
           gyro: mkSpec("rad/s", id === "body" ? 11.8 : 8.2, 0.09),
@@ -1265,8 +1275,8 @@ class BrowserDemoEngine {
           batch_count: 1024,
           batch_drop_count: 0,
           last_batch_seq: 1024,
-          body: makeChannel("body", "机身 IMU (100 Hz)", 256, 100),
-          gimbal: makeChannel("gimbal", "云台 IMU (50 Hz)", 128, 50),
+          body: makeChannel("body", t("机身 IMU (100 Hz)", "Body IMU (100 Hz)"), 256, 100),
+          gimbal: makeChannel("gimbal", t("云台 IMU (50 Hz)", "Gimbal IMU (50 Hz)"), 128, 50),
         },
       } as T;
     }
@@ -1305,7 +1315,7 @@ class BrowserDemoEngine {
     }
     if (path === "/api/settings/credentials") {
       const demoSettings = {
-        credentials_path: "secrets/beni_pairing.json (浏览器仿真只读)",
+        credentials_path: t("secrets/beni_pairing.json (浏览器仿真只读)", "secrets/beni_pairing.json (read-only in browser simulation)"),
         exists: false,
         has_private_key: false,
         private_key_len: 0,
@@ -1322,12 +1332,12 @@ class BrowserDemoEngine {
         silent_action_loop: Boolean(body.silent_action_loop ?? true),
       };
       if (options.method === "POST") {
-        if (role !== "debug") throw new Error("仅 debug 角色可修改配对凭据与机器人 IP 配置");
+        if (role !== "debug") throw new Error(t("仅 debug 角色可修改配对凭据与机器人 IP 配置", "Only the debug role can change pairing credentials or the robot IP"));
         return {
           ok: true,
           saved: false,
           connected: false,
-          connect_error: "当前处于纯浏览器仿真模式，请先连接本机 Rust beni-daemon (http://127.0.0.1:8765) 后保存并连接真机。",
+          connect_error: t("当前处于纯浏览器仿真模式，请先连接本机 Rust beni-daemon (http://127.0.0.1:8765) 后保存并连接真机。", "Browser simulation is active. Connect to local beni-daemon at http://127.0.0.1:8765 to save credentials and connect to the robot."),
           data: demoSettings,
         } as T;
       }
@@ -1335,7 +1345,7 @@ class BrowserDemoEngine {
     }
     if (path === "/api/settings/soul") {
       const defaultSoul =
-        "# SOUL.md — 人设与相处默契\n\n我是一台陪伴在主人身边的小型轮足机器伙伴，像机灵听话的小狗或小朋友一样自然行动、轻松交流。\n执行移动、转向、站起、坐下等指令时静默完成看路与动作闭环，顺利完成只简短应一声（如「好了」「到了」「过来了」），仅在被问到或受阻时详细汇报。\n";
+        t("# SOUL.md — 人设与相处默契\n\n我是一台陪伴在主人身边的小型轮足机器伙伴，像机灵听话的小狗或小朋友一样自然行动、轻松交流。\n执行移动、转向、站起、坐下等指令时静默完成看路与动作闭环，顺利完成只简短应一声（如「好了」「到了」「过来了」），仅在被问到或受阻时详细汇报。\n", "# SOUL.md — Personality and interaction\n\nI am a small wheeled companion robot. I move and talk naturally, like a curious puppy or a child.\nWhen asked to move, turn, stand or sit, I check my path and carry out the action quietly. I acknowledge success briefly, and give details when asked or if something gets in the way.\n");
       const soulKey = "ohmybeni_demo_soul_md";
       const nameKey = "ohmybeni_demo_robot_name";
       const silentKey = "ohmybeni_demo_silent_action_loop";
@@ -1351,7 +1361,7 @@ class BrowserDemoEngine {
         // ignore storage errors
       }
       if (options.method === "POST") {
-        if (role !== "debug") throw new Error("仅 debug 角色可修改人设 SOUL.md 与称呼配置");
+        if (role !== "debug") throw new Error(t("仅 debug 角色可修改人设 SOUL.md 与称呼配置", "Only the debug role can change SOUL.md or names"));
         if (typeof body.robot_name === "string" && body.robot_name.trim()) {
           robotName = body.robot_name.trim().slice(0, 24);
           try {
@@ -1387,7 +1397,7 @@ class BrowserDemoEngine {
       return {
         ok: true,
         data: {
-          path: "SOUL.md (浏览器仿真)",
+          path: t("SOUL.md (浏览器仿真)", "SOUL.md (browser simulation)"),
           exists: true,
           is_customized: content.trim() !== defaultSoul.trim(),
           robot_name: robotName,
@@ -1407,10 +1417,10 @@ class BrowserDemoEngine {
         // ignore
       }
       if (path === "/api/dsh/config" && options.method === "POST") {
-        if (role !== "debug") throw new Error("仅 debug 角色可修改 DeepSeek Harness 配置");
+        if (role !== "debug") throw new Error(t("仅 debug 角色可修改 DeepSeek Harness 配置", "Only the debug role can change DeepSeek Harness settings"));
         const nextUrl = String(body.external_url ?? "").trim();
         if (nextUrl && !nextUrl.startsWith("http://") && !nextUrl.startsWith("https://")) {
-          throw new Error("DSH 地址必须以 http:// 或 https:// 开头");
+          throw new Error(t("DSH 地址必须以 http:// 或 https:// 开头", "A DSH address must begin with http:// or https://"));
         }
         externalUrl = nextUrl;
         try {
@@ -1420,7 +1430,7 @@ class BrowserDemoEngine {
           // ignore
         }
       } else if (path === "/api/dsh/start") {
-        throw new Error("当前处于纯浏览器仿真模式，无法由后端托管拉起本机进程；请先启动本机 beni-daemon，或直接粘贴运行中的 DSH URL 嵌入。");
+        throw new Error(t("当前处于纯浏览器仿真模式，无法由后端托管拉起本机进程；请先启动本机 beni-daemon，或直接粘贴运行中的 DSH URL 嵌入。", "Browser simulation cannot start a local service. Start local beni-daemon or embed a running DSH URL."));
       } else if (path === "/api/dsh/stop") {
         externalUrl = "";
         try {
@@ -1450,14 +1460,14 @@ class BrowserDemoEngine {
           started_at_ms: null,
           last_error: null,
           recent_logs: [
-            "[demo] 浏览器仿真模式：可粘贴本机运行中的 DSH Web 地址直接嵌入，或启动本机 Rust beni-daemon --dsh 获得一键托管。",
+            t("[demo] 浏览器仿真模式：可粘贴本机运行中的 DSH Web 地址直接嵌入，或启动本机 Rust beni-daemon --dsh 获得一键托管。", "[demo] Embed a running local DSH web address or start local beni-daemon --dsh for managed startup."),
           ],
         },
       } as T;
     }
     if (path === "/api/ros2/status" || path === "/api/ros2/config" || path === "/api/ros2/start" || path === "/api/ros2/stop") {
       if (path === "/api/ros2/start") {
-        throw new Error("当前处于纯浏览器仿真模式，无法在浏览器内启动原生 RTPS/DDS 节点；请连接本机 Rust beni-daemon。");
+        throw new Error(t("当前处于纯浏览器仿真模式，无法在浏览器内启动原生 RTPS/DDS 节点；请连接本机 Rust beni-daemon。", "Browser simulation cannot start a native RTPS/DDS node. Connect to local beni-daemon."));
       }
       return {
         ok: true,
@@ -1485,11 +1495,11 @@ class BrowserDemoEngine {
             received_commands: 0,
             discovered_nodes: [],
             topics: [
-              { name: "/beni/odom", direction: "pub", msg_type: "nav_msgs/msg/Odometry", description: "融合 3D 里程计位姿与协方差", count: 0, hz: 0, last_ms: null, last_preview: "" },
-              { name: "/beni/joint_states", direction: "pub", msg_type: "sensor_msgs/msg/JointState", description: "7 轴轮腿与云台关节状态", count: 0, hz: 0, last_ms: null, last_preview: "" },
-              { name: "/beni/camera/main/image_raw/compressed", direction: "pub", msg_type: "sensor_msgs/msg/CompressedImage", description: "主摄实时 JPEG 图像流", count: 0, hz: 0, last_ms: null, last_preview: "" },
-              { name: "/beni/cmd_vel", direction: "sub", msg_type: "geometry_msgs/msg/Twist", description: "底盘速度指令 (linear.x / angular.z)", count: 0, hz: 0, last_ms: null, last_preview: "" },
-              { name: "/beni/cmd_posture", direction: "sub", msg_type: "std_msgs/msg/String", description: "姿态切换 (stand/crouch/stowed)", count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/odom", direction: "pub", msg_type: "nav_msgs/msg/Odometry", description: t("融合 3D 里程计位姿与协方差", "Fused 3D odometry pose and covariance"), count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/joint_states", direction: "pub", msg_type: "sensor_msgs/msg/JointState", description: t("7 轴轮腿与云台关节状态", "Seven wheel, leg, and gimbal joint states"), count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/camera/main/image_raw/compressed", direction: "pub", msg_type: "sensor_msgs/msg/CompressedImage", description: t("主摄实时 JPEG 图像流", "Live JPEG stream from the main camera"), count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/cmd_vel", direction: "sub", msg_type: "geometry_msgs/msg/Twist", description: t("底盘速度指令 (linear.x / angular.z)", "Chassis velocity command (linear.x / angular.z)"), count: 0, hz: 0, last_ms: null, last_preview: "" },
+              { name: "/beni/cmd_posture", direction: "sub", msg_type: "std_msgs/msg/String", description: t("姿态切换 (stand/crouch/stowed)", "Change posture (stand/crouch/stowed)"), count: 0, hz: 0, last_ms: null, last_preview: "" },
             ],
             recent_commands: [],
           },
@@ -1525,7 +1535,7 @@ class BrowserDemoEngine {
         return { ok: true, data: snapshotVp() } as T;
       }
       if (path === "/api/voice/speakers/config" && options.method === "POST") {
-        if (role !== "debug") throw new Error("仅调试角色可修改家庭成员声纹与白名单配置");
+        if (role !== "debug") throw new Error(t("仅调试角色可修改家庭成员声纹与白名单配置", "Only the debug role can change family voiceprints and the allowlist"));
         if (body.mode === "off" || body.mode === "tag_only" || body.mode === "whitelist") {
           this.demoVoiceprintState.mode = body.mode;
         }
@@ -1538,7 +1548,7 @@ class BrowserDemoEngine {
         return { ok: true, data: snapshotVp() } as T;
       }
       if (path === "/api/voice/speakers/enroll" && options.method === "POST") {
-        if (role !== "debug") throw new Error("仅调试角色可录入家庭成员声纹样本");
+        if (role !== "debug") throw new Error(t("仅调试角色可录入家庭成员声纹样本", "Only the debug role can enroll family voice samples"));
         const now = Date.now();
         const name = String(body.name ?? "").trim();
         const roleTag = String(body.role ?? "家人").trim() || "家人";
@@ -1552,7 +1562,7 @@ class BrowserDemoEngine {
           member.sample_count = body.replace ? 1 : Math.min(8, member.sample_count + 1);
           member.updated_at_ms = now;
         } else {
-          if (!name) throw new Error("请填写家庭成员昵称");
+          if (!name) throw new Error(t("请填写家庭成员昵称", "Enter a nickname for the family member"));
           member = {
             id: `spk-demo-${now.toString(36).slice(-5)}`,
             name,
@@ -1617,14 +1627,14 @@ class BrowserDemoEngine {
       }
       const memberId = decodeURIComponent(path.slice("/api/voice/speakers/".length));
       if (options.method === "DELETE") {
-        if (role !== "debug") throw new Error("仅调试角色可删除家庭成员声纹档案");
+        if (role !== "debug") throw new Error(t("仅调试角色可删除家庭成员声纹档案", "Only the debug role can delete a family voiceprint"));
         this.demoVoiceprintState.members = this.demoVoiceprintState.members.filter((m) => m.id !== memberId);
         return { ok: true, data: snapshotVp() } as T;
       }
       if (options.method === "POST") {
-        if (role !== "debug") throw new Error("仅调试角色可修改家庭成员声纹名称或角色");
+        if (role !== "debug") throw new Error(t("仅调试角色可修改家庭成员声纹名称或角色", "Only the debug role can rename a family voiceprint or change its role"));
         const m = this.demoVoiceprintState.members.find((x) => x.id === memberId);
-        if (!m) throw new Error("未找到指定家庭成员声纹档案");
+        if (!m) throw new Error(t("未找到指定家庭成员声纹档案", "Family voiceprint not found"));
         if (typeof body.name === "string" && body.name.trim()) m.name = body.name.trim();
         if (typeof body.role === "string" && body.role.trim()) m.role = body.role.trim();
         m.updated_at_ms = Date.now();
@@ -1681,12 +1691,12 @@ class BrowserDemoEngine {
         return { ok: true, data: mailboxSnap() } as T;
       }
       if (path === "/api/voice/gatekeeper/clear" && options.method === "POST") {
-        if (role !== "debug") throw new Error("仅 debug 角色可清空听觉守门员记录");
+        if (role !== "debug") throw new Error(t("仅 debug 角色可清空听觉守门员记录", "Only the debug role can clear speech filter history"));
         this.demoGatekeeperDecisions = [];
         return { ok: true, data: gkSnap() } as T;
       }
       if (path === "/api/voice/gatekeeper/config" && options.method === "POST") {
-        if (role !== "debug") throw new Error("仅 debug 角色可修改听觉守门员与信箱配置");
+        if (role !== "debug") throw new Error(t("仅 debug 角色可修改听觉守门员与信箱配置", "Only the debug role can change speech filter and mailbox settings"));
         for (const k of [
           "gatekeeper_enabled",
           "gatekeeper_backend",
@@ -1708,7 +1718,7 @@ class BrowserDemoEngine {
     }
     if (path === "/api/omni/config") {
       if (options.method === "POST") {
-        if (role !== "debug") throw new Error("仅 debug 角色可修改语音合成与实时语音配置");
+        if (role !== "debug") throw new Error(t("仅 debug 角色可修改语音合成与实时语音配置", "Only the debug role can change speech synthesis and live voice settings"));
         const next = { ...this.demoOmniState };
         for (const k of [
           "tts_provider",
@@ -1801,12 +1811,12 @@ class BrowserDemoEngine {
       } as T;
     }
     if (path === "/api/omni/audition") {
-      const text = String(body.text ?? "你好呀，我是班尼！");
+      const text = String(body.text ?? t("你好呀，我是班尼！", "Hi, I'm Beni!"));
       if ("speechSynthesis" in window && text) {
         try {
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(text);
-          u.lang = "zh-CN";
+          u.lang = t("zh-CN", "en-US");
           window.speechSynthesis.speak(u);
         } catch {
           // ignore headless restrictions

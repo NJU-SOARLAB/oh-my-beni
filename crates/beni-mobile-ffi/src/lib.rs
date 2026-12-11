@@ -613,6 +613,17 @@ pub unsafe extern "C" fn beni_mobile_dsh_env_json(handle: *const BeniMobileHandl
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn beni_mobile_speech_locale(handle: *const BeniMobileHandle) -> *const c_char {
+    let Some(h) = (unsafe { handle.as_ref() }) else { return c"zh-CN".as_ptr() };
+    // Native speech callbacks can run on a worker of this multi-threaded runtime.
+    let language = tokio::task::block_in_place(|| h.runtime.block_on(h.omni.conversation_language()));
+    match language {
+        beni_daemon::omni_realtime::ConversationLanguage::En => c"en-US".as_ptr(),
+        beni_daemon::omni_realtime::ConversationLanguage::Zh => c"zh-CN".as_ptr(),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn beni_mobile_asr_hints_json(handle: *const BeniMobileHandle) -> *mut c_char {
     if handle.is_null() {
         return std::ptr::null_mut();

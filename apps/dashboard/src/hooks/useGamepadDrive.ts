@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 
 export interface NativeGamepadSnapshot {
@@ -127,15 +128,15 @@ function readNativeGamepad(): NativeGamepadSnapshot | null {
 
 function shortControllerLabel(rawId: string): string {
   const s = rawId.trim();
-  if (!s) return "手柄";
+  if (!s) return t("手柄", "Gamepad");
   if (/dualsense|ps5/i.test(s)) return "DualSense";
   if (/dualshock|ps4/i.test(s)) return "DualShock";
-  if (/xbox/i.test(s)) return "Xbox 手柄";
-  if (/switch|pro controller|joy-con/i.test(s)) return "Switch 手柄";
+  if (/xbox/i.test(s)) return t("Xbox 手柄", "Xbox controller");
+  if (/switch|pro controller|joy-con/i.test(s)) return t("Switch 手柄", "Switch controller");
   if (/8bitdo/i.test(s)) return "8BitDo";
   // Strip verbose USB VID/PID suffixes like "(STANDARD GAMEPAD Vendor: 045e Product: ...)"
   const clean = s.replace(/\s*\([^)]*\)\s*/g, " ").trim();
-  return clean.length > 16 ? `${clean.slice(0, 15)}…` : clean || "手柄";
+  return clean.length > 16 ? `${clean.slice(0, 15)}…` : clean || t("手柄", "Gamepad");
 }
 
 export function useGamepadDrive(enabled: boolean, actions?: GamepadActionCallbacks) {

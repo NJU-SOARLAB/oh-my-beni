@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import React, { useMemo } from "react";
 
 /**
@@ -460,9 +461,7 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 148, label }
 
   if (!qr) {
     return (
-      <div className="qr-fallback" style={{ width: size, height: size }}>
-        无法生成二维码
-      </div>
+      <div className="qr-fallback" style={{ width: size, height: size }}>{t("无法生成二维码", "Unable to generate QR code")}</div>
     );
   }
 
@@ -475,7 +474,7 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 148, label }
       viewBox={`0 0 ${total} ${total}`}
       shapeRendering="crispEdges"
       role="img"
-      aria-label={label ?? `二维码：${value}`}
+      aria-label={label ?? fmt("二维码：{0}", "QR code: {0}", value)}
     >
       <rect width={total} height={total} fill="#ffffff" />
       <path d={pathData} fill="#14110f" />
