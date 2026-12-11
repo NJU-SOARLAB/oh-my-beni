@@ -1107,6 +1107,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
     let pushFrame: ((frame: { type: string; event?: Record<string, unknown> }) => void) | null = null;
     let seq = 1;
 
+    let modelController: { catalog(): Promise<unknown> } | undefined;
     const fakeSessionController = {
       async create() {
         return { sessionId: "sess-mb-1", agentPreset: "beni-companion" };
@@ -1150,7 +1151,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
         return { values: { agentPreset: "beni-companion", sessionListMetadata: { blank: false } } };
       },
       async modelCatalog() {
-        return { groups: [] };
+        return { groups: [], default: { provider: "legacy", model: "test-model" } };
       },
       async selectModel() {
         return { selected: null };
@@ -1175,6 +1176,9 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       applyConsoleBridge(
         {
           sessionController: fakeSessionController,
+          get(name: string) {
+            return name === "modelController" ? modelController : undefined;
+          },
           effect(cb) {
             const stop = cb();
             if (typeof stop === "function") cleanups.push(stop);
@@ -1190,6 +1194,15 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       expect(consoleUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
 
       const headers = { "content-type": "application/json", "x-ohmybeni-console-token": "test-tok" };
+
+      const options = async () => {
+        const response = await fetch(`${consoleUrl}/options`, { headers });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      expect((await options()).defaultModel.provider).toBe("legacy");
+      modelController = { catalog: async () => ({ default: { provider: "current", model: "test-model" } }) };
+      expect((await options()).defaultModel.provider).toBe("current");
 
       // 1. Update mailbox config live
       const cfgResp = await fetch(`${consoleUrl}/mailbox/config`, {
