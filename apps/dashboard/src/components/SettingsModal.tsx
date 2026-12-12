@@ -1,5 +1,5 @@
 import { displayDaemonError } from "../daemonErrors";
-import { localizeVoice } from "./voiceLabels";
+import { localizeVoice, usesBailianTtsVoices } from "./voiceLabels";
 import { t, fmt } from "../i18n";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -413,6 +413,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [asrCustomUrlDraft, setAsrCustomUrlDraft] = useState("");
   const [asrCustomKeyDraft, setAsrCustomKeyDraft] = useState("");
   const [showAsrCustomKey, setShowAsrCustomKey] = useState(false);
+  const [asrFollowLanguage, setAsrFollowLanguage] = useState(true);
+  const [asrCustomLanguage, setAsrCustomLanguage] = useState("");
   const [asrCustomModelDraft, setAsrCustomModelDraft] = useState("whisper-1");
 
   // Provider-first TTS form drafts
@@ -518,6 +520,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAsrOpenrouterUrlDraft(d.asr_openrouter_base_url || "https://openrouter.ai/api/v1/chat/completions");
     setAsrOpenrouterModelDraft(d.asr_openrouter_model || "google/gemini-3.8-flash");
     setAsrCustomUrlDraft(d.asr_custom_base_url ?? "");
+    setAsrFollowLanguage(d.asr_custom_follow_language ?? false);
+    setAsrCustomLanguage(d.asr_custom_follow_language ? "" : d.asr_custom_language ?? "");
     setAsrCustomModelDraft(d.asr_custom_model || "whisper-1");
   };
 
@@ -650,7 +654,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const voiceArch: VoiceArchitecture = omni?.voice_architecture ?? "asr_worker_tts";
   const realtimeModel = omni?.model ?? "qwen-audio-3.1-realtime-flash";
-  const usingAudio31Voice = voiceArch !== "omni_direct" || realtimeModel.includes("3.1");
+  const usingAudio31Voice = usesBailianTtsVoices(omni);
   const bailianVoices = useMemo(
     () => (usingAudio31Voice && omni?.tts_voices?.length ? omni.tts_voices : omni?.voices ?? []).map(localizeVoice),
     [usingAudio31Voice, omni?.tts_voices, omni?.voices],
@@ -986,6 +990,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       asr_custom_base_url?: string;
       asr_custom_api_key?: string;
       asr_custom_model?: string;
+      asr_custom_language?: string;
+      asr_custom_follow_language?: boolean;
       deepseek_tts_voice?: string;
       deepseek_api_key?: string;
       system_tts_voice?: string;
@@ -1351,6 +1357,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       asr_provider: "custom",
       asr_custom_base_url: baseUrl,
       asr_custom_model: asrCustomModelDraft.trim() || "whisper-1",
+      asr_custom_follow_language: asrFollowLanguage,
+      ...(!asrFollowLanguage && { asr_custom_language: asrCustomLanguage.trim() }),
     };
     if (asrCustomKeyDraft.trim()) {
       patch.asr_custom_api_key = asrCustomKeyDraft.trim();
@@ -2070,6 +2078,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+            <div className="field" style={{ gap: 6 }}>
+              <label className="row">
+                <input type="checkbox" checked={asrFollowLanguage}
+                  disabled={omniBusy || readOnly || demoMode}
+                  onChange={(e) => setAsrFollowLanguage(e.target.checked)} />
+                {t("识别语言跟随对话", "Use the conversation language for recognition")}
+              </label>
+              {!asrFollowLanguage && (
+                <label className="field">
+                  <span className="field-label">{t("语言代码（留空自动识别）", "Language code (leave blank to auto-detect)")}</span>
+                  <input type="text" className="mono" placeholder="zh / en / fr"
+                    disabled={omniBusy || readOnly || demoMode} value={asrCustomLanguage}
+                    onChange={(e) => setAsrCustomLanguage(e.target.value)} />
+                </label>
+              )}
             </div>
             <div className="field" style={{ gap: 6 }}>
               <span className="field-label">{t("模型", "Model")}</span>

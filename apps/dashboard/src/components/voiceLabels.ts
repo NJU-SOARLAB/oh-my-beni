@@ -1,4 +1,4 @@
-import type { OmniVoiceOption } from "../api";
+import type { OmniPublicStatus, OmniVoiceOption } from "../api";
 import { getLanguage } from "../i18n";
 
 // The daemon supplies its built-in catalog in Chinese. Keep voice IDs intact for API requests.
@@ -124,4 +124,9 @@ export function localizeVoice(voice: OmniVoiceOption): OmniVoiceOption {
     name: /\p{Script=Han}/u.test(voice.name) ? voice.id : voice.name,
     style: englishStyles[voice.style] ?? voice.style,
   };
+}
+
+// Match the daemon's synthesize_best_pcm24k routing for both voice pickers.
+export function usesBailianTtsVoices(omni?: OmniPublicStatus | null): boolean {
+  return !omni || omni.voice_architecture === "asr_worker_tts" || /audio-3\.[01]|tts/i.test(omni.model);
 }

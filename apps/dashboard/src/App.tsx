@@ -1,3 +1,4 @@
+import { initialRole, reloadWithRole } from "./role";
 import { LanguageSwitch } from "./components/LanguageSwitch";
 import { t, fmt, getLanguage, setLanguage, languageStorageKey, type Language } from "./i18n";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -105,7 +106,7 @@ export const App: React.FC = () => {
     return NAV_ITEMS.some((i) => i.id === h) ? h : "voice";
   });
   const [phonePane, setPhonePane] = useState<"drive" | "agent">("drive");
-  const [role, setRole] = useState<UiRole>("debug");
+  const [role, setRole] = useState<UiRole>(() => initialRole(window.history));
   const [snap, setSnap] = useState<DashboardSnapshot | null>(null);
   const [registry, setRegistry] = useState<RegistryData | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
@@ -141,7 +142,7 @@ export const App: React.FC = () => {
   const setTab = useCallback((id: TabId) => {
     setTabState(id);
     if (id === "dsh") setDshMounted(true);
-    if (window.location.hash !== `#${id}`) window.history.replaceState(null, "", `#${id}`);
+    if (window.location.hash !== `#${id}`) window.history.replaceState(window.history.state, "", `#${id}`);
   }, []);
 
   const openSettings = useCallback((section: SettingsSection = "robot") => {
@@ -166,7 +167,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const followOtherTab = (event: StorageEvent) => {
       if (event.key === languageStorageKey() && (event.newValue === "en" || event.newValue === "zh")
-          && event.newValue !== getLanguage()) window.location.reload();
+          && event.newValue !== getLanguage()) reloadWithRole(roleRef.current, window);
     };
     window.addEventListener("storage", followOtherTab);
     return () => window.removeEventListener("storage", followOtherTab);
@@ -184,7 +185,7 @@ export const App: React.FC = () => {
         if (saved?.data?.language !== next) throw new Error(t("守护进程未确认更改", "The daemon did not confirm the change"));
       }
       setLanguage(next);
-      window.location.reload();
+      reloadWithRole(roleRef.current, window);
     } catch (error) {
       notify(fmt("语言切换失败：{0}", "Language change failed: {0}", error instanceof Error ? error.message : error));
       setLanguageBusy(false);
@@ -456,7 +457,7 @@ export const App: React.FC = () => {
     setDaemonBaseUrl(url);
     if (getDaemonBaseUrl() !== previousBase || demoMode) {
       // Load this robot's saved language together with its dashboard.
-      window.location.reload();
+      reloadWithRole(roleRef.current, window);
       return;
     }
     setDemoMode(false);

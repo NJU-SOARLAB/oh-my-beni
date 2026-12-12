@@ -310,6 +310,8 @@ struct SecretFile {
     tts_model: Option<String>,
     #[serde(default)]
     tts_voice: Option<String>,
+    tts_voice_explicit: Option<bool>,
+    voice_explicit: Option<bool>,
     #[serde(default)]
     worker_provider: Option<String>,
     #[serde(default)]
@@ -408,7 +410,8 @@ pub(crate) struct LanguageSetting {
 #[derive(Debug, Clone)]
 pub struct OmniConfig {
     pub language: ConversationLanguage,
-    language_selected: bool,
+    tts_voice_explicit: bool,
+    voice_explicit: bool,
     pub model: String,
     pub voice_architecture: String, // "layered" | "asr_worker_tts" | "omni_direct"
     /// Explicit provider-first TTS engine: "deepseek" | "system" | "bailian" | "openrouter" | "custom"
@@ -424,7 +427,8 @@ pub struct OmniConfig {
     pub asr_custom_base_url: String,
     pub asr_custom_api_key: Option<String>,
     pub asr_custom_model: String,
-    pub asr_custom_language: String,
+    // None follows the conversation. An explicit empty string requests auto-detection.
+    pub asr_custom_language: Option<String>,
     pub deepseek_tts_voice: String,
     pub deepseek_api_key: Option<String>,
     pub system_tts_voice: String,
@@ -470,12 +474,16 @@ pub struct OmniConfig {
 
 impl OmniConfig {
     fn custom_asr_language(&self) -> &str {
-        if self.language_selected {
-            self.language.code()
+        self.asr_custom_language.as_deref().unwrap_or(self.language.code())
+    }
+
+    fn effective_voice(&self, model: &str) -> &str {
+        let (configured, explicit) = if is_audio31_model(model) {
+            (&self.tts_voice, self.tts_voice_explicit)
         } else {
-            // Older configurations support custom language codes and automatic detection.
-            self.asr_custom_language.trim()
-        }
+            (&self.voice, self.voice_explicit)
+        };
+        if explicit { configured } else { self.language.bailian_voice(model, configured) }
     }
 
     /// Active wake-word list combining `robot_name` (from SOUL settings) + user `wake_words`.
@@ -501,6 +509,7 @@ pub struct OmniPublicStatus {
     pub asr_custom_key_masked: Option<String>,
     pub asr_custom_model: String,
     pub asr_custom_language: String,
+    pub asr_custom_follow_language: bool,
     pub deepseek_tts_voice: String,
     pub deepseek_key_configured: bool,
     pub deepseek_key_masked: Option<String>,
@@ -573,6 +582,7 @@ pub struct OmniConfigPatch {
     pub asr_custom_api_key: Option<String>,
     pub asr_custom_model: Option<String>,
     pub asr_custom_language: Option<String>,
+    pub asr_custom_follow_language: Option<bool>,
     pub deepseek_tts_voice: Option<String>,
     pub deepseek_api_key: Option<String>,
     pub system_tts_voice: Option<String>,
@@ -1668,8 +1678,7 @@ impl OmniRealtimeManager {
         let asr_custom_language = file_cfg
             .as_ref()
             .and_then(|f| f.asr_custom_language.clone())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "zh".into());
+            .map(|s| s.trim().to_string());
 
         let worker_provider = file_cfg
             .as_ref()
@@ -1812,7 +1821,10 @@ impl OmniRealtimeManager {
         let mgr = Arc::new(Self {
             config: RwLock::new(OmniConfig {
                 language: language.unwrap_or_default(),
-                language_selected: language.is_some(),
+                // Older files wrote default IDs on every unrelated settings save.
+                tts_voice_explicit: file_cfg.as_ref().and_then(|f| f.tts_voice_explicit).unwrap_or(false),
+                voice_explicit: file_cfg.as_ref().and_then(|f| f.voice_explicit).unwrap_or(false)
+                    || std::env::var("OHMYBENI_BAILIAN_VOICE").is_ok_and(|v| !v.trim().is_empty()),
                 model,
                 voice_architecture,
                 tts_provider,
@@ -1913,7 +1925,6 @@ impl OmniRealtimeManager {
             return Err(err.into());
         }
         cfg.language = language;
-        cfg.language_selected = true;
         Ok(())
     }
 
@@ -2005,6 +2016,7 @@ impl OmniRealtimeManager {
             asr_custom_key_masked: cfg.asr_custom_api_key.as_deref().map(mask_key),
             asr_custom_model: cfg.asr_custom_model.clone(),
             asr_custom_language: cfg.custom_asr_language().to_owned(),
+            asr_custom_follow_language: cfg.asr_custom_language.is_none(),
             deepseek_tts_voice: cfg.deepseek_tts_voice.clone(),
             deepseek_key_configured: ds_key.is_some(),
             deepseek_key_masked: ds_key.as_ref().map(|(k, _)| mask_key(k)),
@@ -2024,12 +2036,12 @@ impl OmniRealtimeManager {
             custom_tts_voice: cfg.custom_tts_voice.clone(),
             custom_tts_format: cfg.custom_tts_format.clone(),
             tts_model: cfg.tts_model.clone(),
-            tts_voice: cfg.tts_voice.clone(),
+            tts_voice: cfg.effective_voice(&cfg.tts_model).to_owned(),
             worker_provider: cfg.worker_provider.clone(),
             worker_model: cfg.worker_model.clone(),
             worker_reasoning_effort: cfg.worker_reasoning_effort.clone(),
             ws_base_url: cfg.ws_base_url.clone(),
-            voice: cfg.voice.clone(),
+            voice: cfg.effective_voice("qwen3.8-omni-flash-realtime").to_owned(),
             speak_to_beni: cfg.speak_to_beni,
             speaker_volume: cfg.speaker_volume,
             wake_mode: cfg.wake_mode.clone(),
@@ -2124,6 +2136,7 @@ impl OmniRealtimeManager {
             || patch.asr_custom_api_key.is_some()
             || patch.asr_custom_model.is_some()
             || patch.asr_custom_language.is_some()
+            || patch.asr_custom_follow_language == Some(true)
             || patch.deepseek_tts_voice.is_some()
             || patch.deepseek_api_key.is_some()
             || patch.system_tts_voice.is_some()
@@ -2224,8 +2237,10 @@ impl OmniRealtimeManager {
                 cfg.asr_custom_model = trimmed.to_string();
             }
         }
-        if let Some(lang) = patch.asr_custom_language {
-            cfg.asr_custom_language = lang.trim().to_string();
+        if patch.asr_custom_follow_language == Some(true) {
+            cfg.asr_custom_language = None;
+        } else if let Some(lang) = patch.asr_custom_language {
+            cfg.asr_custom_language = Some(lang.trim().to_string());
         }
         if let Some(dv) = patch.deepseek_tts_voice {
             let trimmed = dv.trim().to_lowercase();
@@ -2299,6 +2314,10 @@ impl OmniRealtimeManager {
             let trimmed = tv.trim();
             if !trimmed.is_empty() {
                 cfg.tts_voice = trimmed.to_string();
+                cfg.tts_voice_explicit = true;
+            } else {
+                cfg.tts_voice = "longanwen_v3.1".into();
+                cfg.tts_voice_explicit = false;
             }
         }
         if let Some(wp) = patch.worker_provider {
@@ -2322,6 +2341,7 @@ impl OmniRealtimeManager {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
                 cfg.voice = trimmed.to_string();
+                cfg.voice_explicit = true;
             }
         }
         if let Some(sp) = patch.speak_to_beni {
@@ -2415,7 +2435,7 @@ impl OmniRealtimeManager {
             asr_custom_base_url: Some(cfg.asr_custom_base_url.clone()),
             asr_custom_api_key: cfg.asr_custom_api_key.clone(),
             asr_custom_model: Some(cfg.asr_custom_model.clone()),
-            asr_custom_language: Some(cfg.asr_custom_language.clone()),
+            asr_custom_language: cfg.asr_custom_language.clone(),
             deepseek_tts_voice: Some(cfg.deepseek_tts_voice.clone()),
             deepseek_api_key: cfg.deepseek_api_key.clone(),
             system_tts_voice: Some(cfg.system_tts_voice.clone()),
@@ -2431,6 +2451,8 @@ impl OmniRealtimeManager {
             custom_tts_format: Some(cfg.custom_tts_format.clone()),
             tts_model: Some(cfg.tts_model.clone()),
             tts_voice: Some(cfg.tts_voice.clone()),
+            tts_voice_explicit: Some(cfg.tts_voice_explicit),
+            voice_explicit: Some(cfg.voice_explicit),
             worker_provider: Some(cfg.worker_provider.clone()),
             worker_model: Some(cfg.worker_model.clone()),
             worker_reasoning_effort: Some(cfg.worker_reasoning_effort.clone()),
@@ -2487,8 +2509,7 @@ impl OmniRealtimeManager {
     /// Resolve which voice parameter matches a given Realtime model (`_v3.1` voices for Qwen Audio 3.1,
     /// Omni voice IDs for Qwen3.8 Omni Realtime).
     fn resolve_realtime_voice(cfg: &OmniConfig, target_model: &str) -> String {
-        let configured = if is_audio31_model(target_model) { &cfg.tts_voice } else { &cfg.voice };
-        cfg.language.bailian_voice(target_model, configured).to_owned()
+        cfg.effective_voice(target_model).to_owned()
     }
 
     pub fn note_native_audio_frame(&self) {
@@ -3188,13 +3209,13 @@ impl OmniRealtimeManager {
             return Ok((Vec::new(), String::new()));
         }
         let cfg = self.config.read().await.clone();
-        let Some(api_key) = cfg.api_key.filter(|k| !k.trim().is_empty()) else {
+        let Some(api_key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()) else {
             bail!("Bailian Realtime API key not configured");
         };
         let voice = voice_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| cfg.language.bailian_voice(&cfg.tts_model, &cfg.tts_voice))
+            .unwrap_or_else(|| cfg.effective_voice(&cfg.tts_model))
             .to_string();
         let endpoint = tts_31_http_url(&cfg.ws_base_url)?;
         let resp = self
@@ -3619,7 +3640,7 @@ impl OmniRealtimeManager {
         voice_override: Option<&str>,
     ) -> Result<(Vec<u8>, String)> {
         let cfg = self.config.read().await.clone();
-        let Some(api_key) = cfg.api_key.filter(|k| !k.trim().is_empty()) else {
+        let Some(api_key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()) else {
             bail!("Bailian Realtime API key not configured");
         };
         let target_model = if is_audio31_model(&cfg.model) {
@@ -3630,7 +3651,7 @@ impl OmniRealtimeManager {
         let voice = voice_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| cfg.language.bailian_voice(target_model, &cfg.voice))
+            .unwrap_or_else(|| cfg.effective_voice(target_model))
             .to_string();
         if is_audio31_voice(&voice) {
             return self.tts_31_pcm24k(text, Some(&voice)).await;
@@ -6317,7 +6338,8 @@ mod tests {
 
         let cfg = OmniConfig {
             language: ConversationLanguage::Zh,
-            language_selected: false,
+            tts_voice_explicit: false,
+            voice_explicit: false,
             model: "qwen-audio-3.1-realtime-flash".into(),
             voice_architecture: "layered".into(),
             tts_provider: "deepseek".into(),
@@ -6329,7 +6351,7 @@ mod tests {
             asr_custom_base_url: String::new(),
             asr_custom_api_key: None,
             asr_custom_model: "whisper-1".into(),
-            asr_custom_language: "zh".into(),
+            asr_custom_language: None,
             deepseek_tts_voice: "stella".into(),
             deepseek_api_key: None,
             system_tts_voice: String::new(),
@@ -6505,7 +6527,49 @@ records:
         let legacy = OmniRealtimeManager::load(&voice_config);
         assert_eq!(legacy.public_status().await.asr_custom_language, "fr");
         legacy.set_conversation_language(ConversationLanguage::Zh).await.unwrap();
-        assert_eq!(legacy.public_status().await.asr_custom_language, "zh");
+        assert_eq!(legacy.public_status().await.asr_custom_language, "fr");
+        legacy.update_config(OmniConfigPatch {
+            asr_custom_language: Some(String::new()), ..Default::default()
+        }).await.unwrap();
+        legacy.set_conversation_language(ConversationLanguage::En).await.unwrap();
+        let reloaded = OmniRealtimeManager::load(&voice_config);
+        let auto = reloaded.public_status().await;
+        assert!(!auto.asr_custom_follow_language);
+        assert_eq!(auto.asr_custom_language, "");
+        let follow = reloaded.update_config(OmniConfigPatch {
+            asr_custom_follow_language: Some(true), ..Default::default()
+        }).await.unwrap();
+        assert!(follow.asr_custom_follow_language);
+        assert_eq!(follow.asr_custom_language, "en");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reported_voices_match_synthesis_and_respect_explicit_default_ids() {
+        let dir = std::env::temp_dir().join(format!("beni-voice-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("voice.json");
+        let mgr = OmniRealtimeManager::load(&path);
+        mgr.set_conversation_language(ConversationLanguage::En).await.unwrap();
+        let status = mgr.public_status().await;
+        let cfg = mgr.snapshot_config().await;
+        assert_eq!(status.tts_voice, "emily_v3.1");
+        assert_eq!(status.tts_voice, cfg.effective_voice(&cfg.tts_model));
+        assert_eq!(status.voice, OmniRealtimeManager::resolve_realtime_voice(&cfg, "qwen3.8-omni-flash-realtime"));
+        mgr.update_config(OmniConfigPatch {
+            tts_voice: Some("longanwen_v3.1".into()), voice: Some("Serena".into()), ..Default::default()
+        }).await.unwrap();
+        let reloaded = OmniRealtimeManager::load(&path);
+        let selected = reloaded.public_status().await;
+        assert_eq!(selected.tts_voice, "longanwen_v3.1");
+        if std::env::var("OHMYBENI_BAILIAN_VOICE").unwrap_or_default().trim().is_empty() {
+            assert_eq!(selected.voice, "Serena");
+        }
+        let defaults = reloaded.update_config(OmniConfigPatch {
+            tts_voice: Some(String::new()), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(defaults.tts_voice, "emily_v3.1");
+        reloaded.set_conversation_language(ConversationLanguage::Zh).await.unwrap();
+        assert_eq!(reloaded.public_status().await.tts_voice, "longanwen_v3.1");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

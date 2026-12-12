@@ -1,6 +1,6 @@
 import { displayDaemonError } from "../daemonErrors";
 import { t, fmt, type Language } from "../i18n";
-import { localizeVoice } from "./voiceLabels";
+import { localizeVoice, usesBailianTtsVoices } from "./voiceLabels";
 import { LanguageSwitch } from "./LanguageSwitch";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -300,8 +300,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       active = omni?.deepseek_tts_voice || "stella";
       patchKey = "deepseek_tts_voice";
     } else if (ttsProvider === "bailian") {
-      const using31 =
-        (omni?.voice_architecture ?? "asr_worker_tts") !== "omni_direct" || (omni?.model ?? "").includes("3.1");
+      const using31 = usesBailianTtsVoices(omni);
       list = using31 && omni?.tts_voices?.length ? omni.tts_voices : omni?.voices ?? [];
       active = using31 ? omni?.tts_voice || "longanwen_v3.1" : omni?.voice || "Serena";
       patchKey = using31 ? "tts_voice" : "voice";

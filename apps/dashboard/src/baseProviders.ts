@@ -135,7 +135,8 @@ export function buildBaseProviderPatch(
     patch.model = tokenPlan ? "qwen-audio-3.0-realtime-plus" : "qwen-audio-3.1-realtime-flash";
     patch.tts_model = tokenPlan ? "qwen-audio-3.0-tts-plus" : "qwen-audio-3.1-tts-flash";
     // Voice ids are model-specific: 3.0-plus only ships `longanlingxin` / `longanlufeng`.
-    patch.tts_voice = tokenPlan ? "longanlingxin" : "longanwen_v3.1";
+    // Empty resets 3.1 to the daemon’s language-specific default.
+    patch.tts_voice = tokenPlan ? "longanlingxin" : "";
     patch.asr_bailian_mode = "realtime_stream";
     patch.tts_provider = "bailian";
     patch.asr_provider = "bailian";

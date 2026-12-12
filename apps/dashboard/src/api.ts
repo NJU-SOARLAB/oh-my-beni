@@ -500,6 +500,7 @@ export interface OmniPublicStatus {
   asr_custom_key_masked?: string | null;
   asr_custom_model: string;
   asr_custom_language: string;
+  asr_custom_follow_language?: boolean;
   deepseek_tts_voice: string;
   deepseek_key_configured: boolean;
   deepseek_key_masked?: string | null;
