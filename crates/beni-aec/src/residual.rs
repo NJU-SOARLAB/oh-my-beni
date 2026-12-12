@@ -272,8 +272,19 @@ impl Residual {
                 .max(3.16e-6);
         self.last_power[self.block % 3] = p;
         self.block += 1;
+        // Weak near-end speech can be spread across many bins while a few
+        // held echo peaks dominate total power. With a converged linear path
+        // and low echo coherence, require 3 dB of broadband excess instead of
+        // 6 dB. Keep the per-bin, voicing, motion and onset guards unchanged.
+        let excess = if motion {
+            15.85
+        } else if erle_db >= 15. && coh / 71. < 0.25 && !use_nl_mask {
+            2.
+        } else {
+            3.981
+        };
         let strong = !onset
-            && es > rs * if motion { 15.85 } else { 3.981 }
+            && es > rs * excess
             && count >= 22
             && es > 7.943 * ns
             && crate::power(error) > 1e-6

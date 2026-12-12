@@ -63,6 +63,7 @@ const VOICE_UPLOAD_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router {
     let api = Router::new()
         .route("/api/health", get(health))
+        .route("/api/settings/language", get(get_language).post(set_language))
         .route("/api/server/network", get(get_server_network))
         .route("/api/state", get(get_state))
         .route("/api/manifest", get(get_manifest))
@@ -331,6 +332,22 @@ async fn build_sanitized_credentials_view(st: &AppState) -> Value {
 async fn get_settings_credentials(State(st): State<Arc<AppState>>) -> Json<Value> {
     let data = build_sanitized_credentials_view(&st).await;
     Json(json!({ "ok": true, "data": data }))
+}
+
+async fn get_language(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let language = st.omni.conversation_language().await;
+    Json(json!({ "ok": true, "data": { "language": language } }))
+}
+
+async fn set_language(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(setting): Json<crate::omni_realtime::LanguageSetting>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    resolve_role(&headers, &st.core).await?;
+    st.omni.set_conversation_language(setting.language).await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "ok": true, "data": setting })))
 }
 
 async fn get_settings_soul(State(st): State<Arc<AppState>>) -> Json<Value> {

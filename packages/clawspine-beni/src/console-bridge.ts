@@ -54,6 +54,21 @@ export interface ConsoleDisplayItem {
   readonly coalescedCount?: number;
 }
 
+interface ConsoleModelCatalog {
+  groups?: Array<{
+    id: string;
+    name: string;
+    models?: Array<{
+      id: string;
+      name: string;
+      reasoning?: { efforts?: Array<{ id: string; name: string }>; defaultEffort?: string };
+    }>;
+  }>;
+  default?: unknown;
+  failures?: Array<{ name: string; message: string }>;
+  error?: string;
+}
+
 interface SessionControllerLike {
   create(input: Record<string, unknown>): Promise<{ sessionId: string; agentPreset?: string }>;
   prompt(input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
@@ -72,20 +87,7 @@ interface SessionControllerLike {
     input: { sessionId: string },
     signal?: AbortSignal,
   ): Promise<{ values?: Record<string, unknown> }>;
-  modelCatalog(): Promise<{
-    groups?: Array<{
-      id: string;
-      name: string;
-      models?: Array<{
-        id: string;
-        name: string;
-        reasoning?: { efforts?: Array<{ id: string; name: string }>; defaultEffort?: string };
-      }>;
-    }>;
-    default?: unknown;
-    failures?: Array<{ name: string; message: string }>;
-    error?: string;
-  }>;
+  modelCatalog?(): Promise<ConsoleModelCatalog>;
   selectModel(input: Record<string, unknown>): Promise<{ selected?: unknown }>;
   list(
     input: Record<string, unknown>,
@@ -105,7 +107,7 @@ interface SessionControllerLike {
 
 interface AgentPresetsLike {
   defaultId?: string;
-  list(): Promise<Array<{ id: string; name?: string; description?: string; failure?: unknown; error?: unknown; diagnostic?: unknown }>>;
+  list(): Promise<Array<{ id: string; name?: string; description?: string; broken?: string; failure?: unknown; error?: unknown; diagnostic?: unknown }>>;
 }
 
 const TEXT_LIMIT = 8000;
@@ -612,12 +614,16 @@ export function apply(
 
   const getOptions = async (signal?: AbortSignal) => {
     const presetsSvc = service<AgentPresetsLike>("agentPresets");
-    type CatalogRes = Awaited<ReturnType<SessionControllerLike["modelCatalog"]>>;
+    const modelsSvc = service<{ catalog(): Promise<ConsoleModelCatalog> }>("modelController");
+    const readCatalog = async (): Promise<ConsoleModelCatalog> => {
+      if (modelsSvc) return modelsSvc.catalog();
+      if (sessionController.modelCatalog) return sessionController.modelCatalog();
+      return { error: "DSH model catalog unavailable" };
+    };
     const [roster, catalog, facts] = await Promise.all([
       presetsSvc ? presetsSvc.list().catch(() => []) : Promise.resolve([]),
-      sessionController
-        .modelCatalog()
-        .catch((err): CatalogRes => ({ error: String(err instanceof Error ? err.message : err) })),
+      readCatalog()
+        .catch((err): ConsoleModelCatalog => ({ error: String(err instanceof Error ? err.message : err) })),
       current && !current.error
         ? readFacts(current.sessionId, signal)
         : Promise.resolve({ preset: null, model: null, blank: true }),
@@ -650,7 +656,7 @@ export function apply(
         id: row.id,
         name: row.name || row.id,
         description: row.description || "",
-        failed: Boolean(row.failure || row.error || row.diagnostic),
+        failed: Boolean(row.broken || row.failure || row.error || row.diagnostic),
       })),
       defaultPreset: presetsSvc?.defaultId ?? fallbackPreset,
       preset: facts.preset ?? current?.preset ?? null,

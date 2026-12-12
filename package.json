@@ -15,6 +15,6 @@
   "scripts": {
     "typecheck": "npm --workspace @ohmybeni/protocol-ts run typecheck && npm --workspace @ohmybeni/clawspine-beni run typecheck && npm --workspace @ohmybeni/dashboard run typecheck",
     "build": "npm --workspace @ohmybeni/protocol-ts run build && npm --workspace @ohmybeni/clawspine-beni run build && npm --workspace @ohmybeni/dashboard run build",
-    "test": "npm --workspace @ohmybeni/clawspine-beni run test"
+    "test": "npm --workspace @ohmybeni/clawspine-beni run test && node --experimental-strip-types --test apps/dashboard/role.test.mjs"
   }
 }

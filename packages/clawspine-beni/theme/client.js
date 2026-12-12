@@ -162,6 +162,23 @@ window.__ModuleLoader__.load({
 
       if (window.parent !== window) {
         ctx.effect(() => followDashboard(ctx), "ohmybeni-theme: follow dashboard scheme");
+        ctx.inject(["locale"], (scope) => {
+          scope.effect(() => {
+            // The managed dashboard and DSH share a hostname but use different ports.
+            const parent = document.referrer ? new URL(document.referrer) : null;
+            if (!parent || parent.hostname !== location.hostname || parent.protocol !== location.protocol) return;
+            const onLanguage = (event) => {
+              if (event.source !== window.parent || event.origin !== parent.origin || event.data?.type !== MESSAGE) return;
+              const { language } = event.data;
+              if ((language === "zh" || language === "en") && scope.locale.getSnapshot().active !== language) {
+                scope.locale.setLocale(language);
+              }
+            };
+            window.addEventListener("message", onLanguage);
+            window.parent.postMessage({ type: REQUEST }, parent.origin);
+            return () => window.removeEventListener("message", onLanguage);
+          }, "ohmybeni-theme: follow dashboard language");
+        });
         ctx.inject(["sessions", "uiWorkspace"], (scope) => {
           scope.effect(() => followConsoleSession(scope), "ohmybeni-theme: follow console session");
         });

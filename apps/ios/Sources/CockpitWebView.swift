@@ -12,8 +12,14 @@ struct CockpitWebView: UIViewRepresentable {
     let onMicActive: (Bool) -> Void
     let onSetPreferredMic: (String, String) -> Void
     let onSetDeepSeekApiKey: (String) -> Void
+    let refreshSystemVoice: () -> SystemVoiceInfo?
     let onSetSystemVoicePrefs: (Bool?, Bool?) -> Void
     let onOpenSettings: () -> Void
+
+    private var systemVoiceJSON: String {
+        guard let info = refreshSystemVoice(), let data = try? JSONEncoder().encode(info) else { return "null" }
+        return String(decoding: data, as: UTF8.self)
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -34,18 +40,6 @@ struct CockpitWebView: UIViewRepresentable {
         let appVersion = "\(shortVer) (\(buildVer))"
         let osVersion = UIDevice.current.systemVersion
         let hasKey = KeychainStore.hasDeepSeekApiKey() ? "true" : "false"
-        let sysVoiceJson: String = {
-            guard let info = NativeAudioManager.resolvedChineseVoiceInfo(),
-                  let data = try? JSONSerialization.data(withJSONObject: [
-                      "name": info.name,
-                      "identifier": info.identifier,
-                      "quality": info.quality,
-                      "is_neural": info.isNeural,
-                  ]),
-                  let str = String(data: data, encoding: .utf8)
-            else { return "null" }
-            return str
-        }()
 
         // Stored natively: the dashboard origin's port can change between launches (8765 busy ->
         // ephemeral port), which would reset a localStorage flag and replay onboarding every time.
@@ -75,7 +69,7 @@ struct CockpitWebView: UIViewRepresentable {
             osVersion: "\(osVersion)",
             hasDeepSeekApiKey: \(hasKey),
             onboardingDone: \(onboardingDone),
-            systemTtsVoice: \(sysVoiceJson),
+            systemTtsVoice: \(systemVoiceJSON),
             audioInputs: \(audioInputsJson),
             preferredMic: \(preferredMicJson),
             gamepad: null,
@@ -315,6 +309,11 @@ struct CockpitWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // A language switch reloads the cockpit in the existing web view.
+            webView.evaluateJavaScript(
+                "if(window.__OHMYBENI_NATIVE__){window.__OHMYBENI_NATIVE__.systemTtsVoice=\(parent.systemVoiceJSON);}",
+                completionHandler: nil
+            )
             pushGamepadState(force: true)
             pushAudioInputs(force: true)
         }

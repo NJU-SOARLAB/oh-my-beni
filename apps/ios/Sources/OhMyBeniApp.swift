@@ -6,7 +6,15 @@ import os.log
 final class BeniRuntimeCoordinator: ObservableObject {
     @Published var dashboardUrl: URL?
     @Published var startupError: String?
-    @Published var statusMessage: String = "正在启动本机 Beni 内核与 DeepSeek Harness…"
+    @Published private(set) var usesEnglish = false
+
+    func text(_ zh: String, _ en: String) -> String {
+        usesEnglish ? en : zh
+    }
+
+    var statusMessage: String {
+        text("正在启动本机 Beni 内核与 DeepSeek Harness…", "Starting the Beni daemon and DeepSeek Harness…")
+    }
 
     private let logger = Logger(subsystem: "com.soarlab.ohmybeni", category: "Coordinator")
     private let audioManager = NativeAudioManager()
@@ -14,6 +22,14 @@ final class BeniRuntimeCoordinator: ObservableObject {
     private let dshRuntime = EmbeddedDshRuntime()
     private let localNetwork = LocalNetworkPermission()
     private var booted = false
+
+    init() {
+        let settingsURL = daemonBridge.dataDir.appendingPathComponent("secrets/conversation-language.json")
+        if let data = try? Data(contentsOf: settingsURL),
+           let settings = try? JSONDecoder().decode([String: String].self, from: data) {
+            usesEnglish = settings["language"] == "en"
+        }
+    }
 
     func bootIfNeeded() {
         guard !booted else { return }
@@ -24,14 +40,18 @@ final class BeniRuntimeCoordinator: ObservableObject {
             self?.daemonBridge.onLifecycle(.background)
         }
         AppDelegate.shared?.onWillEnterForeground = { [weak self] in
-            self?.daemonBridge.onLifecycle(.foreground)
+            guard let self else { return }
+            self.daemonBridge.onLifecycle(.foreground)
+            if self.dashboardUrl != nil {
+                self.usesEnglish = self.daemonBridge.speechLocale.hasPrefix("en")
+            }
         }
 
         localNetwork.primePermission()
         audioManager.configureAudioSession(active: true)
 
         guard let stagedRoot = Bundle.main.resourceURL?.appendingPathComponent("staged", isDirectory: true) else {
-            startupError = "未找到内置资源目录 staged/"
+            startupError = text("未找到内置资源目录 staged/", "Bundled resources not found in staged/")
             return
         }
         let staticDir = stagedRoot.appendingPathComponent("dashboard-dist", isDirectory: true)
@@ -67,6 +87,7 @@ final class BeniRuntimeCoordinator: ObservableObject {
                 }
 
                 await MainActor.run {
+                    self.usesEnglish = bridge.speechLocale.hasPrefix("en")
                     self.dashboardUrl = url
                 }
             } catch {
@@ -115,6 +136,10 @@ final class BeniRuntimeCoordinator: ObservableObject {
         }
     }
 
+    func refreshSystemVoice() -> SystemVoiceInfo? {
+        daemonBridge.reportSystemTtsVoiceInfo(port: daemonBridge.httpPort)
+    }
+
     func setSystemVoicePrefs(useSystemTts: Bool?, useSystemAsr: Bool?) {
         daemonBridge.setSystemVoicePrefs(useSystemTts: useSystemTts, useSystemAsr: useSystemAsr)
     }
@@ -142,6 +167,7 @@ struct CockpitRootView: View {
                     onMicActive: { coordinator.setMicActive($0) },
                     onSetPreferredMic: { coordinator.setPreferredMic(uid: $0, label: $1) },
                     onSetDeepSeekApiKey: { coordinator.saveDeepSeekApiKey($0) },
+                    refreshSystemVoice: { coordinator.refreshSystemVoice() },
                     onSetSystemVoicePrefs: { coordinator.setSystemVoicePrefs(useSystemTts: $0, useSystemAsr: $1) },
                     onOpenSettings: { coordinator.openSystemSettings() }
                 )
@@ -151,7 +177,7 @@ struct CockpitRootView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 36))
                         .foregroundStyle(Color(red: 0.85, green: 0.37, blue: 0.22))
-                    Text("OhMyBeni 内核启动失败")
+                    Text(coordinator.text("OhMyBeni 内核启动失败", "OhMyBeni could not start"))
                         .font(.headline)
                     Text(error)
                         .font(.footnote)

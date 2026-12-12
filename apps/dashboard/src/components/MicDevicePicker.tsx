@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -18,11 +19,11 @@ function formatSampleRate(hz?: number): string {
 /** Shorten verbose CoreAudio/Bluetooth labels for compact toolbar pills while preserving recognizability. */
 function shortMicLabel(raw: string): string {
   const clean = raw.trim();
-  if (!clean) return "选麦克风";
+  if (!clean) return t("选麦克风", "Select microphone");
   return clean
     .replace(/-[0-9A-Fa-f]{4,8}$/, "") // e.g. "DJI Mic Mini 2-96B82D" -> "DJI Mic Mini 2"
-    .replace(/\bVirtual\s+Microphone\b/i, "虚拟麦")
-    .replace(/\bMicrophone\b/i, "麦克风")
+    .replace(/\bVirtual\s+Microphone\b/i, t("虚拟麦", "Virtual mic"))
+    .replace(/\bMicrophone\b/i, t("麦克风", "Microphone"))
     .trim();
 }
 
@@ -121,7 +122,7 @@ export const MicPickerPopoverButton: React.FC<{
   const pinnedOffline =
     preference.mode === "pinned" && Boolean(preference.label) && !selectedDevice;
 
-  const displayShortName = effectiveLabel ? shortMicLabel(effectiveLabel) : "选麦克风";
+  const displayShortName = effectiveLabel ? shortMicLabel(effectiveLabel) : t("选麦克风", "Select microphone");
 
   const handleSelect = (opt: AudioInputOption | "auto") => {
     select(opt);
@@ -130,11 +131,11 @@ export const MicPickerPopoverButton: React.FC<{
       if (opt === "auto") {
         notify(
           defaultDevice
-            ? `收音麦克风已设为跟随系统默认（${defaultDevice.label}）`
-            : "收音麦克风已设为跟随系统默认",
+            ? fmt("收音麦克风已设为跟随系统默认（{0}）", "Microphone now follows the system default ({0})", defaultDevice.label)
+            : t("收音麦克风已设为跟随系统默认", "Microphone now follows the system default"),
         );
       } else {
-        notify(`已选择收音麦克风：${opt.label}（${transportBadgeText(opt.transport)}）`);
+        notify(fmt("已选择收音麦克风：{0}（{1}）", "Selected microphone: {0} ({1})", opt.label, transportBadgeText(opt.transport)));
       }
     }
   };
@@ -146,17 +147,17 @@ export const MicPickerPopoverButton: React.FC<{
       opened.stream.getTracks().forEach((t) => t.stop());
       await refresh();
     } catch (e) {
-      notify(`无法扫描麦克风设备: ${(e as Error).message}`);
+      notify(fmt("无法扫描麦克风设备: {0}", "Could not scan microphones: {0}", (e as Error).message));
     } finally {
       setUnlocking(false);
     }
   };
 
   const titleText = virtualHijackingBluetooth
-    ? `切换收音麦克风 · 提示：系统默认当前为虚拟麦「${defaultDevice?.label}」，点击可一键切至蓝牙麦「${bluetoothDevices[0].label}」`
+    ? fmt("切换收音麦克风 · 提示：系统默认当前为虚拟麦「{0}」，点击可一键切至蓝牙麦「{1}」", "System input is the virtual microphone {0}. Click to switch to Bluetooth microphone {1}.", defaultDevice?.label, bluetoothDevices[0].label)
     : effectiveLabel
-      ? `点击切换收音麦克风（当前：${effectiveLabel} · ${transportBadgeText(effectiveTransport)}）`
-      : "点击选择收音麦克风（支持蓝牙 / USB / 内置麦）";
+      ? fmt("点击切换收音麦克风（当前：{0} · {1}）", "Click to change recording microphone (current: {0} · {1})", effectiveLabel, transportBadgeText(effectiveTransport))
+      : t("点击选择收音麦克风（支持蓝牙 / USB / 内置麦）", "Choose a Bluetooth, USB, or built-in microphone");
 
   const btnClass =
     variant === "chip"
@@ -174,21 +175,21 @@ export const MicPickerPopoverButton: React.FC<{
             ref={popoverRef}
             className="hf-mic-popover"
             role="menu"
-            aria-label="选择收音麦克风"
+            aria-label={t("选择收音麦克风", "Choose recording microphone")}
             style={{ top: pos.top, left: pos.left }}
           >
             <div className="hf-mic-pop-head">
               <div className="hf-mic-pop-title">
                 <Icon name="mic" size={13} />
-                <span>选择收音麦克风</span>
+                <span>{t("选择收音麦克风", "Choose recording microphone")}</span>
               </div>
               <button
                 type="button"
                 className="hf-mic-refresh"
                 disabled={refreshing}
                 onClick={() => void refresh()}
-                title="刷新蓝牙与外接麦克风列表"
-                aria-label="刷新麦克风列表"
+                title={t("刷新蓝牙与外接麦克风列表", "Refresh Bluetooth and external microphones")}
+                aria-label={t("刷新麦克风列表", "Refresh microphone list")}
               >
                 <Icon name="refresh" size={12} />
               </button>
@@ -198,7 +199,7 @@ export const MicPickerPopoverButton: React.FC<{
               <div className="hf-mic-live-strip">
                 <StatusDot tone={effectiveTransport === "virtual" ? "warn" : "ok"} />
                 <span className="hf-mic-live-name" title={handsFree.activeDeviceLabel}>
-                  收音中：{handsFree.activeDeviceLabel}
+                  {t("收音中：", "Recording with: ")}{handsFree.activeDeviceLabel}
                 </span>
                 <span className="hf-meter" aria-hidden="true">
                   <span
@@ -212,7 +213,7 @@ export const MicPickerPopoverButton: React.FC<{
             {virtualHijackingBluetooth && (
               <div className="hf-mic-hint warn">
                 <div className="hf-mic-hint-text">
-                  系统默认输入当前为虚拟麦「{defaultDevice?.label}」，未自动切到蓝牙麦。
+                  {t("系统默认输入当前为虚拟麦「", "The default input is the virtual microphone “")}{defaultDevice?.label}{t("」，未自动切到蓝牙麦。", "”. Bluetooth was not selected automatically.")}
                 </div>
                 <button
                   type="button"
@@ -220,7 +221,7 @@ export const MicPickerPopoverButton: React.FC<{
                   onClick={() => handleSelect(bluetoothDevices[0])}
                 >
                   <Icon name="bluetooth" size={11} />
-                  切到 {bluetoothDevices[0].label}
+                  {t("切到", "Switch to")} {bluetoothDevices[0].label}
                 </button>
               </div>
             )}
@@ -228,7 +229,7 @@ export const MicPickerPopoverButton: React.FC<{
             {pinnedOffline && (
               <div className="hf-mic-hint warn">
                 <div className="hf-mic-hint-text">
-                  已固定「{preference.label}」（当前离线），重新连接蓝牙后将自动切回。
+                  {t("已固定「", "Pinned to “")}{preference.label}{t("」（当前离线），重新连接蓝牙后将自动切回。", "” (offline). It will be selected when Bluetooth reconnects.")}
                 </div>
               </div>
             )}
@@ -245,11 +246,11 @@ export const MicPickerPopoverButton: React.FC<{
                   {preference.mode === "auto" ? <Icon name="check" size={12} /> : null}
                 </span>
                 <span className="hf-mic-item-main">
-                  <span className="hf-mic-item-name">跟随系统默认</span>
+                  <span className="hf-mic-item-name">{t("跟随系统默认", "Follow system default")}</span>
                   <span className="hf-mic-item-sub">
                     {defaultDevice
-                      ? `当前默认：${defaultDevice.label}（${transportBadgeText(defaultDevice.transport)}）`
-                      : "自动跟随 macOS / 系统默认输入切换"}
+                      ? fmt("当前默认：{0}（{1}）", "Current default: {0} ({1})", defaultDevice.label, transportBadgeText(defaultDevice.transport))
+                      : t("自动跟随 macOS / 系统默认输入切换", "Follow changes to the system input device")}
                   </span>
                 </span>
               </button>
@@ -284,12 +285,12 @@ export const MicPickerPopoverButton: React.FC<{
                       </span>
                       <span className="hf-mic-item-sub">
                         {[
-                          dev.isDefault ? "系统默认" : "",
-                          isLive ? "收音中" : "",
+                          dev.isDefault ? t("系统默认", "System default") : "",
+                          isLive ? t("收音中", "Recording") : "",
                           rateText,
                         ]
                           .filter(Boolean)
-                          .join(" · ") || "点击固定为此收音设备"}
+                          .join(" · ") || t("点击固定为此收音设备", "Pin this microphone for recording")}
                       </span>
                     </span>
                   </button>
@@ -298,14 +299,14 @@ export const MicPickerPopoverButton: React.FC<{
 
               {devices.length === 0 && (
                 <div className="hf-mic-empty">
-                  <div className="text-xs muted">暂未读取到设备名称（浏览器需先授权麦克风）</div>
+                  <div className="text-xs muted">{t("暂未读取到设备名称（浏览器需先授权麦克风）", "No device names available. Allow microphone access in your browser first.")}</div>
                   <button
                     type="button"
                     className="btn btn-sm btn-subtle"
                     disabled={unlocking}
                     onClick={() => void handleUnlockScan()}
                   >
-                    {unlocking ? "扫描中…" : "授权并扫描麦克风"}
+                    {unlocking ? t("扫描中…", "Scanning…") : t("授权并扫描麦克风", "Allow access and scan microphones")}
                   </button>
                 </div>
               )}
@@ -324,13 +325,13 @@ export const MicPickerPopoverButton: React.FC<{
         disabled={demoMode}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`选择收音麦克风，当前：${effectiveLabel || "系统默认"}`}
+        aria-label={fmt("选择收音麦克风，当前：{0}", "Choose recording microphone (current: {0})", effectiveLabel || t("系统默认", "System default"))}
         title={titleText}
         onClick={() => setOpen((v) => !v)}
       >
         <Icon name="mic" size={compact ? 11 : 12} />
         {effectiveTransport === "bluetooth" && (
-          <span className="hf-mic-bt-tag">蓝牙</span>
+          <span className="hf-mic-bt-tag">{t("蓝牙", "Bluetooth")}</span>
         )}
         <span className="hf-mic-label">{displayShortName}</span>
         {(virtualHijackingBluetooth || pinnedOffline) && (
@@ -368,7 +369,7 @@ export const MicDeviceSettingsCard: React.FC<{
       ? "__auto__"
       : selectedDevice?.key ?? (preference.label ? `__offline__:${preference.label}` : "__auto__");
 
-  const activeLabel = active?.label || selectedDevice?.label || defaultDevice?.label || "系统默认";
+  const activeLabel = active?.label || selectedDevice?.label || defaultDevice?.label || t("系统默认", "System default");
   const activeTransport =
     active?.transport || selectedDevice?.transport || defaultDevice?.transport || "other";
 
@@ -385,15 +386,15 @@ export const MicDeviceSettingsCard: React.FC<{
       select("auto");
       notify(
         defaultDevice
-          ? `收音麦克风已设为跟随系统默认（${defaultDevice.label}）`
-          : "收音麦克风已设为跟随系统默认",
+          ? fmt("收音麦克风已设为跟随系统默认（{0}）", "Microphone now follows the system default ({0})", defaultDevice.label)
+          : t("收音麦克风已设为跟随系统默认", "Microphone now follows the system default"),
       );
       return;
     }
     const found = devices.find((d) => d.key === val);
     if (found) {
       select(found);
-      notify(`已选择收音麦克风：${found.label}（${transportBadgeText(found.transport)}）`);
+      notify(fmt("已选择收音麦克风：{0}（{1}）", "Selected microphone: {0} ({1})", found.label, transportBadgeText(found.transport)));
     }
   };
 
@@ -404,7 +405,7 @@ export const MicDeviceSettingsCard: React.FC<{
       opened.stream.getTracks().forEach((t) => t.stop());
       await refresh();
     } catch (e) {
-      notify(`无法扫描麦克风设备: ${(e as Error).message}`);
+      notify(fmt("无法扫描麦克风设备: {0}", "Could not scan microphones: {0}", (e as Error).message));
     } finally {
       setUnlocking(false);
     }
@@ -424,14 +425,14 @@ export const MicDeviceSettingsCard: React.FC<{
                     : "neutral"
               }
             />
-            收音麦克风
+            {t("收音麦克风", "Recording microphone")}
             <span className={`mic-badge t-${activeTransport}`}>
               {transportBadgeText(activeTransport)}
             </span>
             <span className="text-xs muted mono">{activeLabel}</span>
           </div>
           <div className="text-sm muted">
-            支持蓝牙 / USB 麦克风热插拔自动切换；若系统装有虚拟声卡（如 PICO 虚拟麦），可直接固定你的蓝牙麦克风。
+            {t("支持蓝牙 / USB 麦克风热插拔自动切换；若系统装有虚拟声卡（如 PICO 虚拟麦），可直接固定你的蓝牙麦克风。", "Bluetooth and USB microphones switch when connected or disconnected. If your system uses a virtual input such as PICO, you can pin your Bluetooth microphone.")}
           </div>
         </div>
         <button
@@ -441,33 +442,33 @@ export const MicDeviceSettingsCard: React.FC<{
           onClick={() => void refresh()}
         >
           <Icon name="refresh" size={12} />
-          {refreshing ? "扫描中…" : "刷新设备"}
+          {refreshing ? t("扫描中…", "Scanning…") : t("刷新设备", "Refresh devices")}
         </button>
       </div>
 
       <div className="mic-settings-row">
         <select
-          aria-label="选择收音麦克风"
+          aria-label={t("选择收音麦克风", "Choose recording microphone")}
           disabled={demoMode}
           value={selectedValue}
           onChange={(e) => handleChange(e.target.value)}
         >
           <option value="__auto__">
-            跟随系统默认
+            {t("跟随系统默认", "Follow system default")}
             {defaultDevice
               ? `（${defaultDevice.label} · ${transportBadgeText(defaultDevice.transport)}）`
               : ""}
           </option>
           {pinnedOffline && preference.label && (
             <option value={`__offline__:${preference.label}`}>
-              {preference.label}（已固定 · 当前离线）
+              {preference.label}{t("（已固定 · 当前离线）", " (pinned · offline)")}
             </option>
           )}
           {devices.map((dev) => {
             const rate = formatSampleRate(dev.sampleRate);
             const meta = [
               transportBadgeText(dev.transport),
-              dev.isDefault ? "系统默认" : "",
+              dev.isDefault ? t("系统默认", "System default") : "",
               rate,
             ]
               .filter(Boolean)
@@ -487,7 +488,7 @@ export const MicDeviceSettingsCard: React.FC<{
             disabled={unlocking || demoMode}
             onClick={() => void handleUnlockScan()}
           >
-            {unlocking ? "授权中…" : "授权扫描设备"}
+            {unlocking ? t("授权中…", "Requesting permission…") : t("授权扫描设备", "Allow access and scan devices")}
           </button>
         )}
       </div>
@@ -495,8 +496,8 @@ export const MicDeviceSettingsCard: React.FC<{
       {virtualHijackingBluetooth && (
         <div className="hf-mic-hint warn" style={{ marginTop: 8 }}>
           <div className="hf-mic-hint-text">
-            当前系统默认输入为虚拟设备「{defaultDevice?.label}」，检测到已连接的蓝牙麦克风「
-            {bluetoothDevices[0].label}」。
+            {t("当前系统默认输入为虚拟设备「", "The default input is the virtual device “")}{defaultDevice?.label}{t("」，检测到已连接的蓝牙麦克风「", "”. A Bluetooth microphone is available: “")}
+            {bluetoothDevices[0].label}{t("」。", "”.")}
           </div>
           <button
             type="button"
@@ -504,7 +505,7 @@ export const MicDeviceSettingsCard: React.FC<{
             onClick={() => handleChange(bluetoothDevices[0].key)}
           >
             <Icon name="bluetooth" size={11} />
-            一键固定蓝牙麦
+            {t("一键固定蓝牙麦", "Pin Bluetooth microphone")}
           </button>
         </div>
       )}
@@ -521,7 +522,7 @@ export const MicDeviceSettingsCard: React.FC<{
                 onClick={() => handleChange(bt.key)}
               >
                 <Icon name="bluetooth" size={11} />
-                切换至蓝牙麦：{bt.label}
+                {t("切换至蓝牙麦：", "Switch to Bluetooth microphone: ")}{bt.label}
               </button>
             ))}
           </div>

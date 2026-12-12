@@ -1,3 +1,5 @@
+import { displayDaemonError } from "../daemonErrors";
+import { t, fmt, getLanguage } from "../i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   apiRequest,
@@ -103,10 +105,10 @@ export const DshTab: React.FC<DshTabProps> = ({
   const postTheme = useCallback(() => {
     if (!iframeOrigin || !iframeRef.current?.contentWindow) return;
     iframeRef.current.contentWindow.postMessage(
-      { type: "ohmybeni.theme", scheme: colorMode },
+      { type: "ohmybeni.theme", scheme: colorMode, language: dshStatus?.mode === "managed" ? getLanguage() : undefined },
       iframeOrigin,
     );
-  }, [colorMode, iframeOrigin]);
+  }, [colorMode, iframeOrigin, dshStatus?.mode]);
 
   const postSession = useCallback(
     (force = false) => {
@@ -165,9 +167,9 @@ export const DshTab: React.FC<DshTabProps> = ({
         body: { profile: dshStatus?.profile || "ohmybeni", port: dshStatus?.port || 8890 },
       });
       onStatusChange(res.data);
-      notify("DeepSeek Harness 已启动并嵌入 Agent 页面");
+      notify(t("DeepSeek Harness 已启动并嵌入 Agent 页面", "DeepSeek Harness started and opened in the agent page"));
     } catch (e) {
-      notify(`启动 DSH 失败: ${(e as Error).message}`);
+      notify(fmt("启动 DSH 失败: {0}", "Could not start DSH: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -184,9 +186,9 @@ export const DshTab: React.FC<DshTabProps> = ({
         body: { external_url: trimmed },
       });
       onStatusChange(res.data);
-      notify("已接入外部 DeepSeek Harness 页面");
+      notify(t("已接入外部 DeepSeek Harness 页面", "Connected to external DeepSeek Harness"));
     } catch (e) {
-      notify(`接入外部 DSH 失败: ${(e as Error).message}`);
+      notify(fmt("接入外部 DSH 失败: {0}", "Could not connect to external DSH: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -203,9 +205,9 @@ export const DshTab: React.FC<DshTabProps> = ({
         body: { text, speaker: "dashboard-child", role: "child-surface" },
       });
       setQuickSpeak("");
-      notify(`已注入儿童语音事件：「${text}」`);
+      notify(fmt("已注入儿童语音事件：「{0}」", "Injected simulated child speech: “{0}”", text));
     } catch (e) {
-      notify(`发送语音事件失败: ${(e as Error).message}`);
+      notify(fmt("发送语音事件失败: {0}", "Could not send speech event: {0}", (e as Error).message));
     } finally {
       setSendingVoice(false);
     }
@@ -218,9 +220,9 @@ export const DshTab: React.FC<DshTabProps> = ({
         role,
         body: { by: "dsh-companion-sidecar" },
       });
-      notify("已解除暂停并恢复 READY 状态");
+      notify(t("已解除暂停并恢复 READY 状态", "Robot resumed. State is READY."));
     } catch (e) {
-      notify(`恢复失败: ${(e as Error).message}`);
+      notify(fmt("恢复失败: {0}", "Could not resume: {0}", (e as Error).message));
     }
   };
 
@@ -239,9 +241,9 @@ export const DshTab: React.FC<DshTabProps> = ({
               <div className="dsh-empty-icon">
                 <Icon name="shield" size={22} />
               </div>
-              <h3>HTTPS 页面无法直接内嵌 HTTP 回环 DSH</h3>
+              <h3>{t("HTTPS 页面无法直接内嵌 HTTP 回环 DSH", "An HTTPS page cannot embed a local HTTP DSH page")}</h3>
               <p className="muted">
-                请访问本地 <code>http://127.0.0.1:8765/#dsh</code>，或直接在新标签页打开 DSH。
+                {t("请访问本地", "Visit ")} <code>http://127.0.0.1:8765/#dsh</code>{t("，或直接在新标签页打开 DSH。", " or open DSH in a new tab.")}
               </p>
               <div className="row" style={{ justifyContent: "center" }}>
                 <a
@@ -252,7 +254,7 @@ export const DshTab: React.FC<DshTabProps> = ({
                   style={{ textDecoration: "none" }}
                 >
                   <Icon name="externalLink" size={14} />
-                  在新标签页打开 DSH
+                  {t("在新标签页打开 DSH", "Open DSH in a new tab")}
                 </a>
               </div>
             </div>
@@ -286,10 +288,10 @@ export const DshTab: React.FC<DshTabProps> = ({
                     type="button"
                     className="ac-head-btn"
                     onClick={onOpenDshSettings}
-                    title="查看内嵌 DSH 设置、日志或接入外部 DSH 地址"
+                    title={t("查看内嵌 DSH 设置、日志或接入外部 DSH 地址", "View embedded DSH settings and logs, or connect an external DSH")}
                   >
                     <Icon name="settings" size={13} />
-                    <span className="ac-btn-label">DSH 设置</span>
+                    <span className="ac-btn-label">{t("DSH 设置", "DSH settings")}</span>
                   </button>
                 }
               />
@@ -301,12 +303,12 @@ export const DshTab: React.FC<DshTabProps> = ({
               <div className="spinner" />
               <h3>
                 {dshStatus?.state === "bootstrapping"
-                  ? "正在装配 ohmybeni Profile…"
-                  : "正在启动 DeepSeek Harness…"}
+                  ? t("正在装配 ohmybeni Profile…", "Preparing the ohmybeni profile…")
+                  : t("正在启动 DeepSeek Harness…", "Starting DeepSeek Harness…")}
               </h3>
               <p className="muted">
-                挂载 <code>@ohmybeni/clawspine-beni</code> 与 <code>@ohmybeni/dsh-theme</code>，并桥接{" "}
-                <code className="mono">{dshStatus?.uds_path}</code>。
+                {t("挂载", "Mounting ")} <code>@ohmybeni/clawspine-beni</code> {t("与", " and ")} <code>@ohmybeni/dsh-theme</code>{t("，并桥接", " and connecting ")}{" "}
+                <code className="mono">{dshStatus?.uds_path}</code>{t("。", ".")}
               </p>
               {(dshStatus?.recent_logs ?? []).length > 0 && (
                 <pre className="dsh-logs compact">{dshStatus!.recent_logs.slice(-6).join("\n")}</pre>
@@ -319,16 +321,16 @@ export const DshTab: React.FC<DshTabProps> = ({
               <div className="dsh-empty-icon">
                 <Icon name="cpu" size={22} />
               </div>
-              <h3>DeepSeek Harness · 完整 Agent 工作台</h3>
+              <h3>{t("DeepSeek Harness · 完整 Agent 工作台", "DeepSeek Harness · Agent workspace")}</h3>
               <p className="muted">
-                完整原生 DSH 界面与主页面「Agent 控制台」共享同一个 DSH Host 与会话，并实时跟随 OhMyBeni 明暗主题。
+                {t("完整原生 DSH 界面与主页面「Agent 控制台」共享同一个 DSH Host 与会话，并实时跟随 OhMyBeni 明暗主题。", "The workspace shares its DSH host and sessions with the main agent console and follows the OhMyBeni theme.")}
               </p>
 
               {dshStatus?.last_error && (
                 <div className="notice danger" style={{ textAlign: "left" }}>
                   <div>
-                    <strong>启动失败</strong>
-                    {dshStatus.last_error}
+                    <strong>{t("启动失败", "Startup failed")}</strong>
+                    {displayDaemonError(dshStatus.last_error)}
                   </div>
                 </div>
               )}
@@ -341,18 +343,18 @@ export const DshTab: React.FC<DshTabProps> = ({
                   onClick={() => void handleStart()}
                 >
                   <Icon name="play" size={14} />
-                  {busy ? "启动中…" : "一键启动 DeepSeek Harness"}
+                  {busy ? t("启动中…", "Starting…") : t("一键启动 DeepSeek Harness", "Start DeepSeek Harness")}
                 </button>
                 <button type="button" className="btn btn-subtle" onClick={onOpenDshSettings}>
                   <Icon name="settings" size={14} />
-                  DSH 设置与日志
+                  {t("DSH 设置与日志", "DSH settings and logs")}
                 </button>
               </div>
 
               <div className="sheet-divider" />
 
               <div className="dsh-external-connect">
-                <span className="field-label">或粘贴已运行的 DSH Web 地址直接嵌入</span>
+                <span className="field-label">{t("或粘贴已运行的 DSH Web 地址直接嵌入", "Or enter a running DSH web address to embed it")}</span>
                 <div className="row nowrap">
                   <input
                     type="text"
@@ -371,7 +373,7 @@ export const DshTab: React.FC<DshTabProps> = ({
                     disabled={busy || readOnly || !externalInput.trim()}
                     onClick={() => void handleApplyExternal()}
                   >
-                    嵌入
+                    {t("嵌入", "Embed")}
                   </button>
                 </div>
               </div>
@@ -382,10 +384,10 @@ export const DshTab: React.FC<DshTabProps> = ({
 
       {/* Collapsible Right Live Beni Sidecar (SOARSpaceLab /dsh companion column) */}
       {sidecarOpen && (
-        <aside className="agent-sidecar" aria-label="Beni 实时状态伴随栏">
+        <aside className="agent-sidecar" aria-label={t("Beni 实时状态伴随栏", "Live Beni status")}>
           <div className="agent-sidecar-card">
             <div className="agent-sidecar-card-head">
-              <span className="sub-heading">Beni 实时孪生</span>
+              <span className="sub-heading">{t("Beni 实时孪生", "Live digital twin")}</span>
               <span className="hw-item text-sm">
                 <StatusDot tone={toneForMode(mode)} />
                 <strong>{mode}</strong>
@@ -401,55 +403,55 @@ export const DshTab: React.FC<DshTabProps> = ({
 
           <div className="agent-sidecar-card">
             <div className="agent-sidecar-card-head">
-              <span className="sub-heading">机身遥测与桥接</span>
+              <span className="sub-heading">{t("机身遥测与桥接", "Body telemetry and bridge")}</span>
               <span className="hw-item text-sm muted">
                 <StatusDot tone={udsClients.length > 0 ? "ok" : "neutral"} />
-                {udsClients.length > 0 ? `UDS (${udsClients.length})` : "等待 UDS"}
+                {udsClients.length > 0 ? `UDS (${udsClients.length})` : t("等待 UDS", "Waiting for UDS")}
               </span>
             </div>
             <div className="agent-sidecar-body">
               <div className="dsh-sidecar-metrics">
                 <div>
-                  <span className="text-sm muted">电量</span>
+                  <span className="text-sm muted">{t("电量", "Battery")}</span>
                   <strong>{soc !== null && soc !== undefined ? `${String(soc)}%` : "--"}</strong>
                 </div>
                 <div>
-                  <span className="text-sm muted">前向障碍</span>
+                  <span className="text-sm muted">{t("前向障碍", "Front obstacle")}</span>
                   <strong>{obstacle !== null && obstacle !== undefined ? `${String(obstacle)} cm` : "--"}</strong>
                 </div>
                 <div>
-                  <span className="text-sm muted">眼灯预设</span>
+                  <span className="text-sm muted">{t("眼灯预设", "Eye light preset")}</span>
                   <strong className="mono" style={{ fontSize: 12 }}>
                     {snap.led.preset}
                   </strong>
                 </div>
                 <div>
-                  <span className="text-sm muted">语音播报</span>
-                  <strong>{snap.audio.speaking ? "播报中" : "空闲"}</strong>
+                  <span className="text-sm muted">{t("语音播报", "Speech playback")}</span>
+                  <strong>{snap.audio.speaking ? t("播报中", "Speaking") : t("空闲", "Idle")}</strong>
                 </div>
               </div>
 
               {mode === "PAUSED" && (
                 <div className="notice warn">
                   <div>
-                    <strong>PAUSED 已锁定</strong>
-                    {snap.body_state.pause?.reason ?? "急停"}
+                    <strong>{t("PAUSED 已锁定", "PAUSED · Locked")}</strong>
+                    {snap.body_state.pause?.reason ?? t("急停", "Emergency stop")}
                   </div>
                   <button type="button" className="btn btn-sm btn-ok" onClick={() => void handleResume()}>
-                    解除
+                    {t("解除", "Resume")}
                   </button>
                 </div>
               )}
 
               <div className="field">
-                <span className="field-label">注入模拟儿童语音事件</span>
+                <span className="field-label">{t("注入模拟儿童语音事件", "Inject simulated child speech")}</span>
                 <div className="row nowrap">
                   <input
                     type="text"
                     className="grow"
                     value={quickSpeak}
                     onChange={(e) => setQuickSpeak(e.target.value)}
-                    placeholder="例如：班尼点点头"
+                    placeholder={t("例如：班尼点点头", "For example: Beni, nod your head")}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") void handleQuickUtterance();
                     }}

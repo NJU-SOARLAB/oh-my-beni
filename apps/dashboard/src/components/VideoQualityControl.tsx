@@ -1,21 +1,22 @@
+import { t, fmt } from "../i18n";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { apiRequest, type DashboardSnapshot, type UiRole, type VideoSettingsData } from "../api";
 import { Icon, StatusDot, Toggle } from "./ui";
 
 const BITRATE_PRESETS: Array<{ kbps: number; label: string; sub: string }> = [
-  { kbps: 0, label: "自动最高", sub: "不限速" },
-  { kbps: 1500, label: "1.5M", sub: "弱网流畅" },
-  { kbps: 2500, label: "2.5M", sub: "均衡" },
-  { kbps: 4000, label: "4M", sub: "高清" },
-  { kbps: 6000, label: "6M", sub: "超清" },
-  { kbps: 8000, label: "8M", sub: "极限" },
+  { kbps: 0, label: t("自动最高", "Auto (maximum)"), sub: t("不限速", "Unlimited") },
+  { kbps: 1500, label: "1.5M", sub: t("弱网流畅", "Low bandwidth") },
+  { kbps: 2500, label: "2.5M", sub: t("均衡", "Balanced") },
+  { kbps: 4000, label: "4M", sub: t("高清", "High") },
+  { kbps: 6000, label: "6M", sub: t("超清", "Ultra") },
+  { kbps: 8000, label: "8M", sub: t("极限", "Maximum") },
 ];
 
 const QUALITY_PRESETS: Array<{ value: number; label: string }> = [
-  { value: 78, label: "标准 78%" },
-  { value: 90, label: "高清 90%" },
-  { value: 96, label: "原画 96%" },
+  { value: 78, label: t("标准 78%", "Standard 78%") },
+  { value: 90, label: t("高清 90%", "High 90%") },
+  { value: 96, label: t("原画 96%", "Original 96%") },
 ];
 
 const FPS_PRESETS: Array<{ value: number; label: string }> = [
@@ -163,7 +164,7 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
       }
       notify(okMsg);
     } catch (err) {
-      notify(`图传设置失败: ${(err as Error).message}`);
+      notify(fmt("图传设置失败: {0}", "Video settings failed: {0}", (err as Error).message));
     } finally {
       setBusy(false);
     }
@@ -173,9 +174,9 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
     setBusy(true);
     try {
       await apiRequest("/api/video/keyframe", { method: "POST", role, body: { camera: "main" } });
-      notify("已向机器人请求最新 H.265 关键帧 (PLI)");
+      notify(t("已向机器人请求最新 H.265 关键帧 (PLI)", "Requested a fresh H.265 keyframe (PLI)"));
     } catch (err) {
-      notify(`刷新关键帧失败: ${(err as Error).message}`);
+      notify(fmt("刷新关键帧失败: {0}", "Keyframe request failed: {0}", (err as Error).message));
     } finally {
       setBusy(false);
     }
@@ -188,31 +189,30 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
         <div className="vq-telemetry-row">
           <span className="vq-metric-chip">
             <StatusDot tone={mainKbps > 0 ? (mainLoss > 1.5 ? "warn" : "ok") : "neutral"} />
-            <span>
-              主摄 <strong>{formatMbps(mainKbps)}bps</strong>
+            <span>{t("主摄 ", "Main ")}<strong>{formatMbps(mainKbps)}bps</strong>
               {mainFps > 0 ? ` · ${Math.round(mainFps)}fps` : ""}
             </span>
           </span>
           <span className={`vq-metric-chip ${stereoRunning ? "is-warn" : "is-ok"}`}>
             <StatusDot tone={stereoRunning ? "warn" : "ok"} />
             <span>
-              {stereoRunning ? `双目推流中 ${formatMbps(stereoKbps)}bps` : "双目已关 · 独享主摄"}
+              {stereoRunning ? fmt("双目推流中 {0}bps", "Stereo streaming at {0}bps", formatMbps(stereoKbps)) : t("双目已关 · 独享主摄", "Stereo off · main camera only")}
             </span>
           </span>
         </div>
         <div className="vq-telemetry-sub">
-          {fwRes && <span>固件图传 {fwRes}</span>}
-          {fwBitrate > 0 && <span>默认上限 {formatMbps(fwBitrate)}bps</span>}
-          <span>丢包 {mainLoss.toFixed(1)}%</span>
-          {mainDisc > 0 && <span>断续 {mainDisc}</span>}
+          {fwRes && <span>{t("固件图传 ", "Firmware video ")}{fwRes}</span>}
+          {fwBitrate > 0 && <span>{t("默认上限 ", "Default limit ")}{formatMbps(fwBitrate)}bps</span>}
+          <span>{t("丢包 ", "Loss ")}{mainLoss.toFixed(1)}%</span>
+          {mainDisc > 0 && <span>{t("断续 ", "Gaps ")}{mainDisc}</span>}
         </div>
       </div>
 
       {/* Section 1: Stereo vs Main-only */}
       <div className="vq-section">
         <div className="vq-section-head">
-          <strong>双目流开关</strong>
-          <span className="text-xs muted">关闭双目可把全部带宽和硬解留给主摄</span>
+          <strong>{t("双目流开关", "Stereo stream")}</strong>
+          <span className="text-xs muted">{t("关闭双目可把全部带宽和硬解留给主摄", "Turn off stereo to dedicate bandwidth and hardware decoding to the main camera")}</span>
         </div>
         <div className="vq-seg-row">
           <button
@@ -222,27 +222,27 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
             onClick={() =>
               void applyPatch(
                 { stereo_on_demand: true, stereo_stream_enabled: false },
-                "已关闭双目推流，当前仅保留主摄（无需重连）",
+                t("已关闭双目推流，当前仅保留主摄（无需重连）", "Stereo stopped. Main camera only."),
               )
             }
           >
-            <strong>仅开主摄（推荐）</strong>
-            <span>立即停双目 · 最清晰</span>
+            <strong>{t("仅开主摄（推荐）", "Main only (recommended)")}</strong>
+            <span>{t("立即停双目 · 最清晰", "Stop stereo for best detail")}</span>
           </button>
           <button
             type="button"
             className={`vq-choice ${stereoRunning ? "is-active" : ""}`}
             disabled={busy || (connected && !stereoNegotiated)}
-            title={connected && !stereoNegotiated ? "当前连接未协商双目轨，请先开启下方双目轨并重连" : undefined}
+            title={connected && !stereoNegotiated ? t("当前连接未协商双目轨，请先开启下方双目轨并重连", "Enable the stereo track below and reconnect before starting the stereo stream") : undefined}
             onClick={() =>
               void applyPatch(
                 { stereo_on_demand: false, stereo_stream_enabled: true },
-                "已开启主摄 + 双目双路推流",
+                t("已开启主摄 + 双目双路推流", "Main and stereo streams enabled"),
               )
             }
           >
-            <strong>主摄 + 双目</strong>
-            <span>{connected && !stereoNegotiated ? "需先启用双目轨" : "同时传输双目流"}</span>
+            <strong>{t("主摄 + 双目", "Main + stereo")}</strong>
+            <span>{connected && !stereoNegotiated ? t("需先启用双目轨", "Enable the stereo track first") : t("同时传输双目流", "Stream stereo too")}</span>
           </button>
         </div>
 
@@ -250,15 +250,15 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
           <Toggle
             on={stereoOnDemand}
             disabled={busy}
-            label="切回主摄时自动关闭双目流"
-            title="仅在点击「双目」视图时临时开启双目，切回主摄立即关闭以节省 Wi-Fi 带宽"
+            label={t("切回主摄时自动关闭双目流", "Stop stereo when returning to the main camera")}
+            title={t("仅在点击「双目」视图时临时开启双目，切回主摄立即关闭以节省 Wi-Fi 带宽", "Enable stereo only in the Stereo view to conserve Wi-Fi bandwidth")}
             onToggle={() =>
               void applyPatch(
                 {
                   stereo_on_demand: !stereoOnDemand,
                   ...(!stereoOnDemand ? { stereo_stream_enabled: false } : {}),
                 },
-                !stereoOnDemand ? "已开启按需双目：切回主摄自动停双目" : "已关闭按需双目：双目保持常开",
+                !stereoOnDemand ? t("已开启按需双目：切回主摄自动停双目", "On-demand stereo enabled") : t("已关闭按需双目：双目保持常开", "On-demand stereo off. Stereo stays on."),
               )
             }
           />
@@ -268,14 +268,14 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
           <Toggle
             on={enableStereo}
             disabled={busy}
-            label="建连时协商双目轨 (enable_stereo)"
-            title="彻底关闭后 WebRTC Offer 仅建立单条主摄视频轨（下次连接或点击重连生效）"
+            label={t("建连时协商双目轨 (enable_stereo)", "Negotiate stereo track on connect (enable_stereo)")}
+            title={t("彻底关闭后 WebRTC Offer 仅建立单条主摄视频轨（下次连接或点击重连生效）", "Turn off to offer only the main camera track. Reconnect to apply.")}
             onToggle={() =>
               void applyPatch(
                 { enable_stereo: !enableStereo },
                 !enableStereo
-                  ? "已设为建连时协商双目轨（重连后生效）"
-                  : "已设为建连仅协商单主摄轨（重连后生效）",
+                  ? t("已设为建连时协商双目轨（重连后生效）", "Stereo track will be negotiated on next connection")
+                  : t("已设为建连仅协商单主摄轨（重连后生效）", "Only the main camera track will be negotiated on next connection"),
               )
             }
           />
@@ -285,9 +285,8 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
       {/* Section 2: WebRTC Bitrate */}
       <div className="vq-section">
         <div className="vq-section-head">
-          <strong>WebRTC 目标码率</strong>
-          <span className="text-xs muted">
-            当前：{targetBitrate === 0 ? "自动最高" : `${(targetBitrate / 1000).toFixed(2)} Mbps`}
+          <strong>{t("WebRTC 目标码率", "WebRTC target bitrate")}</strong>
+          <span className="text-xs muted">{t("当前：", "Current: ")}{targetBitrate === 0 ? t("自动最高", "Auto (maximum)") : `${(targetBitrate / 1000).toFixed(2)} Mbps`}
           </span>
         </div>
         <div className="vq-preset-grid">
@@ -303,8 +302,8 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
                   void applyPatch(
                     { video_bitrate_kbps: p.kbps },
                     p.kbps === 0
-                      ? "已切换为自动最高码率（已即时下发 RTCP REMB）"
-                      : `目标码率已设为 ${p.label}bps（已即时下发 RTCP REMB）`,
+                      ? t("已切换为自动最高码率（已即时下发 RTCP REMB）", "Automatic maximum bitrate set (RTCP REMB sent)")
+                      : fmt("目标码率已设为 {0}bps（已即时下发 RTCP REMB）", "Target bitrate set to {0}bps (RTCP REMB sent)", p.label),
                   )
                 }
               >
@@ -323,7 +322,7 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
             step={250}
             value={sliderKbps}
             disabled={busy}
-            aria-label="自定义目标码率 (kbps)"
+            aria-label={t("自定义目标码率 (kbps)", "Custom target bitrate (kbps)")}
             onChange={(e) => {
               setSliderKbps(Number(e.target.value));
               setSliderDirty(true);
@@ -332,7 +331,7 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
               if (sliderDirty) {
                 void applyPatch(
                   { video_bitrate_kbps: sliderKbps },
-                  `目标码率已设为 ${(sliderKbps / 1000).toFixed(2)} Mbps`,
+                  fmt("目标码率已设为 {0} Mbps", "Target bitrate set to {0} Mbps", (sliderKbps / 1000).toFixed(2)),
                 );
               }
             }}
@@ -340,7 +339,7 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
               if (sliderDirty) {
                 void applyPatch(
                   { video_bitrate_kbps: sliderKbps },
-                  `目标码率已设为 ${(sliderKbps / 1000).toFixed(2)} Mbps`,
+                  fmt("目标码率已设为 {0} Mbps", "Target bitrate set to {0} Mbps", (sliderKbps / 1000).toFixed(2)),
                 );
               }
             }}
@@ -348,11 +347,8 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
           <span className="mono text-xs vq-slider-val">{(sliderKbps / 1000).toFixed(2)}M</span>
         </div>
 
-        <div className="text-xs muted vq-hint">
-          说明：Beni 固件通过 WebRTC RTCP REMB 动态调码（机身默认图传上限约{" "}
-          {fwBitrate > 0 ? `${(fwBitrate / 1000).toFixed(1)} Mbps` : "4.0 Mbps"}）。切换目标码率约 2
-          秒内即时生效，无需重连；如需同步写入 SDP 码率声明或切换单/双视频轨，可点击下方重连。
-        </div>
+        <div className="text-xs muted vq-hint">{t("说明：Beni 固件通过 WebRTC RTCP REMB 动态调码（机身默认图传上限约", "Beni adjusts its bitrate through RTCP REMB. The default firmware limit is about ")}{" "}
+          {fwBitrate > 0 ? `${(fwBitrate / 1000).toFixed(1)} Mbps` : "4.0 Mbps"}{t("）。切换目标码率约 2 秒内即时生效，无需重连；如需同步写入 SDP 码率声明或切换单/双视频轨，可点击下方重连。", ". Changes take about two seconds. Reconnect below to update the SDP bitrate or track count.")}</div>
 
         {connected && needsReconnect && (
           <button
@@ -362,21 +358,19 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
             onClick={() =>
               void applyPatch(
                 { reconnect: true },
-                "已按新码率与轨道配置重连机器人并恢复预览",
+                t("已按新码率与轨道配置重连机器人并恢复预览", "Reconnected with the new bitrate and tracks. Preview resumed."),
               )
             }
           >
-            <Icon name="refresh" size={12} />
-            立即重连应用新 SDP 码率 / 轨道配置
-          </button>
+            <Icon name="refresh" size={12} />{t("立即重连应用新 SDP 码率 / 轨道配置", "Reconnect with new SDP bitrate / tracks")}</button>
         )}
       </div>
 
       {/* Section 3: Local JPEG quality & FPS */}
       <div className="vq-section">
         <div className="vq-section-head">
-          <strong>本机渲染清晰度与帧率</strong>
-          <span className="text-xs muted">VideoToolbox / FFmpeg 即时生效</span>
+          <strong>{t("本机渲染清晰度与帧率", "Local image quality and frame rate")}</strong>
+          <span className="text-xs muted">{t("VideoToolbox / FFmpeg 即时生效", "Applies immediately to VideoToolbox / FFmpeg")}</span>
         </div>
         <div className="vq-inline-pills">
           {QUALITY_PRESETS.map((q) => (
@@ -386,7 +380,7 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
               className={`vq-pill-opt ${Math.abs(jpegQuality - q.value) <= 3 ? "is-active" : ""}`}
               disabled={busy}
               onClick={() =>
-                void applyPatch({ video_jpeg_quality: q.value }, `本机渲染画质已设为 ${q.label}`)
+                void applyPatch({ video_jpeg_quality: q.value }, fmt("本机渲染画质已设为 {0}", "Local image quality set to {0}", q.label))
               }
             >
               {q.label}
@@ -401,7 +395,7 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
               className={`vq-pill-opt ${targetFps === f.value ? "is-active" : ""}`}
               disabled={busy}
               onClick={() =>
-                void applyPatch({ video_target_fps: f.value }, `目标渲染帧率已设为 ${f.label}`)
+                void applyPatch({ video_target_fps: f.value }, fmt("目标渲染帧率已设为 {0}", "Target frame rate set to {0}", f.label))
               }
             >
               {f.label}
@@ -417,19 +411,15 @@ export const VideoQualityControlsBody: React.FC<VideoQualityPanelProps> = ({
           className="btn btn-sm btn-subtle"
           disabled={busy || !connected}
           onClick={() => void requestKeyframe()}
-          title="画面偶发发糊或花屏时，立即发送 RTCP PLI 拉取新关键帧"
+          title={t("画面偶发发糊或花屏时，立即发送 RTCP PLI 拉取新关键帧", "Request an RTCP PLI keyframe to clear blurry or corrupted video")}
         >
-          <Icon name="refresh" size={12} />
-          刷新关键帧 (PLI)
-        </button>
+          <Icon name="refresh" size={12} />{t("刷新关键帧 (PLI)", "Request keyframe (PLI)")}</button>
         {onOpenRobotSettings && (
           <button
             type="button"
             className="btn btn-sm btn-ghost"
             onClick={onOpenRobotSettings}
-          >
-            机器人设置
-          </button>
+          >{t("机器人设置", "Robot settings")}</button>
         )}
       </div>
     </div>
@@ -506,20 +496,20 @@ export const VideoQualityPopoverButton: React.FC<
 
   const badgeText = (() => {
     if (variant === "touch" || variant === "hud") {
-      if (stereoRunning) return "双目中";
+      if (stereoRunning) return t("双目中", "Stereo on");
       if (mainKbps > 0) return formatMbps(mainKbps);
-      return "画质";
+      return t("画质", "Quality");
     }
     if (stereoRunning) {
-      return mainKbps > 0 ? `画质 ${formatMbps(mainKbps)} · 双目中` : "画质 · 双目中";
+      return mainKbps > 0 ? fmt("画质 {0} · 双目中", "Quality {0} · stereo on", formatMbps(mainKbps)) : t("画质 · 双目中", "Quality · stereo on");
     }
     if (mainKbps > 0) {
-      return `画质 ${formatMbps(mainKbps)} · 仅主摄`;
+      return fmt("画质 {0} · 仅主摄", "Quality {0} · main only", formatMbps(mainKbps));
     }
     if (targetKbps > 0) {
-      return `画质 ${formatMbps(targetKbps)} · 仅主摄`;
+      return fmt("画质 {0} · 仅主摄", "Quality {0} · main only", formatMbps(targetKbps));
     }
-    return "画质 · 仅主摄";
+    return t("画质 · 仅主摄", "Quality · main only");
   })();
 
   const triggerClass =
@@ -541,7 +531,7 @@ export const VideoQualityPopoverButton: React.FC<
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        title="设置图传码率、本机清晰度/帧率，或一键关闭双目仅开主摄"
+        title={t("设置图传码率、本机清晰度/帧率，或一键关闭双目仅开主摄", "Adjust bitrate, local quality, frame rate or stereo")}
       >
         <Icon name="sliders" size={12} />
         <span>{badgeText}</span>
@@ -555,20 +545,20 @@ export const VideoQualityPopoverButton: React.FC<
             ref={popoverRef}
             className="vq-popover"
             role="dialog"
-            aria-label="图传画质与双目控制"
+            aria-label={t("图传画质与双目控制", "Video quality and stereo")}
             style={{ top: pos.top, left: pos.left }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="vq-popover-head">
               <div className="row" style={{ gap: 6 }}>
                 <Icon name="sliders" size={14} />
-                <strong>图传画质与双目控制</strong>
+                <strong>{t("图传画质与双目控制", "Video quality and stereo")}</strong>
               </div>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={() => setOpen(false)}
-                aria-label="关闭画质面板"
+                aria-label={t("关闭画质面板", "Close quality panel")}
               >
                 <Icon name="close" size={13} />
               </button>

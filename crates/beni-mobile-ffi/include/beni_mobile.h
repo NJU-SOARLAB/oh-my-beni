@@ -85,6 +85,9 @@ char *beni_mobile_dsh_env_json(const BeniMobileHandle *handle);
 /// Heap-allocated JSON array of active ASR hotword / contextual bias strings derived from
 /// `robot_name` (SOUL settings) and user wake words (for Apple Speech `contextualStrings`).
 /// Free with `beni_mobile_free_string`.
+/** BCP 47 locale for the next speech request. The returned string is static. */
+const char *beni_mobile_speech_locale(const BeniMobileHandle *handle);
+
 char *beni_mobile_asr_hints_json(const BeniMobileHandle *handle);
 
 /// Inject a hardware-decoded JPEG frame (from VideoToolbox) back into `VideoDecoderHub`.

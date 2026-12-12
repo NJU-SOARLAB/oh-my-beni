@@ -1,3 +1,5 @@
+import { imuDiagnosis, telemetryLabel } from "../telemetryLabels";
+import { t, fmt } from "../i18n";
 import React, { useEffect, useRef, useState } from "react";
 import {
   apiRequest,
@@ -111,9 +113,9 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
 
     // Subtle shaded frequency bands (Low sway / Mid resonance / High motor)
     const bands = activeSpec?.bands ?? [
-      { label: "低频摆动", min_hz: 0.5, max_hz: 5, rms: 0 },
-      { label: "中频共振", min_hz: 5, max_hz: maxHz >= 30 ? 20 : 15, rms: 0 },
-      { label: maxHz >= 30 ? "高频电机" : "高频抖动", min_hz: maxHz >= 30 ? 20 : 15, max_hz: maxHz, rms: 0 },
+      { label: t("低频摆动", "Low-frequency sway"), min_hz: 0.5, max_hz: 5, rms: 0 },
+      { label: t("中频共振", "Mid-frequency resonance"), min_hz: 5, max_hz: maxHz >= 30 ? 20 : 15, rms: 0 },
+      { label: maxHz >= 30 ? t("高频电机", "High-frequency motor vibration") : t("高频抖动", "High-frequency jitter"), min_hz: maxHz >= 30 ? 20 : 15, max_hz: maxHz, rms: 0 },
     ];
     const bandFills = isDark
       ? ["rgba(56,189,248,0.05)", "rgba(251,191,36,0.05)", "rgba(244,122,82,0.06)"]
@@ -130,7 +132,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
       ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
       ctx.textAlign = "center";
       if (x1 - x0 > 52) {
-        ctx.fillText(b.label, 0.5 * (x0 + x1), padT + 12);
+        ctx.fillText(telemetryLabel(b.label), 0.5 * (x0 + x1), padT + 12);
       }
     });
 
@@ -186,10 +188,10 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
       ctx.textAlign = "center";
       ctx.fillText(
         !connected
-          ? "连接机器人后自动开始 100 Hz / 50 Hz 实时频谱诊断"
+          ? t("连接机器人后自动开始 100 Hz / 50 Hz 实时频谱诊断", "Connect Beni to start live 100 Hz / 50 Hz spectrum analysis")
           : activeChan
-            ? activeChan.diagnosis
-            : "等待传感器批次…",
+            ? imuDiagnosis(activeChan.diagnosis)
+            : t("等待传感器批次…", "Waiting for sensor batches…"),
         padL + plotW * 0.5,
         padT + plotH * 0.54,
       );
@@ -269,27 +271,27 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
           : "neutral";
 
   const healthLabel = !connected
-    ? "离线"
+    ? t("离线", "Offline")
     : !activeChan
-      ? "等待"
+      ? t("等待", "Waiting")
       : activeChan.health === "smooth"
-        ? "平稳"
+        ? t("平稳", "Stable")
         : activeChan.health === "moderate"
-          ? "轻微震动"
+          ? t("轻微震动", "Mild vibration")
           : activeChan.health === "high"
-            ? "震动偏高"
-            : `缓冲 ${activeChan.buffered_samples}/${activeChan.fft_len}`;
+            ? t("震动偏高", "Elevated vibration")
+            : fmt("缓冲 {0}/{1}", "Buffer {0}/{1}", activeChan.buffered_samples, activeChan.fft_len);
 
   const bandMaxRef = signal === "accel" ? 1.5 : 0.6;
 
   return (
     <Sheet
       className="span-12"
-      title="IMU 实时傅里叶变换（FFT）与震动诊断"
+      title={t("IMU 实时傅里叶变换（FFT）与震动诊断", "Live IMU spectrum (FFT) and vibration")}
       subtitle={
         activeChan
-          ? `${activeChan.label} · 实测 ${activeChan.sample_rate_hz.toFixed(1)} Hz（Nyquist ${activeChan.nyquist_hz.toFixed(1)} Hz · Δf ${activeChan.freq_step_hz.toFixed(2)} Hz · Hann 窗 N=${activeChan.fft_len}）`
-          : "守护进程端无损采集 100 Hz 机身 IMU / 50 Hz 云台 IMU，实时分析低频摆动、腿部共振与高频电机抖动"
+          ? fmt("{0} · 实测 {1} Hz（Nyquist {2} Hz · Δf {3} Hz · Hann 窗 N={4}）", "{0} · measured {1} Hz (Nyquist {2} Hz · Δf {3} Hz · Hann window N={4})", telemetryLabel(activeChan.label), activeChan.sample_rate_hz.toFixed(1), activeChan.nyquist_hz.toFixed(1), activeChan.freq_step_hz.toFixed(2), activeChan.fft_len)
+          : t("守护进程端无损采集 100 Hz 机身 IMU / 50 Hz 云台 IMU，实时分析低频摆动、腿部共振与高频电机抖动", "The daemon captures the 100 Hz body IMU and 50 Hz gimbal IMU to analyze sway, leg resonance, and motor vibration.")
       }
       actions={
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -299,22 +301,22 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
           </span>
           <Segmented<ChannelId>
             compact
-            ariaLabel="IMU 通道"
+            ariaLabel={t("IMU 通道", "IMU channel")}
             value={channel}
             onChange={setChannel}
             options={[
-              { value: "body", label: "机身 100Hz" },
-              { value: "gimbal", label: "云台 50Hz" },
+              { value: "body", label: t("机身 100Hz", "Body 100 Hz") },
+              { value: "gimbal", label: t("云台 50Hz", "Gimbal 50 Hz") },
             ]}
           />
           <Segmented<SignalId>
             compact
-            ariaLabel="物理量"
+            ariaLabel={t("物理量", "Measurement")}
             value={signal}
             onChange={setSignal}
             options={[
-              { value: "accel", label: "加速度" },
-              { value: "gyro", label: "角速度" },
+              { value: "accel", label: t("加速度", "Acceleration") },
+              { value: "gyro", label: t("角速度", "Angular velocity") },
             ]}
           />
         </div>
@@ -324,12 +326,11 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
       <div className={`notice ${healthTone === "ok" ? "ok" : ""}`} style={{ marginBottom: 12 }}>
         <div className="row between" style={{ width: "100%", gap: 12, flexWrap: "wrap" }}>
           <div>
-            <strong>{activeChan ? activeChan.diagnosis : "尚未连接机器人"}</strong>
+            <strong>{activeChan ? imuDiagnosis(activeChan.diagnosis) : t("尚未连接机器人", "No robot connected")}</strong>
             {report && (
-              <span className="muted text-sm" style={{ marginLeft: 10 }}>
-                累计批次 {report.batch_count} · 批丢包 {report.batch_drop_count}
+              <span className="muted text-sm" style={{ marginLeft: 10 }}>{t("累计批次 ", "Batches ")}{report.batch_count}{t(" · 批丢包 ", " · Lost batches ")}{report.batch_drop_count}
                 {activeChan
-                  ? ` · 采样间隔中位 ${activeChan.dt_median_ms.toFixed(2)} ms / 最大 ${activeChan.dt_max_ms.toFixed(1)} ms`
+                  ? fmt(" · 采样间隔中位 {0} ms / 最大 {1} ms", " · Sample interval: median {0} ms / max {1} ms", activeChan.dt_median_ms.toFixed(2), activeChan.dt_max_ms.toFixed(1))
                   : ""}
               </span>
             )}
@@ -345,14 +346,14 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
               className={`btn btn-sm ${showAxes ? "btn-subtle" : "btn-ghost"}`}
               onClick={() => setShowAxes((v) => !v)}
             >
-              {showAxes ? "三轴 X/Y/Z 已显" : "仅看合成"}
+              {showAxes ? t("三轴 X/Y/Z 已显", "Showing all three axes (X/Y/Z)") : t("仅看合成", "Magnitude only")}
             </button>
             <button
               type="button"
               className={`btn btn-sm ${peakHold ? "btn-subtle" : "btn-ghost"}`}
               onClick={() => setPeakHold((v) => !v)}
             >
-              {peakHold ? "峰值保持开" : "峰值保持关"}
+              {peakHold ? t("峰值保持开", "Peak hold on") : t("峰值保持关", "Peak hold off")}
             </button>
             <button
               type="button"
@@ -363,9 +364,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
                 void apiRequest("/api/imu/diagnostics/reset", { method: "POST", body: {} }).catch(() => {});
               }}
             >
-              <Icon name="refresh" size={14} />
-              重置缓冲
-            </button>
+              <Icon name="refresh" size={14} />{t("重置缓冲", "Reset buffer")}</button>
           </div>
         </div>
       </div>
@@ -395,7 +394,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
             pointerEvents: "none",
           }}
         >
-          <span style={{ color: "#f59e0b", fontWeight: 600 }}>● 合成幅值 ({activeSpec?.unit ?? "m/s²"})</span>
+          <span style={{ color: "#f59e0b", fontWeight: 600 }}>{t("● 合成幅值 (", "● Magnitude (")}{activeSpec?.unit ?? "m/s²"})</span>
           {showAxes && (
             <>
               <span style={{ color: "#ef4444" }}>— X</span>
@@ -403,7 +402,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
               <span style={{ color: "#3b82f6" }}>— Z</span>
             </>
           )}
-          {peakHold && <span style={{ opacity: 0.7 }}>┄ 峰值保持</span>}
+          {peakHold && <span style={{ opacity: 0.7 }}>{t("┄ 峰值保持", "┄ Peak hold")}</span>}
         </div>
       </div>
 
@@ -416,21 +415,21 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
             style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", marginBottom: 10 }}
           >
             <div className="kv-cell">
-              <div className="kv-k">三轴合成 RMS ({activeSpec.unit})</div>
+              <div className="kv-k">{t("三轴合成 RMS (", "Combined RMS (")}{activeSpec.unit})</div>
               <div className="kv-v mono">{activeSpec.rms_total.toFixed(3)}</div>
             </div>
             <div className="kv-cell">
-              <div className="kv-k">分轴 RMS (X / Y / Z)</div>
+              <div className="kv-k">{t("分轴 RMS (X / Y / Z)", "RMS by axis (X / Y / Z)")}</div>
               <div className="kv-v mono">
                 {activeSpec.rms.map((v) => v.toFixed(2)).join(" / ")}
               </div>
             </div>
             <div className="kv-cell">
-              <div className="kv-k">窗口峰峰值 ({activeSpec.unit})</div>
+              <div className="kv-k">{t("窗口峰峰值 (", "Peak-to-peak (")}{activeSpec.unit})</div>
               <div className="kv-v mono">{activeSpec.peak_to_peak.toFixed(3)}</div>
             </div>
             <div className="kv-cell">
-              <div className="kv-k">波峰因数 (冲击 &gt; 4.5)</div>
+              <div className="kv-k">{t("波峰因数 (冲击 > 4.5)", "Crest factor (impact > 4.5)")}</div>
               <div
                 className="kv-v mono"
                 style={{ color: activeSpec.crest_factor > 4.5 ? "var(--warn)" : undefined }}
@@ -450,7 +449,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
                 <div className="kv-cell" key={b.label}>
                   <div className="row between" style={{ marginBottom: 4 }}>
                     <span className="kv-k">
-                      {b.label} ({b.min_hz}–{b.max_hz} Hz)
+                      {telemetryLabel(b.label)} ({b.min_hz}–{b.max_hz} Hz)
                     </span>
                     <span className="mono text-sm" style={{ fontWeight: 600 }}>
                       {b.rms.toFixed(3)} {activeSpec.unit}
@@ -481,7 +480,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
 
           {activeSpec.peaks.length > 0 && (
             <div className="field">
-              <span className="field-label">主震动峰 Top-{activeSpec.peaks.length}（抛物线子频点插值）</span>
+              <span className="field-label">{t("主震动峰 Top-", "Dominant peaks · Top ")}{activeSpec.peaks.length}{t("（抛物线子频点插值）", " (parabolic interpolation)")}</span>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                 {activeSpec.peaks.map((pk, i) => (
                   <span
@@ -494,7 +493,7 @@ export const ImuFftCard: React.FC<ImuFftCardProps> = ({ connected }) => {
                       background: "var(--surface-2, rgba(0,0,0,0.03))",
                     }}
                   >
-                    #{i + 1} <strong>{pk.freq_hz.toFixed(2)} Hz</strong> · {pk.axis}轴 · {pk.amplitude.toFixed(3)}{" "}
+                    #{i + 1} <strong>{pk.freq_hz.toFixed(2)} Hz</strong> · {pk.axis}{t("轴 · ", " axis · ")}{pk.amplitude.toFixed(3)}{" "}
                     {activeSpec.unit}
                   </span>
                 ))}

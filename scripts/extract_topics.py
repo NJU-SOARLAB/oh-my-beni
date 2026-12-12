@@ -7,6 +7,7 @@ Dashboard Topic Explorer, Mock robot, and test matrix share one single source of
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import re
 import yaml
 
@@ -339,7 +340,6 @@ def parse_hms_codes() -> dict[str, str]:
 
 
 def emit_ts(doc: dict) -> None:
-    import json
 
     ts_out = REPO_ROOT / "packages/protocol-ts/src/generated.ts"
     ts_out.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +383,24 @@ def emit_ts(doc: dict) -> None:
     print(f"Generated {ts_out}")
 
 
+def emit_english_labels() -> None:
+    """Use the paired English SDK references for the dashboard's human-readable labels."""
+    protocol = PROTO_MD.with_name("protocol-reference.en.md").read_text(encoding="utf-8")
+    topics = dict(re.findall(r"^### `(/[^`]+)`[ \t]+(.+)$", protocol, flags=re.M))
+    # Four additional topics come from section 4.1.2 of the user guide.
+    topics.update({
+        "/cmd/parameter/query_req": "Query manual control parameters (user guide §4.1.2; firmware support requires verification)",
+        "/cmd/parameter/query_rsp": "Manual control parameter query response",
+        "/cmd/parameter/update_req": "Update persistent manual control parameters (maximum speed up to 8 m/s; use with care)",
+        "/cmd/parameter/update_rsp": "Manual control parameter update response",
+    })
+    hms = HMS_MD.with_name("hms-fault-codes.en.md").read_text(encoding="utf-8")
+    faults = dict(re.findall(r"^\| (0x[0-9A-Fa-f]+) \| (.+?) \|$", hms, flags=re.M))
+    labels = {"topics": topics, "faults": faults}
+    path = REPO_ROOT / "apps/dashboard/src/registry.en.json"
+    path.write_text(json.dumps(labels, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     topics, composites = parse_protocol_reference()
     hms_codes = parse_hms_codes()
@@ -401,6 +419,7 @@ def main() -> None:
     )
     print(f"Generated {OUT_YAML}: {len(topics)} topics, {len(composites)} composites, {len(hms_codes)} HMS fault codes")
     emit_ts(doc)
+    emit_english_labels()
 
 
 if __name__ == "__main__":

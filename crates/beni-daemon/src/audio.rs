@@ -4,7 +4,7 @@
 //! - Offline macOS `say` TTS fallback + OpenAI-compatible HTTP TTS + 1 kHz calibration tone
 //! - Streaming `SpeechChannel` sentence chunker + instant barge-in cancellation returning `spokenText`!
 
-use crate::omni_realtime::{OmniRealtimeManager, SynthesizedTts};
+use crate::omni_realtime::{ConversationLanguage, OmniRealtimeManager, SynthesizedTts};
 #[cfg(any(feature = "desktop-tts", feature = "ffmpeg-video"))]
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
@@ -115,6 +115,7 @@ pub struct TtsConfig {
     /// "auto" (http if configured -> edge-tts -> macos_say -> tone), "macos_say", "edge_tts", "http", "tone"
     pub provider: String,
     pub macos_voice: String,
+    pub language: ConversationLanguage,
     pub edge_voice: String,
     pub http_url: Option<String>,
     pub http_api_key: Option<String>,
@@ -128,6 +129,7 @@ impl Default for TtsConfig {
     fn default() -> Self {
         Self {
             provider: std::env::var("BENI_TTS_PROVIDER").unwrap_or_else(|_| "auto".into()),
+            language: ConversationLanguage::Zh,
             macos_voice: std::env::var("BENI_MACOS_VOICE").unwrap_or_else(|_| "Tingting".into()),
             edge_voice: std::env::var("BENI_EDGE_VOICE").unwrap_or_else(|_| "zh-CN-XiaoxiaoNeural".into()),
             http_url: std::env::var("BENI_TTS_URL").ok(),
@@ -227,7 +229,7 @@ pub async fn synthesize_text_to_pcm(text: &str, cfg: &TtsConfig) -> Result<(Vec<
     // 3. Linux offline `espeak-ng` -> ffmpeg 48kHz mono s16le
     #[cfg(all(target_os = "linux", feature = "desktop-tts"))]
     if provider == "espeak" || provider == "system" || provider == "auto" {
-        if let Ok(pcm) = synthesize_espeak(clean).await {
+        if let Ok(pcm) = synthesize_espeak(clean, cfg.language).await {
             return Ok((pcm, "espeak-ng".into()));
         }
     }
@@ -284,9 +286,9 @@ async fn synthesize_macos_say(text: &str, voice: &str) -> Result<Vec<i16>> {
 }
 
 #[cfg(all(target_os = "linux", feature = "desktop-tts"))]
-async fn synthesize_espeak(text: &str) -> Result<Vec<i16>> {
+async fn synthesize_espeak(text: &str, language: ConversationLanguage) -> Result<Vec<i16>> {
     let output = Command::new("espeak-ng")
-        .args(["-v", "zh", "--stdout", text])
+        .args(["-v", language.code(), "--stdout", text])
         .output()
         .await?;
     if !output.status.success() {
@@ -1380,6 +1382,19 @@ impl AudioEngine {
         }
     }
 
+    async fn local_speech_config(&self, voice_hint: Option<&str>) -> TtsConfig {
+        let mut config = self.config.read().await.clone();
+        if let Some(omni) = self.omni.read().await.as_ref() {
+            config.language = omni.conversation_language().await;
+        }
+        if config.language == ConversationLanguage::En {
+            config.macos_voice = std::env::var("BENI_MACOS_ENGLISH_VOICE").unwrap_or_else(|_| "Samantha".into());
+        } else if let Some(voice) = voice_hint {
+            config.macos_voice = voice.to_string();
+        }
+        config
+    }
+
     /// Synthesize text strictly via platform-native offline TTS (Apple Gryphon Neural on macOS/iOS App,
     /// macOS `say` / Linux `espeak-ng` on CLI, or deterministic tone in headless test environments).
     pub async fn synthesize_system_only(
@@ -1404,10 +1419,7 @@ impl AudioEngine {
             };
             return Ok((pcm, voice_label));
         }
-        let mut cfg = self.config.read().await.clone();
-        if let Some(h) = hint {
-            cfg.macos_voice = h.to_string();
-        }
+        let mut cfg = self.local_speech_config(hint).await;
         #[cfg(all(target_os = "macos", feature = "desktop-tts"))]
         {
             cfg.provider = "macos_say".into();
@@ -1453,13 +1465,10 @@ impl AudioEngine {
         on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
         epoch: u64,
     ) -> Result<(String, bool)> {
-        let mut cfg = self.config.read().await.clone();
+        let hint = voice_hint.map(str::trim).filter(|s| !s.is_empty());
+        let mut cfg = self.local_speech_config(hint).await;
         if let Some(p) = provider_override.map(str::trim).filter(|s| !s.is_empty()) {
             cfg.provider = p.to_string();
-        }
-        let hint = voice_hint.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(h) = hint {
-            cfg.macos_voice = h.to_string();
         }
         let sys_tts = self.system_tts.read().await.clone();
         let prefer_sys = self.use_system_tts() || cfg.provider == "system";

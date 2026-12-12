@@ -1,0 +1,3 @@
+"NSLocalNetworkUsageDescription" = "OhMyBeni connects to your Beni robot, bridges ROS 2 devices, and shares the dashboard with iPhones and iPads on your local network.";
+"NSMicrophoneUsageDescription" = "OhMyBeni uses the microphone for push-to-talk, hands-free wake words, and voice conversations with Beni.";
+"NSSpeechRecognitionUsageDescription" = "OhMyBeni uses on-device speech recognition to transcribe your voice commands.";

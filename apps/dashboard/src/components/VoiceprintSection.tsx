@@ -1,3 +1,4 @@
+import { t, fmt } from "../i18n";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   deleteVoiceSpeaker,
@@ -19,19 +20,24 @@ import { openAudioInputStream } from "../hooks/audioInput";
 const TARGET_SAMPLE_RATE = 16_000;
 
 const ROLE_OPTIONS = ["家长", "孩子", "家人"] as const;
+const roleLabels: Record<string, string> = {
+  家长: t("家长", "Parent"),
+  孩子: t("孩子", "Child"),
+  家人: t("家人", "Family member"),
+};
 
 const ENROLL_PROMPTS = [
-  "班尼，今天天气怎么样，我们一起去客厅玩吧。",
-  "Hey Beni，往前走半米，然后转过来看看我。",
-  "你好班尼，现在几点了，给我讲个小故事吧。",
-  "班尼，把眼灯调成暖黄色，然后站起来看看前面。",
-  "班尼，客厅里人有点多，记得只听我们家里人的话。",
+  t("班尼，今天天气怎么样，我们一起去客厅玩吧。", "Beni, what's the weather like today? Let’s play in the living room."),
+  t("Hey Beni，往前走半米，然后转过来看看我。", "Hey Beni, move forward half a meter, then turn around and look at me."),
+  t("你好班尼，现在几点了，给我讲个小故事吧。", "Hello Beni, what time is it? Tell me a short story."),
+  t("班尼，把眼灯调成暖黄色，然后站起来看看前面。", "Beni, set your eye lights to warm yellow, then stand up and look ahead."),
+  t("班尼，客厅里人有点多，记得只听我们家里人的话。", "Beni, there are several people in the living room. Only listen to our family."),
 ];
 
 const MODE_DESC: Record<VoiceprintMode, string> = {
-  off: "不区分说话人。",
-  tag_only: "识别说话人身份，不拦截陌生人。",
-  whitelist: "仅响应已录入的家庭成员。",
+  off: t("不区分说话人。", "Do not distinguish between speakers."),
+  tag_only: t("识别说话人身份，不拦截陌生人。", "Identify speakers and allow unrecognized voices."),
+  whitelist: t("仅响应已录入的家庭成员。", "Respond only to enrolled family members."),
 };
 
 interface RecordedClip {
@@ -53,7 +59,7 @@ async function recordVoiceprintClip(opts: {
   const silenceStopMs = opts.silenceStopMs ?? 650;
 
   if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("当前浏览器或环境不支持麦克风录音");
+    throw new Error(t("当前浏览器或环境不支持麦克风录音", "This browser or environment does not support microphone recording"));
   }
   const { stream } = await openAudioInputStream({
     echoCancellation: true,
@@ -205,7 +211,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       setStatus(data);
       setThresholdDraft(data.threshold);
     } catch (e) {
-      notify(`加载声纹配置失败: ${(e as Error).message}`);
+      notify(fmt("加载声纹配置失败: {0}", "Could not load voiceprint settings: {0}", (e as Error).message));
     } finally {
       setLoading(false);
     }
@@ -236,14 +242,14 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       if (patch.mode !== undefined) {
         const label =
           patch.mode === "whitelist"
-            ? "已切换为严格家庭白名单模式"
+            ? t("已切换为严格家庭白名单模式", "Switched to family-only mode")
             : patch.mode === "tag_only"
-              ? "已切换为说话人身份标注模式"
-              : "已关闭声纹过滤";
+              ? t("已切换为说话人身份标注模式", "Switched to speaker identification")
+              : t("已关闭声纹过滤", "Voiceprint filtering disabled");
         notify(label);
       }
     } catch (e) {
-      notify(`更新声纹设置失败: ${(e as Error).message}`);
+      notify(fmt("更新声纹设置失败: {0}", "Could not update voiceprint settings: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -259,8 +265,8 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
     if (!targetMemberId && !cleanName) {
       setEnrollNotice({
         tone: "warn",
-        title: "请先输入成员昵称",
-        detail: "例如「爸爸」「妈妈」「宝宝」，再点击录制语音样本。",
+        title: t("请先输入成员昵称", "Enter a member nickname first"),
+        detail: t("例如「爸爸」「妈妈」「宝宝」，再点击录制语音样本。", "For example, enter “Dad”, “Mom”, or a child's name, then record a sample."),
       });
       return;
     }
@@ -285,7 +291,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
           stopSignalRef: stopRecRef,
         });
         if (clip.durationMs < 550) {
-          throw new Error("录音时间过短，请清晰朗读完整一句（约 2～3 秒）");
+          throw new Error(t("录音时间过短，请清晰朗读完整一句（约 2～3 秒）", "Recording too short. Read one full sentence clearly (about 2–3 seconds)."));
         }
         pcmBuffer = clip.pcm16k.buffer as ArrayBuffer;
       }
@@ -308,19 +314,19 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
 
       const moreHint =
         outcome.recommended_more_samples > 0
-          ? `建议再录 ${outcome.recommended_more_samples} 句不同语句，抗噪和识别更稳。`
-          : "已达到推荐样本数，现在可点击下方「实时声纹测试」验证效果！";
+          ? fmt("建议再录 {0} 句不同语句，抗噪和识别更稳。", "Record another {0} different sentences for more reliable recognition in noise.", outcome.recommended_more_samples)
+          : t("已达到推荐样本数，现在可点击下方「实时声纹测试」验证效果！", "You have enough samples. Choose Live voiceprint test to check the result.");
       setEnrollNotice({
         tone: outcome.quality_score >= 65 ? "ok" : "warn",
-        title: `已录入「${outcome.member.name}」第 ${outcome.sample_count} 句声纹（音质 ${outcome.quality_score} 分）`,
-        detail: `有效人声 ${(outcome.voiced_ms / 1000).toFixed(1)}s · 基频 ~${Math.round(outcome.estimated_f0_hz)} Hz · ${moreHint}`,
+        title: fmt("已录入「{0}」第 {1} 句声纹（音质 {2} 分）", "Recorded “{0}”, sample {1} (quality {2} points)", outcome.member.name, outcome.sample_count, outcome.quality_score),
+        detail: fmt("有效人声 {0}s · 基频 ~{1} Hz · {2}", "Voiced audio: {0}s · Fundamental frequency ~{1} Hz · {2}", (outcome.voiced_ms / 1000).toFixed(1), Math.round(outcome.estimated_f0_hz), moreHint),
       });
-      notify(`声纹样本已保存：「${outcome.member.name}」(${outcome.sample_count} 句)`);
+      notify(fmt("声纹样本已保存：「{0}」({1} 句)", "Saved voiceprint sample for “{0}” ({1} samples)", outcome.member.name, outcome.sample_count));
     } catch (e) {
       const msg = (e as Error).message;
       setEnrollNotice({
         tone: "danger",
-        title: "录制或录入未成功",
+        title: t("录制或录入未成功", "Could not record or enroll sample"),
         detail: msg,
       });
     } finally {
@@ -337,7 +343,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       return;
     }
     if (!status || status.member_count === 0) {
-      notify("请先录入至少 1 位家庭成员声纹再进行测试");
+      notify(t("请先录入至少 1 位家庭成员声纹再进行测试", "Enroll at least one family member before testing"));
       return;
     }
 
@@ -359,7 +365,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
           stopSignalRef: stopRecRef,
         });
         if (clip.durationMs < 450) {
-          throw new Error("测试录音过短，请说一句完整的话（约 1.5～2.5 秒）");
+          throw new Error(t("测试录音过短，请说一句完整的话（约 1.5～2.5 秒）", "Test recording too short. Say one complete sentence (about 1.5–2.5 seconds)."));
         }
         pcmBuffer = clip.pcm16k.buffer as ArrayBuffer;
       }
@@ -368,7 +374,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       setVerifyResult(res.data);
       setStatus(res.status);
     } catch (e) {
-      notify(`实时声纹测试失败: ${(e as Error).message}`);
+      notify(fmt("实时声纹测试失败: {0}", "Live voiceprint test failed: {0}", (e as Error).message));
     } finally {
       setRecordingMode("idle");
       setLiveLevel(0);
@@ -389,9 +395,9 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       if (editingId === m.id) {
         setEditingId(null);
       }
-      notify(`已删除成员声纹：「${m.name}」`);
+      notify(fmt("已删除成员声纹：「{0}」", "Deleted voiceprint for “{0}”", m.name));
     } catch (e) {
-      notify(`删除成员失败: ${(e as Error).message}`);
+      notify(fmt("删除成员失败: {0}", "Could not delete member: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -408,9 +414,9 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
         setMemberRoleDraft(editRole);
       }
       setEditingId(null);
-      notify(`已更新成员信息：「${editName.trim()}」`);
+      notify(fmt("已更新成员信息：「{0}」", "Updated member “{0}”", editName.trim()));
     } catch (e) {
-      notify(`更新成员失败: ${(e as Error).message}`);
+      notify(fmt("更新成员失败: {0}", "Could not update member: {0}", (e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -436,17 +442,17 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                   : "neutral"
             }
           />
-          <strong>家庭成员声纹</strong>
-          <span className="vp-pill mono">离线 · 零费用</span>
+          <strong>{t("家庭成员声纹", "Family voiceprints")}</strong>
+          <span className="vp-pill mono">{t("离线 · 零费用", "Offline · Free")}</span>
         </div>
         <div className="row" style={{ gap: 6 }}>
-          <span className="text-xs muted mono">{members.length} 位已录入</span>
+          <span className="text-xs muted mono">{members.length}{t(" 位已录入", "  enrolled")}</span>
           <button
             type="button"
             className="btn btn-sm btn-ghost"
             disabled={loading || recordingMode !== "idle"}
             onClick={() => void refresh()}
-            title="刷新声纹状态"
+            title={t("刷新声纹状态", "Refresh voiceprint status")}
           >
             <Icon name="refresh" size={12} />
           </button>
@@ -456,16 +462,16 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       {/* Mode Selector */}
       <div className="field" style={{ gap: 6 }}>
         <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
-          <span className="field-label">门控模式</span>
+          <span className="field-label">{t("门控模式", "Filtering mode")}</span>
           <Segmented<VoiceprintMode>
             compact
-            ariaLabel="声纹白名单模式"
+            ariaLabel={t("声纹白名单模式", "Voiceprint allowlist mode")}
             value={mode}
             onChange={(next) => void handleConfigPatch({ mode: next })}
             options={[
-              { value: "off", label: "关闭" },
-              { value: "tag_only", label: "仅标注身份" },
-              { value: "whitelist", label: "仅家庭白名单" },
+              { value: "off", label: t("关闭", "Off") },
+              { value: "tag_only", label: t("仅标注身份", "Identify only") },
+              { value: "whitelist", label: t("仅家庭白名单", "Family members only") },
             ]}
           />
         </div>
@@ -477,9 +483,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       {mode === "whitelist" && members.length === 0 && (
         <div className="notice warn" style={{ padding: "8px 10px" }}>
           <div>
-            <strong>尚未录入成员（暂不拦截）</strong>
-            录入至少 1 位后自动生效。
-          </div>
+            <strong>{t("尚未录入成员（暂不拦截）", "No enrolled members (filtering inactive)")}</strong>{t("录入至少 1 位后自动生效。", "Filtering starts after you enroll one member.")}</div>
         </div>
       )}
 
@@ -487,16 +491,16 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
       <div className="vp-controls-grid">
         <div className="field" style={{ gap: 5 }}>
           <div className="row between" style={{ gap: 6, flexWrap: "wrap" }}>
-            <span className="field-label">匹配阈值</span>
+            <span className="field-label">{t("匹配阈值", "Match threshold")}</span>
             <div className="row" style={{ gap: 4 }}>
               <span className="text-xs mono" style={{ fontWeight: 700, color: "var(--accent)" }}>
                 {Math.round(thresholdDraft * 100)}%
               </span>
               {(
                 [
-                  { v: 0.7, label: "宽松" },
-                  { v: 0.76, label: "推荐" },
-                  { v: 0.82, label: "严格" },
+                  { v: 0.7, label: t("宽松", "Lenient") },
+                  { v: 0.76, label: t("推荐", "Recommended") },
+                  { v: 0.82, label: t("严格", "Strict") },
                 ] as const
               ).map((p) => (
                 <button
@@ -516,7 +520,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
           </div>
           <input
             type="range"
-            aria-label="声纹匹配相似度阈值"
+            aria-label={t("声纹匹配相似度阈值", "Voiceprint similarity threshold")}
             min={0.5}
             max={0.92}
             step={0.01}
@@ -548,8 +552,8 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
           <Toggle
             on={fastStopExempt}
             disabled={readOnly || busy}
-            label="紧急停下豁免（任何人喊「停下」均生效）"
-            title="白名单模式下，非成员喊「停下 / 别动」仍可急停"
+            label={t("紧急停下豁免（任何人喊「停下」均生效）", "Allow anyone to issue an emergency stop")}
+            title={t("白名单模式下，非成员喊「停下 / 别动」仍可急停", "Even in family-only mode, an unrecognized speaker can issue a stop command")}
             onToggle={() => void handleConfigPatch({ fast_stop_exempt: !fastStopExempt })}
           />
         </div>
@@ -580,7 +584,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                           if (e.key === "Escape") setEditingId(null);
                         }}
                         style={{ width: 110, height: 28, padding: "0 8px", fontSize: 12 }}
-                        placeholder="成员昵称"
+                        placeholder={t("成员昵称", "Member nickname")}
                       />
                       <select
                         value={editRole}
@@ -589,7 +593,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                       >
                         {ROLE_OPTIONS.map((r) => (
                           <option key={r} value={r}>
-                            {r}
+                            {roleLabels[r]}
                           </option>
                         ))}
                       </select>
@@ -598,27 +602,22 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                         className="btn btn-sm btn-primary"
                         disabled={busy || !editName.trim()}
                         onClick={() => void handleSaveRename(m.id)}
-                      >
-                        保存
-                      </button>
+                      >{t("保存", "Save")}</button>
                       <button
                         type="button"
                         className="btn btn-sm btn-ghost"
                         onClick={() => setEditingId(null)}
-                      >
-                        取消
-                      </button>
+                      >{t("取消", "Cancel")}</button>
                     </div>
                   ) : (
                     <>
                       <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                         <strong>{m.name}</strong>
-                        <span className="vp-role-tag">{m.role}</span>
+                        <span className="vp-role-tag">{roleLabels[m.role] ?? m.role}</span>
                         <span className={`vp-sample-tag ${sampleTone} mono`}>
-                          {m.sample_count}/5 句
-                        </span>
+                          {m.sample_count}{t("/5 句", "/5 samples")}</span>
                         <span className="text-xs muted mono">~{Math.round(m.median_f0_hz)} Hz</span>
-                        <span className="text-xs muted mono">音质 {m.avg_quality}</span>
+                        <span className="text-xs muted mono">{t("音质 ", "Quality ")}{m.avg_quality}</span>
                       </div>
                     </>
                   )}
@@ -636,9 +635,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                         setMemberRoleDraft(m.role);
                       }}
                     >
-                      <Icon name="mic" size={12} />
-                      补录
-                    </button>
+                      <Icon name="mic" size={12} />{t("补录", "Add sample")}</button>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
@@ -648,19 +645,15 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                         setEditName(m.name);
                         setEditRole(m.role);
                       }}
-                    >
-                      改名
-                    </button>
+                    >{t("改名", "Rename")}</button>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
                       style={{ color: "var(--danger)" }}
                       disabled={recordingMode !== "idle" || busy}
                       onClick={() => void handleDeleteMember(m)}
-                      aria-label={`删除 ${m.name}`}
-                    >
-                      删除
-                    </button>
+                      aria-label={fmt("删除 {0}", "Delete {0}", m.name)}
+                    >{t("删除", "Delete")}</button>
                   </div>
                 )}
               </div>
@@ -676,8 +669,8 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
             <Icon name="mic" size={14} />
             <strong>
               {activeTarget
-                ? `为「${activeTarget.name}」补录（已录 ${activeTarget.sample_count} 句）`
-                : "录入成员声纹（建议 3 句）"}
+                ? fmt("为「{0}」补录（已录 {1} 句）", "Add a sample for “{0}” (recorded {1} samples)", activeTarget.name, activeTarget.sample_count)
+                : t("录入成员声纹（建议 3 句）", "Enroll a voiceprint (3 samples recommended)")}
             </strong>
           </div>
           {activeTarget && (
@@ -691,9 +684,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                 setMemberRoleDraft("家长");
                 setEnrollNotice(null);
               }}
-            >
-              + 改为新增成员
-            </button>
+            >{t("+ 改为新增成员", "+ Add a new member instead")}</button>
           )}
         </div>
 
@@ -704,19 +695,19 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
             disabled={readOnly || recordingMode !== "idle" || Boolean(activeTarget)}
             value={memberNameDraft}
             onChange={(e) => setMemberNameDraft(e.target.value)}
-            placeholder="成员昵称（如 爸爸 / 妈妈 / 宝宝）"
+            placeholder={t("成员昵称（如 爸爸 / 妈妈 / 宝宝）", "Member nickname (for example, Mom or Dad)")}
             className="grow"
           />
           <div className="row" style={{ gap: 4, flex: "none" }}>
             {ROLE_OPTIONS.map((r) => (
               <button
-                key={r}
+                key={roleLabels[r]}
                 type="button"
                 disabled={readOnly || recordingMode !== "idle"}
                 className={`option-pill compact-pill ${memberRoleDraft === r ? "selected" : ""}`}
                 onClick={() => setMemberRoleDraft(r)}
               >
-                {r}
+                {roleLabels[r]}
               </button>
             ))}
           </div>
@@ -724,17 +715,14 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
 
         <div className="vp-prompt-box">
           <div className="row between" style={{ gap: 8 }}>
-            <span className="text-xs muted">
-              朗读例句（{promptIdx + 1}/{ENROLL_PROMPTS.length}）
+            <span className="text-xs muted">{t("朗读例句（", "Read aloud (")}{promptIdx + 1}/{ENROLL_PROMPTS.length}）
             </span>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
               disabled={recordingMode !== "idle"}
               onClick={() => setPromptIdx((i) => (i + 1) % ENROLL_PROMPTS.length)}
-            >
-              换一句
-            </button>
+            >{t("换一句", "Next sentence")}</button>
           </div>
           <div className="vp-prompt-text">「{ENROLL_PROMPTS[promptIdx]}」</div>
         </div>
@@ -749,10 +737,10 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
             >
               <Icon name={recordingMode === "enroll" ? "stop" : "mic"} size={13} />
               {recordingMode === "enroll"
-                ? `录音中 ${(elapsedMs / 1000).toFixed(1)}s（点此结束）`
+                ? fmt("录音中 {0}s（点此结束）", "Recording: {0}s (click to finish)", (elapsedMs / 1000).toFixed(1))
                 : activeTarget
-                  ? "补录 1 句样本"
-                  : "开始录一句 (约 3 秒)"}
+                  ? t("补录 1 句样本", "Record one more sample")
+                  : t("开始录一句 (约 3 秒)", "Record a sentence (about 3 seconds)")}
             </button>
 
             <button
@@ -763,11 +751,11 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
             >
               <Icon name={recordingMode === "verify" ? "stop" : "shield"} size={13} />
               {recordingMode === "verify"
-                ? `测试收音中 ${(elapsedMs / 1000).toFixed(1)}s…`
-                : "实时声纹测试"}
+                ? fmt("测试收音中 {0}s…", "Listening for test: {0}s…", (elapsedMs / 1000).toFixed(1))
+                : t("实时声纹测试", "Live voiceprint test")}
             </button>
           </div>
-          <span className="text-xs muted">仅存本机，不上传云端</span>
+          <span className="text-xs muted">{t("仅存本机，不上传云端", "Stored locally only")}</span>
         </div>
 
         {recordingMode !== "idle" && (
@@ -775,8 +763,8 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
             <StatusDot tone="accent" />
             <span className="text-sm">
               {recordingMode === "enroll"
-                ? "请按平时语速清晰朗读（说完停顿自动结束）…"
-                : "请任意说一句日常指令进行声纹命中自测…"}
+                ? t("请按平时语速清晰朗读（说完停顿自动结束）…", "Read clearly at your normal pace. Pause to finish…")
+                : t("请任意说一句日常指令进行声纹命中自测…", "Say an everyday command to test voiceprint recognition…")}
             </span>
             <span className="hf-meter wide" style={{ color: "var(--accent)" }} aria-hidden="true">
               <span
@@ -804,12 +792,11 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                 <StatusDot tone={verifyResult.matched ? "ok" : "warn"} />
                 <strong>
                   {verifyResult.matched && verifyResult.speaker_name
-                    ? `命中成员：${verifyResult.speaker_name}${verifyResult.speaker_role ? `（${verifyResult.speaker_role}）` : ""}`
-                    : "未命中白名单成员（陌生人声 / 置信度不足）"}
+                    ? fmt("命中成员：{0}{1}", "Member matched: {0}{1}", verifyResult.speaker_name, verifyResult.speaker_role ? fmt("（{0}）", " ({0})", roleLabels[verifyResult.speaker_role] ?? verifyResult.speaker_role) : "")
+                    : t("未命中白名单成员（陌生人声 / 置信度不足）", "No family match (unknown speaker or low confidence)")}
                 </strong>
               </div>
-              <span className="text-xs mono muted">
-                相似度 {Math.round(verifyResult.score * 100)}% / 阈值 {Math.round(verifyResult.threshold * 100)}% ·{" "}
+              <span className="text-xs mono muted">{t("相似度 ", "Similarity ")}{Math.round(verifyResult.score * 100)}{t("% / 阈值 ", "% / threshold ")}{Math.round(verifyResult.threshold * 100)}% ·{" "}
                 {verifyResult.latency_ms.toFixed(1)} ms
               </span>
             </div>
@@ -821,7 +808,7 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
               <div
                 className="vp-score-thresh"
                 style={{ left: `${Math.min(100, Math.round(verifyResult.threshold * 100))}%` }}
-                title={`当前阈值 ${Math.round(verifyResult.threshold * 100)}%`}
+                title={fmt("当前阈值 {0}%", "Current threshold: {0}%", Math.round(verifyResult.threshold * 100))}
               />
             </div>
             {verifyResult.candidates.length > 0 && (
@@ -849,13 +836,11 @@ export const VoiceprintSection: React.FC<VoiceprintSectionProps> = ({ role, demo
                   : "neutral"
             }
           />
-          <span>
-            最近{status.last_match.source === "verify" ? "自测" : "实时"}声纹：
-            {status.last_match.matched && status.last_match.speaker_name
-              ? `命中「${status.last_match.speaker_name}」`
+          <span>{t("最近", "Latest")}{status.last_match.source === "verify" ? t("自测", "Self-test") : t("实时", "Live")}{t("声纹：", "Voiceprint: ")}{status.last_match.matched && status.last_match.speaker_name
+              ? fmt("命中「{0}」", "Matched “{0}”", status.last_match.speaker_name)
               : status.last_match.blocked
-                ? "已拦截非白名单人声"
-                : "未命中已录成员"}
+                ? t("已拦截非白名单人声", "Blocked a voice outside the allowlist")
+                : t("未命中已录成员", "No enrolled member matched")}
             {" · "}
             <span className="mono">
               {Math.round(status.last_match.score * 100)}% / {Math.round(status.last_match.threshold * 100)}% ·{" "}

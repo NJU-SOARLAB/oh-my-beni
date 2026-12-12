@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -857,36 +858,34 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
   const sched = snap.topics["device/status/scheduler/status"]?.data ?? {};
   const isLocked = Number(sched.is_locked ?? snap.joystick.islock ?? 1) === 1;
   const odom = snap.odometry;
-  const odomNote = odom?.slip_detected ? "打滑" : odom?.stationary ? "静止校准" : odom ? "追踪中" : null;
+  const odomNote = odom?.slip_detected ? t("打滑", "Slipping") : odom?.stationary ? t("静止校准", "Stationary calibration") : odom ? t("追踪中", "Tracking") : null;
 
   const stageTitle = connected
-    ? "拖拽旋转 · 右键平移 · 滚轮缩放（最远 20m 全景）· 点击头部或耳朵互动"
-    : "拖拽旋转 · 滚轮缩放（未连接机器人，静止离线模型）";
+    ? t("拖拽旋转 · 右键平移 · 滚轮缩放（最远 20m 全景）· 点击头部或耳朵互动", "Drag to rotate, right-drag to pan, scroll to zoom (up to 20 m). Click the head or ears to interact.")
+    : t("拖拽旋转 · 滚轮缩放（未连接机器人，静止离线模型）", "Drag to rotate and scroll to zoom. Robot offline.");
 
   if (compact) {
     return (
       <div
         className={`studio-stage studio-compact ${fill ? "studio-fill" : ""}`}
         style={fill ? undefined : { height }}
-        title={connected ? "拖拽旋转 · 点击头部或耳朵互动" : "未连接机器人 · 静止离线模型"}
+        title={connected ? t("拖拽旋转 · 点击头部或耳朵互动", "Drag to rotate. Click the head or ears to interact.") : t("未连接机器人 · 静止离线模型", "Robot offline · static model")}
       >
         <div ref={hostRef} className="studio-canvas" />
         {webglUnavailable && (
-          <div className="tile-cam-empty" style={{ color: "var(--text-subtle)", fontSize: 12 }}>
-            3D WebGL 暂不可用
-          </div>
+          <div className="tile-cam-empty" style={{ color: "var(--text-subtle)", fontSize: 12 }}>{t("3D WebGL 暂不可用", "3D WebGL unavailable")}</div>
         )}
         <span className="studio-compact-tag">
           <span className={`status-dot ${connected ? "ok" : "neutral"}`} aria-hidden="true" />
-          {connected ? (isLocked ? "数字孪生 · 收纳" : "数字孪生 · 站立") : "数字孪生 · 离线"}
+          {connected ? (isLocked ? t("数字孪生 · 收纳", "Digital twin · folded") : t("数字孪生 · 站立", "Digital twin · standing")) : t("数字孪生 · 离线", "Digital twin · offline")}
         </span>
         {onExpand && (
           <button
             type="button"
             className="tile-expand"
             onClick={onExpand}
-            title="在主舞台放大 3D 机身"
-            aria-label="在主舞台放大 3D 机身"
+            title={t("在主舞台放大 3D 机身", "Enlarge the 3D robot")}
+            aria-label={t("在主舞台放大 3D 机身", "Enlarge the 3D robot")}
           >
             <svg
               width={13}
@@ -912,15 +911,13 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
       <div className="studio-stage" style={fill ? undefined : { height }} title={stageTitle}>
         <div ref={hostRef} className="studio-canvas" />
         {webglUnavailable && (
-          <div className="tile-cam-empty" style={{ color: "var(--text-muted)", fontSize: 13 }}>
-            当前环境不支持 WebGL 3D 渲染
-          </div>
+          <div className="tile-cam-empty" style={{ color: "var(--text-muted)", fontSize: 13 }}>{t("当前环境不支持 WebGL 3D 渲染", "WebGL 3D rendering is unavailable")}</div>
         )}
 
         <div className="stage-top-right">
           {connected ? (
             <>
-              <strong>{isLocked ? "折叠" : "站立"}</strong>
+              <strong>{isLocked ? t("折叠", "Folded") : t("站立", "Stand")}</strong>
               {odom && (
                 <>
                   <span>
@@ -929,11 +926,9 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
                   <span>
                     Y <strong>{odom.y.toFixed(2)}m</strong>
                   </span>
-                  <span>
-                    航向 <strong>{((odom.yaw * 180) / Math.PI).toFixed(1)}°</strong>
+                  <span>{t("航向 ", "Heading ")}<strong>{((odom.yaw * 180) / Math.PI).toFixed(1)}°</strong>
                   </span>
-                  <span>
-                    里程 <strong>{odom.distance_traveled_m.toFixed(2)}m</strong>
+                  <span>{t("里程 ", "Distance ")}<strong>{odom.distance_traveled_m.toFixed(2)}m</strong>
                   </span>
                   {odomNote && (
                     <span style={{ color: odom.slip_detected ? "var(--danger)" : "var(--accent)" }}>{odomNote}</span>
@@ -942,22 +937,20 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
               )}
             </>
           ) : (
-            <span>未连接 · 无实时遥测</span>
+            <span>{t("未连接 · 无实时遥测", "Offline · no live telemetry")}</span>
           )}
         </div>
 
         {!connected && (
           <div className="stage-offline-bar">
             <div className="text-sm">
-              <strong style={{ color: "var(--text)", marginRight: 8 }}>尚未连接到 Beni 机器人</strong>
-              <span className="muted">数字孪生与所有硬件动作均处于离线静止状态</span>
+              <strong style={{ color: "var(--text)", marginRight: 8 }}>{t("尚未连接到 Beni 机器人", "Beni is disconnected")}</strong>
+              <span className="muted">{t("数字孪生与所有硬件动作均处于离线静止状态", "Digital twin and hardware controls are idle")}</span>
             </div>
             <div className="row">
               {onOpenSettings && (
                 <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>
-                  <Icon name="plug" size={14} />
-                  配置并连接
-                </button>
+                  <Icon name="plug" size={14} />{t("配置并连接", "Set up connection")}</button>
               )}
             </div>
           </div>
@@ -969,33 +962,33 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
         <div className="row">
           <Segmented<CameraMode>
             compact
-            ariaLabel="3D 观察视角"
+            ariaLabel={t("3D 观察视角", "3D camera view")}
             value={cameraMode}
             onChange={handleSelectCameraMode}
             options={[
-              { value: "follow", label: "聚焦跟随" },
-              { value: "overview", label: "全景轨迹", disabled: !connected },
-              { value: "topdown", label: "顶视地图", disabled: !connected },
+              { value: "follow", label: t("聚焦跟随", "Follow") },
+              { value: "overview", label: t("全景轨迹", "Track overview"), disabled: !connected },
+              { value: "topdown", label: t("顶视地图", "Top view"), disabled: !connected },
             ]}
           />
           <Segmented<"white" | "black">
             compact
-            ariaLabel="机身涂装"
+            ariaLabel={t("机身涂装", "Body color")}
             value={coat}
             onChange={setCoat}
             options={[
-              { value: "white", label: "陶瓷白" },
-              { value: "black", label: "曜石黑" },
+              { value: "white", label: t("陶瓷白", "Ceramic white") },
+              { value: "black", label: t("曜石黑", "Obsidian black") },
             ]}
           />
           <Segmented<"matte" | "gloss">
             compact
-            ariaLabel="表面质感"
+            ariaLabel={t("表面质感", "Finish")}
             value={gloss ? "gloss" : "matte"}
             onChange={(v) => setGloss(v === "gloss")}
             options={[
-              { value: "matte", label: "磨砂" },
-              { value: "gloss", label: "高光" },
+              { value: "matte", label: t("磨砂", "Matte") },
+              { value: "gloss", label: t("高光", "Gloss") },
             ]}
           />
         </div>
@@ -1015,7 +1008,7 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
               }
             }}
           >
-            {!connected ? "轨迹跟踪" : worldPose ? "轨迹已开" : "轨迹已关"}
+            {!connected ? t("轨迹跟踪", "Track history") : worldPose ? t("轨迹已开", "Track on") : t("轨迹已关", "Track off")}
           </button>
           <button
             type="button"
@@ -1031,12 +1024,10 @@ export const Beni3DViewport: React.FC<Beni3DViewportProps> = ({
                 .catch(() => {});
             }}
           >
-            <Icon name="crosshair" size={14} />
-            归零原点
-          </button>
+            <Icon name="crosshair" size={14} />{t("归零原点", "Reset origin")}</button>
           <button type="button" className="btn btn-sm btn-ghost" onClick={resetCamera}>
             <Icon name="refresh" size={14} />
-            {cameraMode === "follow" ? "重置视角" : "适配轨迹"}
+            {cameraMode === "follow" ? t("重置视角", "Reset view") : t("适配轨迹", "Fit track")}
           </button>
         </div>
       </div>

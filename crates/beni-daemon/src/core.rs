@@ -2434,11 +2434,19 @@ impl BeniCore {
     }
 
     /// Transcribe uploaded audio (from browser microphone MediaRecorder) via Whisper-compatible HTTP ASR.
+    async fn conversation_language(&self) -> crate::omni_realtime::ConversationLanguage {
+        match self.omni_manager().await {
+            Some(omni) => omni.conversation_language().await,
+            None => crate::omni_realtime::ConversationLanguage::default(),
+        }
+    }
+
     pub async fn transcribe_audio(&self, bytes: Vec<u8>, mime_type: &str) -> Result<String> {
         let cfg = self.config.read().await.clone();
         let Some(url) = cfg.asr_url else {
             bail!("BENI_ASR_URL is not configured; set BENI_ASR_URL or use browser Web Speech / text input");
         };
+        let language = self.conversation_language().await;
         let ext = if mime_type.contains("wav") {
             "wav"
         } else if mime_type.contains("mp4") {
@@ -2452,7 +2460,7 @@ impl BeniCore {
         let form = reqwest::multipart::Form::new()
             .part("file", part)
             .text("model", cfg.asr_model)
-            .text("language", "zh");
+            .text("language", language.code());
 
         let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
         let mut req = client.post(&url).multipart(form);
@@ -2713,15 +2721,16 @@ impl BeniCore {
         let sfx1 = self.play_sfx(1).await.is_ok();
         results.push(json!({ "item": "SFX 0 (bark) & SFX 1 (happy)", "ok": sfx0 && sfx1 }));
 
-        // 4. Chinese speech ("说人话")
+        // 4. Speak the calibration result in the selected language.
         let t1 = Instant::now();
-        let (spoken, ok_zh) = self
-            .audio
-            .speak_text(&sess, "你好呀，我是班尼，语音通道校准成功！", None)
-            .await?;
+        let (line, label) = match self.conversation_language().await {
+            crate::omni_realtime::ConversationLanguage::En => ("Hi, I'm Beni. The voice channel check passed.", "English TTS speech"),
+            crate::omni_realtime::ConversationLanguage::Zh => ("你好呀，我是班尼，语音通道校准成功！", "Chinese TTS speech"),
+        };
+        let (spoken, ok_speech) = self.audio.speak_text(&sess, line, None).await?;
         results.push(json!({
-            "item": "Chinese TTS speech",
-            "ok": ok_zh,
+            "item": label,
+            "ok": ok_speech,
             "spoken": spoken,
             "elapsed_ms": t1.elapsed().as_millis()
         }));
@@ -2730,7 +2739,7 @@ impl BeniCore {
         self.audio.close_call(Some(&sess)).await;
         results.push(json!({ "item": "op_req(1) clean close", "ok": true }));
 
-        Ok(json!({ "passed": ok_tone && ok_zh, "steps": results }))
+        Ok(json!({ "passed": ok_tone && ok_speech, "steps": results }))
     }
 
     pub async fn set_manual_intent(

@@ -4,6 +4,12 @@ import os.log
 
 @MainActor
 final class MacMenuBarStatus: ObservableObject {
+    @Published var usesEnglish = false
+
+    func text(_ zh: String, _ en: String) -> String {
+        usesEnglish ? en : zh
+    }
+
     @Published var robotConnected: Bool = false
     @Published var ros2State: String = "starting"
     @Published var ros2TopicCount: Int = 0
@@ -15,35 +21,35 @@ final class MacMenuBarStatus: ObservableObject {
     @Published var dashboardUrl: URL?
 
     var connectionLabel: String {
-        robotConnected ? "机器人 · 已连接" : "机器人 · 待机未连"
+        robotConnected ? text("机器人 · 已连接", "Robot · Connected") : text("机器人 · 待机未连", "Robot · Disconnected")
     }
 
     var ros2Label: String {
         switch ros2State {
         case "running":
-            return ros2TopicCount > 0 ? "ROS 2 · 运行中 (\(ros2TopicCount) 话题)" : "ROS 2 · 运行中"
+            return ros2TopicCount > 0 ? text("ROS 2 · 运行中 (\(ros2TopicCount) 话题)", "ROS 2 · Running (\(ros2TopicCount) topics)") : text("ROS 2 · 运行中", "ROS 2 · Running")
         case "starting":
-            return "ROS 2 · 启动中"
+            return text("ROS 2 · 启动中", "ROS 2 · Starting")
         case "error":
-            return "ROS 2 · 异常"
+            return text("ROS 2 · 异常", "ROS 2 · Error")
         default:
-            return "ROS 2 · 未运行"
+            return text("ROS 2 · 未运行", "ROS 2 · Stopped")
         }
     }
 
     func dshLabel(isProcessRunning: Bool) -> String {
         if dshState == "running" && dshConsoleReady {
-            return "内嵌 DSH · 就绪"
+            return text("内嵌 DSH · 就绪", "Embedded DSH · Ready")
         }
         switch dshState {
         case "running":
-            return "内嵌 DSH · 运行中"
+            return text("内嵌 DSH · 运行中", "Embedded DSH · Running")
         case "starting":
-            return "内嵌 DSH · 启动中"
+            return text("内嵌 DSH · 启动中", "Embedded DSH · Starting")
         case "error":
-            return "内嵌 DSH · 异常"
+            return text("内嵌 DSH · 异常", "Embedded DSH · Error")
         default:
-            return isProcessRunning ? "内嵌 DSH · 初始化中" : "内嵌 DSH · 未启动"
+            return isProcessRunning ? text("内嵌 DSH · 初始化中", "Embedded DSH · Initializing") : text("内嵌 DSH · 未启动", "Embedded DSH · Stopped")
         }
     }
 
@@ -59,7 +65,9 @@ final class MacMenuBarStatus: ObservableObject {
 final class MacRuntimeCoordinator: ObservableObject {
     @Published var dashboardUrl: URL?
     @Published var startupError: String?
-    @Published var statusMessage: String = "正在启动本机 Beni 内核、ROS 2 DDS 与内嵌 DeepSeek Harness…"
+    var statusMessage: String {
+        menuStatus.text("正在启动本机 Beni 内核、ROS 2 DDS 与内嵌 DeepSeek Harness…", "Starting the Beni daemon, ROS 2 DDS, and embedded DeepSeek Harness…")
+    }
     @Published var reloadNonce: Int = 0
 
     /// Isolated status store observed only by `MenuBarExtra` so 3s telemetry polling
@@ -76,6 +84,11 @@ final class MacRuntimeCoordinator: ObservableObject {
     init() {
         let bridge = MacBeniDaemonBridge(audioManager: audioManager)
         self.daemonBridge = bridge
+        let settingsURL = bridge.dataDir.appendingPathComponent("secrets/conversation-language.json")
+        if let data = try? Data(contentsOf: settingsURL),
+           let settings = try? JSONDecoder().decode([String: String].self, from: data) {
+            menuStatus.usesEnglish = settings["language"] == "en"
+        }
         let dsh = self.dshRuntime
 
         // Register thread-safe shutdown immediately so even an early SIGTERM cleans everything up
@@ -102,7 +115,7 @@ final class MacRuntimeCoordinator: ObservableObject {
         booted = true
 
         guard let stagedRoot = Bundle.main.resourceURL?.appendingPathComponent("staged", isDirectory: true) else {
-            startupError = "未找到内置资源目录 Contents/Resources/staged/"
+            startupError = menuStatus.text("未找到内置资源目录 Contents/Resources/staged/", "Bundled resources not found in Contents/Resources/staged/")
             return
         }
         let staticDir = stagedRoot.appendingPathComponent("dashboard-dist", isDirectory: true)
@@ -185,6 +198,10 @@ final class MacRuntimeCoordinator: ObservableObject {
         restartEmbeddedDsh()
     }
 
+    func refreshSystemVoice() -> MacSystemVoiceInfo? {
+        daemonBridge.reportSystemTtsVoiceInfo(port: daemonBridge.httpPort)
+    }
+
     func setSystemVoicePrefs(useSystemTts: Bool?, useSystemAsr: Bool?) {
         daemonBridge.setSystemVoicePrefs(useSystemTts: useSystemTts, useSystemAsr: useSystemAsr)
     }
@@ -249,7 +266,10 @@ final class MacRuntimeCoordinator: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = Data("{\"by\":\"macos-menubar\",\"reason\":\"macOS 原生菜单栏 / Cmd+Shift+E 急停\"}".utf8)
+        req.httpBody = try? JSONEncoder().encode([
+            "by": "macos-menubar",
+            "reason": menuStatus.text("macOS 原生菜单栏 / Cmd+Shift+E 急停", "Emergency stop from the macOS menu or Cmd+Shift+E")
+        ])
         req.timeoutInterval = 3.0
         Task.detached(priority: .userInitiated) {
             _ = try? await URLSession.shared.data(for: req)
@@ -320,6 +340,12 @@ final class MacRuntimeCoordinator: ObservableObject {
     }
 
     private func pollDaemonStatus(port: UInt16, session: URLSession) async {
+        let english = daemonBridge.speechLocale.hasPrefix("en")
+        if menuStatus.usesEnglish != english {
+            objectWillChange.send() // Refresh scene commands as well as the observed menu bar.
+            menuStatus.usesEnglish = english
+        }
+
         async let healthRes: HealthResponse? = Self.fetchDecoded(
             url: "http://127.0.0.1:\(port)/api/health",
             session: session
@@ -399,6 +425,7 @@ struct MacCockpitRootView: View {
                     onHaptic: { coordinator.triggerHaptic($0) },
                     onMicActive: { coordinator.setMicActive($0) },
                     onSetDeepSeekApiKey: { coordinator.saveDeepSeekApiKey($0) },
+                    refreshSystemVoice: { coordinator.refreshSystemVoice() },
                     onSetSystemVoicePrefs: { coordinator.setSystemVoicePrefs(useSystemTts: $0, useSystemAsr: $1) },
                     onOpenSettings: { coordinator.openSystemSettings() }
                 )
@@ -407,14 +434,14 @@ struct MacCockpitRootView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 40))
                         .foregroundStyle(Color(red: 0.851, green: 0.365, blue: 0.224))
-                    Text("OhMyBeni 内核启动失败")
+                    Text(coordinator.menuStatus.text("OhMyBeni 内核启动失败", "OhMyBeni could not start"))
                         .font(.title3.weight(.semibold))
                     Text(error)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 480)
-                    Button("重试启动") {
+                    Button(coordinator.menuStatus.text("重试启动", "Retry")) {
                         coordinator.retryBoot()
                     }
                     .buttonStyle(.borderedProminent)
@@ -470,25 +497,25 @@ struct MacMenuBarContent: View {
 
         Divider()
 
-        Button("关于 OhMyBeni") {
-            OhMyBeniAboutPanel.show()
+        Button(status.text("关于 OhMyBeni", "About OhMyBeni")) {
+            OhMyBeniAboutPanel.show(status: status)
         }
 
-        Button("显示主窗口") {
+        Button(status.text("显示主窗口", "Show main window")) {
             showMainWindow()
         }
 
-        Button("在浏览器中打开") {
+        Button(status.text("在浏览器中打开", "Open in browser")) {
             coordinator.openInBrowser()
         }
         .disabled(status.dashboardUrl == nil)
 
         if let shareUrl = status.bestShareUrl {
-            Button("复制局域网地址 (\(shareUrl))") {
+            Button(status.text("复制局域网地址 (\(shareUrl))", "Copy LAN address (\(shareUrl))")) {
                 coordinator.copyLanUrl()
             }
         } else {
-            Button("复制局域网地址") {
+            Button(status.text("复制局域网地址", "Copy LAN address")) {
                 coordinator.copyLanUrl()
             }
             .disabled(true)
@@ -497,26 +524,26 @@ struct MacMenuBarContent: View {
         Divider()
 
         if status.robotConnected {
-            Button("断开机器人连接") {
+            Button(status.text("断开机器人连接", "Disconnect robot")) {
                 coordinator.disconnectRobot()
             }
             .disabled(status.httpPort == 0)
         }
 
-        Button("急停 E-Stop") {
+        Button(status.text("急停 E-Stop", "Emergency stop")) {
             coordinator.triggerEmergencyStop()
         }
         .keyboardShortcut("e", modifiers: [.command, .shift])
         .disabled(status.httpPort == 0)
 
-        Button("重启内嵌 DSH") {
+        Button(status.text("重启内嵌 DSH", "Restart embedded DSH")) {
             coordinator.restartEmbeddedDsh()
         }
         .disabled(status.httpPort == 0)
 
         Divider()
 
-        Button("退出 OhMyBeni") {
+        Button(status.text("退出 OhMyBeni", "Quit OhMyBeni")) {
             NSApp.terminate(nil)
         }
         .keyboardShortcut("q", modifiers: [.command])
@@ -545,11 +572,11 @@ struct MacMenuBarLabel: View {
 
 enum OhMyBeniAboutPanel {
     @MainActor
-    static func show() {
+    static func show(status: MacMenuBarStatus) {
         let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         let credits = NSAttributedString(
-            string: "MONDO Beni 原生独立控制台\n内置 Rust 守护内核 · 纯 Rust ROS 2 DDS 桥接 · DeepSeek Harness 0.2.2-rc.5 · Apple Silicon VideoToolbox 硬解",
+            string: status.text("MONDO Beni 原生独立控制台\n内置 Rust 守护内核 · 纯 Rust ROS 2 DDS 桥接 · DeepSeek Harness 0.2.2-rc.5 · Apple Silicon VideoToolbox 硬解", "Standalone MONDO Beni console\nRust daemon · Rust ROS 2 DDS bridge · DeepSeek Harness 0.2.2-rc.5 · VideoToolbox decoding on Apple Silicon"),
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11.5),
                 .foregroundColor: NSColor.secondaryLabelColor,
@@ -577,17 +604,17 @@ struct OhMyBeniMacApp: App {
         .defaultSize(width: 1380, height: 880)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("关于 OhMyBeni") {
-                    OhMyBeniAboutPanel.show()
+                Button(coordinator.menuStatus.text("关于 OhMyBeni", "About OhMyBeni")) {
+                    OhMyBeniAboutPanel.show(status: coordinator.menuStatus)
                 }
             }
-            CommandMenu("班尼") {
-                Button("断开机器人连接") {
+            CommandMenu(coordinator.menuStatus.text("班尼", "Beni")) {
+                Button(coordinator.menuStatus.text("断开机器人连接", "Disconnect robot")) {
                     coordinator.disconnectRobot()
                 }
                 .disabled(coordinator.httpPort == 0 || !coordinator.menuStatus.robotConnected)
 
-                Button("急停 E-Stop") {
+                Button(coordinator.menuStatus.text("急停 E-Stop", "Emergency stop")) {
                     coordinator.triggerEmergencyStop()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -595,23 +622,23 @@ struct OhMyBeniMacApp: App {
 
                 Divider()
 
-                Button("刷新驾驶舱") {
+                Button(coordinator.menuStatus.text("刷新驾驶舱", "Reload dashboard")) {
                     coordinator.reloadWebView()
                 }
                 .keyboardShortcut("r", modifiers: [.command])
                 .disabled(coordinator.dashboardUrl == nil)
 
-                Button("重启内嵌 DSH") {
+                Button(coordinator.menuStatus.text("重启内嵌 DSH", "Restart embedded DSH")) {
                     coordinator.restartEmbeddedDsh()
                 }
                 .disabled(coordinator.httpPort == 0)
 
-                Button("在浏览器中打开") {
+                Button(coordinator.menuStatus.text("在浏览器中打开", "Open in browser")) {
                     coordinator.openInBrowser()
                 }
                 .disabled(coordinator.dashboardUrl == nil)
 
-                Button("复制局域网地址") {
+                Button(coordinator.menuStatus.text("复制局域网地址", "Copy LAN address")) {
                     coordinator.copyLanUrl()
                 }
                 .disabled(coordinator.bestShareUrl == nil)

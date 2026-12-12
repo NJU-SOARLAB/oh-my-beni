@@ -10,8 +10,14 @@ struct MacCockpitWebView: NSViewRepresentable {
     let onHaptic: (String) -> Void
     let onMicActive: (Bool) -> Void
     let onSetDeepSeekApiKey: (String) -> Void
+    let refreshSystemVoice: () -> MacSystemVoiceInfo?
     let onSetSystemVoicePrefs: (Bool?, Bool?) -> Void
     let onOpenSettings: () -> Void
+
+    private var systemVoiceJSON: String {
+        guard let info = refreshSystemVoice(), let data = try? JSONEncoder().encode(info) else { return "null" }
+        return String(decoding: data, as: UTF8.self)
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -59,18 +65,6 @@ struct MacCockpitWebView: NSViewRepresentable {
         let osVer = ProcessInfo.processInfo.operatingSystemVersion
         let osVersion = "\(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
         let hasKey = MacKeychainStore.hasDeepSeekApiKey() ? "true" : "false"
-        let sysVoiceJson: String = {
-            guard let info = MacNativeAudioManager.resolvedChineseVoiceInfo(),
-                  let data = try? JSONSerialization.data(withJSONObject: [
-                      "name": info.name,
-                      "identifier": info.identifier,
-                      "quality": info.quality,
-                      "is_neural": info.isNeural,
-                  ]),
-                  let str = String(data: data, encoding: .utf8)
-            else { return "null" }
-            return str
-        }()
 
         // Stored natively: the dashboard origin's port can change between launches (8765 busy ->
         // ephemeral port), which would reset a localStorage flag and replay onboarding every time.
@@ -100,7 +94,7 @@ struct MacCockpitWebView: NSViewRepresentable {
             osVersion: "\(osVersion)",
             hasDeepSeekApiKey: \(hasKey),
             onboardingDone: \(onboardingDone),
-            systemTtsVoice: \(sysVoiceJson),
+            systemTtsVoice: \(systemVoiceJSON),
             audioInputs: \(audioInputsJson),
             preferredMic: \(preferredMicJson),
             gamepad: null,
@@ -358,6 +352,11 @@ struct MacCockpitWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // A language switch reloads the cockpit in the existing web view.
+            webView.evaluateJavaScript(
+                "if(window.__OHMYBENI_NATIVE__){window.__OHMYBENI_NATIVE__.systemTtsVoice=\(parent.systemVoiceJSON);}",
+                completionHandler: nil
+            )
             pushGamepadState(force: true)
             pushAudioInputs(json: MacAudioInputMonitor.audioInputsJson(), force: true)
             let uid = UserDefaults.standard.string(forKey: "ohmybeni.preferredMicUid") ?? ""
