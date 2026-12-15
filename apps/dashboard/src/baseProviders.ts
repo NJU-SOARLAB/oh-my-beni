@@ -79,11 +79,13 @@ export function getBaseProvider(id: BaseProviderId): BaseProvider {
   return BASE_PROVIDERS.find((p) => p.id === id) ?? BASE_PROVIDERS[0];
 }
 
-/** Which preset the current brain route corresponds to (DeepSeek for anything unrecognized). */
-export function currentBaseProvider(omni: OmniPublicStatus | null): BaseProviderId {
+/** Name the selected worker route, including the separate account sign-in. */
+export function currentBaseProvider(omni: OmniPublicStatus | null): BaseProviderId | "chatgpt" | null {
   if (omni?.worker_provider === "bailian") return omni.bailian_token_plan ? "bailian-token-plan" : "bailian";
   if (omni?.worker_provider === "openrouter") return "openrouter";
-  return "deepseek";
+  if (omni?.worker_provider === "openai") return "chatgpt";
+  if (omni?.worker_provider === "deepseek-official" || omni?.worker_provider === "deepseek-account") return "deepseek";
+  return null;
 }
 
 export function isBaseProviderKeyReady(

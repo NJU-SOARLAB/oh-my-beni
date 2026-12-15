@@ -151,8 +151,8 @@ export const GatekeeperMailboxSection: React.FC<GatekeeperMailboxSectionProps> =
       {/* Master Toggle */}
       <div className="row between" style={{ gap: 10, flexWrap: "wrap" }}>
         <div className="stack" style={{ gap: 2 }}>
-          <span className="field-label">{t("听觉守门员", "Voice gatekeeper")}</span>
-          <span className="text-xs muted">{t("过滤旁白闲聊，不污染主脑对话。", "Filter nearby conversations before they reach the agent.")}</span>
+          <span className="field-label">{t("可选听觉守门员", "Optional voice gatekeeper")}</span>
+          <span className="text-xs muted">{t("每条语音指令都会先在本地判断是否在对 Beni 说话。开启守门员并选择云端模型，可结合对话上下文进一步判断。", "Each voice command gets a local check for whether you’re speaking to Beni. A cloud gatekeeper can also check the conversation context.")}</span>
         </div>
         <Toggle
           on={enabled}

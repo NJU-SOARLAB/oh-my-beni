@@ -22,6 +22,7 @@ interface DshTabProps {
   sidecarOpen: boolean;
   activeSessionId: string | null;
   omni: OmniPublicStatus | null;
+  onOmniChange: (next: OmniPublicStatus) => void;
   handsFree: HandsFreeVoiceState;
   dshStatus: DshStatusSnapshot | null;
   onStatusChange: (next: DshStatusSnapshot) => void;
@@ -63,6 +64,7 @@ export const DshTab: React.FC<DshTabProps> = ({
   sidecarOpen,
   activeSessionId,
   omni,
+  onOmniChange,
   handsFree,
   dshStatus,
   onStatusChange,
@@ -276,6 +278,7 @@ export const DshTab: React.FC<DshTabProps> = ({
                 role={role}
                 demoMode={demoMode}
                 omni={omni}
+                onOmniChange={onOmniChange}
                 handsFree={handsFree}
                 dshStatus={dshStatus}
                 onDshStatusChange={onStatusChange}

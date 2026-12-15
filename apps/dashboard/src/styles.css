@@ -2614,6 +2614,31 @@ textarea:focus-visible {
   box-sizing: border-box;
 }
 
+.chatgpt-account { gap: 8px; }
+.chatgpt-account p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.chatgpt-account-header,
+.chatgpt-account-controls,
+.chatgpt-account-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.chatgpt-account-header { justify-content: space-between; }
+.chatgpt-account-header [role="status"] { font-size: var(--text-sm); }
+.chatgpt-account-connected { color: var(--ok); }
+.chatgpt-account-controls { align-items: flex-end; }
+.chatgpt-account-model {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.chatgpt-account-model select { width: 100%; min-width: 0; height: 32px; }
+.chatgpt-account-actions:empty { display: none; }
+
 .settings-pane-head {
   display: flex;
   flex-direction: column;
@@ -6163,6 +6188,12 @@ textarea.ac-input:focus-visible {
 .ac-toolbar .ac-select {
   flex: 0 1 auto;
 }
+/* Keep the route suffix visible for models available through both API and account. */
+.ac-toolbar .ac-select.ac-model-select {
+  --model-picker-width: min(100%, 234px);
+  max-width: var(--model-picker-width);
+  flex-shrink: 0;
+}
 .ac-toolbar-end {
   margin-left: auto;
   flex: none;
@@ -6232,6 +6263,9 @@ textarea.ac-input:focus-visible {
   .ac-head {
     padding-left: 14px;
     gap: 8px;
+  }
+  .ac-toolbar {
+    flex-wrap: wrap;
   }
   .ac-toolbar .ac-select {
     max-width: 124px;
@@ -8057,7 +8091,7 @@ body.touch-cockpit-lock .ipad-floating-dock {
   font-size: 11px;
   padding: 0 18px 0 6px;
   height: 26px;
-  max-width: 112px;
+  max-width: var(--model-picker-width, 112px);
 }
 .agent-card.ipad-deck-agent .ac-toolbar .ac-select-narrow,
 .agent-card.hud-agent-float .ac-toolbar .ac-select-narrow {

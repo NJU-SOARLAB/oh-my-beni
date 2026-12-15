@@ -1,3 +1,4 @@
+import { ChatGptAccountCard } from "./ChatGptAccountCard";
 import { displayDaemonError } from "../daemonErrors";
 import { localizeVoice, usesBailianTtsVoices } from "./voiceLabels";
 import { t, fmt } from "../i18n";
@@ -31,6 +32,7 @@ import { GatekeeperMailboxSection } from "./GatekeeperMailboxSection";
 import { MicDeviceSettingsCard } from "./MicDevicePicker";
 import { VideoQualityControlsBody } from "./VideoQualityControl";
 import { VoiceprintSection } from "./VoiceprintSection";
+import { ONE_COMMAND_SILENCE_MS } from "../hooks/wakeWindow";
 import {
   extractAcousticFrames,
   loadWakeTemplates,
@@ -167,7 +169,7 @@ const VOICE_ARCH_CARDS: Array<{
     id: "asr_worker_tts",
     title: t("管线直连", "Direct pipeline"),
     badge: t("默认", "Default"),
-    desc: t("ASR + DeepSeek + TTS 分段链路。", "Separate speech recognition, DeepSeek, and speech synthesis stages."),
+    desc: t("先识别语音，再由执行模型处理，最后合成语音。", "Recognizes speech, sends it to the selected worker, then speaks the reply."),
   },
   {
     id: "layered",
@@ -437,6 +439,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Hands-free wake-word form drafts
   const [wakeModeDraft, setWakeModeDraft] = useState<WakeMode>("wake_word");
+  const [oneCommandDraft, setOneCommandDraft] = useState(false);
   const [wakeWordsDraft, setWakeWordsDraft] = useState("Beni, 班尼, Hey Beni, Hi Beni, 本尼");
   const [awakeSecsDraft, setAwakeSecsDraft] = useState("15");
   const [wakeReplyDraft, setWakeReplyDraft] = useState("");
@@ -500,7 +503,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setWakeWordsDraft(
       (d.wake_words ?? ["Beni", "班尼", "Hey Beni", "Hi Beni", "本尼"]).join(", "),
     );
-    setAwakeSecsDraft(String(d.awake_window_secs ?? 30));
+    setOneCommandDraft(d.awake_window_secs === 0);
+    setAwakeSecsDraft(String(d.awake_window_secs || 30));
     setWakeReplyDraft(d.wake_reply_text ?? "");
     setVadThresholdDraft(d.vad_threshold ?? 0.012);
     setVadSilenceDraft(d.vad_silence_ms ?? 500);
@@ -1102,7 +1106,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .split(/[,，、;\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const awakeSecs = Math.max(3, Math.min(120, Math.round(Number(awakeSecsDraft) || 15)));
+    const awakeSecs = wakeModeDraft === "wake_word" && oneCommandDraft
+      ? 0
+      : Math.max(5, Math.min(120, Math.round(Number(awakeSecsDraft) || 15)));
     await handleOmniPatch(
       {
         wake_mode: wakeModeDraft,
@@ -1543,9 +1549,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           label: t("Agent 与大模型", "Agent and models"),
           meta:
             dshStatus?.state === "running"
-              ? deepseekKeyReady
-                ? t("运行中 · 单 Key 就绪", "Running · Key configured")
-                : t("运行中 · 待配 Key", "Running · Key needed")
+              ? omni?.worker_provider === "openai" && voiceArch !== "omni_direct"
+                ? t("运行中 · GPT", "Running · GPT")
+                : t("运行中", "Running")
               : dshStatus?.state ?? t("未启动", "Stopped"),
         },
         {
@@ -1621,7 +1627,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
     dsh: {
       title: t("Agent 与大模型", "Agent and models"),
-      subtitle: t("DeepSeek 密钥与 DSH 运行时。", "DeepSeek key and DSH runtime."),
+      subtitle: t("ChatGPT 账号、DeepSeek 密钥和 DSH 运行时。", "ChatGPT account, DeepSeek key, and DSH runtime."),
     },
     voice: {
       title: t("语音合成与音色", "Speech synthesis and voices"),
@@ -2135,7 +2141,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             : t("未配置", "Not configured")}
         </span>
       </div>
-      <div className="text-xs muted">{t("Agent、语音识别与语音合成共用此 Key。", "The agent, speech recognition, and speech synthesis share this key.")}</div>
+      <div className="text-xs muted">{t("只有选择了 DeepSeek 的对话、语音识别或合成服务才需要此密钥。", "Only features that use DeepSeek need this key.")}</div>
       <div className="row nowrap" style={{ gap: 8 }}>
         <input
           type={showDsKey ? "text" : "password"}
@@ -2324,6 +2330,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
                   </div>
+                  {voiceArch === "asr_worker_tts" && (
+                    <p className="text-sm muted">
+                      {t("开启「直出 Beni 扬声器」后，Beni 接到语音指令会先用当前对话语言简短应答，再给出完整回复。", "With speaker output on, Beni briefly acknowledges accepted voice commands in your conversation language before the full reply.")}
+                    </p>
+                  )}
 
                   {/* STEP 1: Provider Selection */}
                   <div className="tts-step-block">
@@ -3322,7 +3333,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       compact
                       ariaLabel={t("语音触发模式", "Voice activation")}
                       value={wakeModeDraft}
-                      onChange={setWakeModeDraft}
+                      onChange={(mode) => {
+                        setWakeModeDraft(mode);
+                        if (mode === "wake_word" && oneCommandDraft) setVadSilenceDraft(ONE_COMMAND_SILENCE_MS);
+                      }}
                       options={[
                         { value: "wake_word", label: t("唤醒词触发（推荐）", "Wake word (recommended)") },
                         { value: "continuous", label: t("全免提连续对话", "Continuous hands-free") },
@@ -3330,6 +3344,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ]}
                     />
                   </div>
+
+                  {wakeModeDraft === "wake_word" && (
+                    <div className="field">
+                      <label className="field-label" htmlFor="wake-command-count">{t("唤醒后", "After the wake word")}</label>
+                      <select
+                        id="wake-command-count"
+                        disabled={readOnly || demoMode}
+                        value={oneCommandDraft ? "one" : "follow_up"}
+                        onChange={(e) => {
+                          const one = e.target.value === "one";
+                          setOneCommandDraft(one);
+                          if (one) setVadSilenceDraft(ONE_COMMAND_SILENCE_MS);
+                        }}
+                      >
+                        <option value="one">{t("只收一条指令", "Listen for one command")}</option>
+                        <option value="follow_up">{t("允许连续对话", "Allow follow-up commands")}</option>
+                      </select>
+                      <p className="text-sm muted">
+                        {oneCommandDraft
+                          ? fmt("每条指令前先说唤醒词。停顿 {0} 秒后录音结束。只说唤醒词时，Beni 会回到待机状态。", "Say the wake word before each command. Recording ends after {0} seconds of silence. If you only say the name, Beni goes back to standby.", vadSilenceDraft / 1000)
+                          : t("在连续对话窗口内，下一条指令可以省略唤醒词。", "During the follow-up window, you can give another command without repeating the wake word.")}
+                      </p>
+                    </div>
+                  )}
 
                   {/* BENI-34 Offline Acoustic KWS + Silero Neural VAD status */}
                   <div className="enroll-box">
@@ -3351,8 +3389,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                         <div className="text-sm muted">
                           {omni?.kws?.kws_ready || hasSystemVoice
-                            ? fmt("当前称呼「{0}」，待机全程本地两阶段离线唤醒（零云端 ASR 消耗，兼容多口音与自定义称呼）。", "Current name: “{0}”. Two-stage detection runs locally on standby, supports accents and custom names, and uses no cloud ASR.", omni?.robot_name || "Beni")
-                            : t("未检测到离线唤醒引擎，当前自动回退为云端 ASR 文本唤醒。", "No offline wake engine detected. Using cloud ASR to recognize wake words.")}
+                            ? fmt("实时连接可在本机检测「{0}」。单条指令模式下，HTTP 回退会通过语音识别检查整段录音中的唤醒词。", "The streaming connection can detect “{0}” locally. In one-command mode, HTTP fallback checks the full recording for the wake word using speech recognition.", omni?.robot_name || "Beni")
+                            : t("当前通过语音识别检查录音中的唤醒词。", "Speech recognition checks the recording for the wake word.")}
                         </div>
                       </div>
                       <button
@@ -3378,7 +3416,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div style={{ minWidth: 0 }}>
                         <div className="enroll-title">{t("录制唤醒词", "Record wake word")}<span className="text-xs muted mono">{wakeTemplates.length}/6</span>
                         </div>
-                        <div className="text-sm muted">{t("念 2～3 遍「Hey Beni / 班尼」提升命中率。", "Say “Hey Beni” two or three times to improve recognition.")}</div>
+                        <div className="text-sm muted">{t("录下唤醒词可校准称呼和收音灵敏度。", "Record the wake word to calibrate Beni’s name and microphone sensitivity.")}</div>
                       </div>
                       <div className="row" style={{ gap: 6, flex: "none" }}>
                         <button
@@ -3462,20 +3500,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         placeholder={t("Beni, 班尼, Hey Beni, Hi Beni", "Beni, Hey Beni, Hi Beni")}
                       />
                     </div>
-                    <div className="field">
-                      <span className="field-label">{t("连续对话窗口（秒）", "Follow-up window (seconds)")}</span>
+                    {wakeModeDraft === "wake_word" && !oneCommandDraft && <div className="field">
+                      <label className="field-label" htmlFor="wake-follow-up">{t("连续对话窗口（秒）", "Follow-up window (seconds)")}</label>
                       <input
+                        id="wake-follow-up"
                         type="number"
-                        min={3}
+                        min={5}
                         max={120}
                         disabled={readOnly || demoMode}
                         value={awakeSecsDraft}
                         onChange={(e) => setAwakeSecsDraft(e.target.value)}
                       />
-                    </div>
+                    </div>}
                   </div>
 
-                  <div className="field">
+                  {!(wakeModeDraft === "wake_word" && oneCommandDraft) && <div className="field">
                     <span className="field-label">{t("唤醒应答语（留空只播提示音）", "Wake response (leave blank for a chime only)")}</span>
                     <input
                       type="text"
@@ -3484,7 +3523,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) => setWakeReplyDraft(e.target.value)}
                       placeholder={t("留空最快，或填「在」", "Leave blank for the fastest response, or enter “I'm here”")}
                     />
-                  </div>
+                  </div>}
 
                   <div className="voice-range-grid">
                     <div className="field">
@@ -3511,7 +3550,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <input
                         type="range"
                         min={250}
-                        max={1500}
+                        max={ONE_COMMAND_SILENCE_MS}
                         step={50}
                         disabled={readOnly || demoMode}
                         value={vadSilenceDraft}
@@ -3530,16 +3569,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </div>
 
-                  <label className="row between">{t("实时语音插话", "Speech interruption")}<select
+                  <label className="row between">{t("播报时的语音停止指令", "Spoken stops during playback")}<select
                       value={barge}
                       disabled={readOnly || demoMode}
                       onChange={(e) => setBarge(e.target.value as OmniPublicStatus["barge_in_mode"])}
                     >
-                      <option value="on">{t("开启 · 检测到人声时打断", "On · Detect spoken interruptions")}</option>
-                      <option value="shadow">{t("观察 · 仅记录插话", "Observe · Log interruptions only")}</option>
+                      <option value="on">{t("开启 · 监听停止指令", "On · Listen for stop commands")}</option>
+                      <option value="shadow">{t("观察 · 仅记录人声检测", "Observe · Log speech detections only")}</option>
                       <option value="off">{t("关闭 · 半双工监听", "Off · Half-duplex listening")}</option>
                     </select>
                   </label>
+                  <p className="text-sm muted">
+                    {t("Beni 播报时会忽略普通说话声。在全双工免提模式下开启停止指令后，可说「别说了」停止播报。麦克风静音时，请使用「打断」按钮。", "Beni ignores ordinary speech during playback. With spoken stops and full-duplex hands-free listening on, say “Stop talking” to stop playback. When the mic is muted, use the Interrupt button.")}
+                  </p>
                   <section aria-label={t("信号处理回声消除实时遥测", "Live acoustic echo cancellation telemetry")}>
                     <strong>{t("信号处理回声消除 (AEC)", "Acoustic echo cancellation (AEC)")}</strong>
                     <p className="text-sm muted">
@@ -3557,7 +3599,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               ? [fmt("抑制 {0} dB", "Suppression {0} dB", aecTelemetry.suppression_db.toFixed(1))]
                               : []),
                             `DTD ${aecTelemetry.dtd_state}`,
-                            fmt("插话 {0} 次", "Interruptions: {0} times", aecTelemetry.barge_in_count),
+                            fmt("播报期间检测到人声 {0} 次", "Speech detections during playback: {0}", aecTelemetry.barge_in_count),
                           ].join(" · ")
                         : t("开启免提后显示实时遥测", "Turn on hands-free listening to see live telemetry")}
                     </p>
@@ -3589,11 +3631,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <details className="settings-hint-fold">
                     <summary>{t("为什么使用本机/外接麦克风收音？", "Why use a local or external microphone?")}</summary>
-                    <p className="text-sm muted">{t("MONDO Beni 官方 SDK 仅提供主机→机身扬声器的单向音频通道（机身麦克风只上报音量电平，不上行原始音频）。开启顶部「免提唤醒」后，浏览器会用本机或外接麦常驻检测人声，全双工模式通过播报参考信号识别人声插话。", "The MONDO Beni SDK streams audio from the host to Beni’s speaker. Its onboard microphone reports levels only. When hands-free listening is on, the browser listens through your local or external microphone. Full-duplex mode uses a playback reference to distinguish interruptions from echo.")}</p>
+                    <p className="text-sm muted">{t("MONDO Beni 官方 SDK 仅提供主机→机身扬声器的单向音频通道（机身麦克风只上报音量电平，不上行原始音频）。开启顶部「免提唤醒」后，浏览器会用本机或外接麦常驻检测人声，全双工模式通过播报参考信号区分人声和回声。", "The MONDO Beni SDK streams audio from the host to Beni’s speaker. Its onboard microphone reports levels only. When hands-free listening is on, the browser listens through your local or external microphone. Full-duplex mode uses a playback reference to distinguish speech from echo.")}</p>
                   </details>
                 </>
               ) : section === "dsh" ? (
                 <>
+                  <ChatGptAccountCard role={role} demoMode={demoMode} omni={omni} onOmniChange={onOmniChange} />
                   {renderDeepSeekKeyCard()}
 
                   <div className="dsh-diag-strip">
@@ -3734,7 +3777,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <details className="settings-hint-fold">
-                    <summary>{t("进阶：语音对话架构与后台执行模型（", "Advanced speech architecture and background model (")}{activeArchMeta.title} · {omni?.worker_model ?? "deepseek-flash"}）</summary>
+                    <summary>{t("进阶：语音对话架构与后台执行模型（", "Advanced speech architecture and background model (")}{activeArchMeta.title} · {omni?.worker_model ?? "deepseek-flash"}{t("）", ")")}</summary>
                     <div className="col-stack" style={{ gap: 12, marginTop: 10 }}>
                       <div className="field" style={{ gap: 8 }}>
                         <span className="field-label">{t("语音对话架构", "Voice conversation architecture")}</span>
@@ -3805,6 +3848,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }
                               }}
                             >
+                              {omni?.worker_provider && omni.worker_model &&
+                                !WORKER_MODELS.some(m => m.value === `${omni.worker_provider}::${omni.worker_model}`) &&
+                                <option value={`${omni.worker_provider}::${omni.worker_model}`}>{omni.worker_provider} / {omni.worker_model}</option>}
                               {WORKER_MODELS.map((m) => (
                                 <option key={m.value} value={m.value}>
                                   {m.label}

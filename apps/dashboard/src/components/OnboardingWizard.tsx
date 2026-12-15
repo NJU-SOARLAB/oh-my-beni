@@ -1,3 +1,4 @@
+import { ChatGptAccountCard } from "./ChatGptAccountCard";
 import { displayDaemonError } from "../daemonErrors";
 import { t, fmt, type Language } from "../i18n";
 import { localizeVoice, usesBailianTtsVoices } from "./voiceLabels";
@@ -199,7 +200,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const [justConnected, setJustConnected] = useState(false);
 
   // Base provider (brain + voice, one key)
-  const [providerChoice, setProviderChoice] = useState<BaseProviderId>("bailian-token-plan");
+  const [gptVerified, setGptVerified] = useState(false);
+  const [providerChoice, setProviderChoice] = useState<BaseProviderId | "chatgpt">("bailian-token-plan");
   const [providerTouched, setProviderTouched] = useState(false);
   const [providerKey, setProviderKey] = useState("");
   const [showProviderKey, setShowProviderKey] = useState(false);
@@ -266,7 +268,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   useEffect(() => {
     if (!open || providerTouched) return;
     const current = currentBaseProvider(omni);
-    setProviderChoice(isBaseProviderKeyReady(current, omni, nativeDsSaved) ? current : "bailian-token-plan");
+    setProviderChoice(current === "chatgpt" || (current && isBaseProviderKeyReady(current, omni, nativeDsSaved)) ? current : "bailian-token-plan");
   }, [open, providerTouched, omni, nativeDsSaved]);
 
   useEffect(() => {
@@ -323,11 +325,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const sdkReady = connected || justConnected;
   const deepseekReady = isBaseProviderKeyReady("deepseek", omni, nativeDsSaved);
   const activeProvider = currentBaseProvider(omni);
-  const chosen = getBaseProvider(providerChoice);
-  const chosenKeyReady = isBaseProviderKeyReady(providerChoice, omni, nativeDsSaved);
+  const chosen = providerChoice === "chatgpt" ? null : getBaseProvider(providerChoice);
+  const chosenKeyReady = providerChoice === "chatgpt" ? gptVerified : isBaseProviderKeyReady(providerChoice, omni, nativeDsSaved);
   // Apply when a new key was typed or the selection differs from the brain route in use; simply
   // paging through an already-configured wizard must not overwrite hand-tuned voice settings.
-  const providerNeedsApply = providerKey.trim().length > 0 || providerChoice !== activeProvider;
+  const providerNeedsApply = chosen !== null && (providerKey.trim().length > 0 || providerChoice !== activeProvider);
   const wakeWords = omni?.wake_words?.length ? omni.wake_words : ["Beni", "班尼"];
 
   const finish = (target?: OnboardingTarget) => {
@@ -387,7 +389,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   /** Stores the typed key (if any) and points brain + voice at the chosen base provider. */
   const applyProvider = async (): Promise<boolean> => {
     const k = providerKey.trim();
-    if (providerBusy || (!k && !chosenKeyReady)) return false;
+    if (providerChoice === "chatgpt" || !chosen || providerBusy || (!k && !chosenKeyReady)) return false;
     setProviderBusy(true);
     setProviderTouched(true);
     setProviderFb(null);
@@ -443,7 +445,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         if (res.added_word || res.transcript) label = res.added_word || res.transcript;
         text = fmt("已录入「{0}」，灵敏度也按你的声音校准好了。", "Recorded “{0}”. Sensitivity is calibrated to your voice.", label);
       } catch (err) {
-        text = fmt("已保存本机声学样本；云端识别校准没成功（{0}），不影响本地唤醒。", "Local acoustic sample saved. Cloud calibration failed ({0}). Local wake detection still works.", (err as Error).message);
+        text = fmt("已保存本机声学样本。语音识别校准失败（{0}）。", "Saved the local wake-word sample. Speech recognition calibration failed ({0}).", (err as Error).message);
       }
       const next = [
         ...wakeTemplates,
@@ -697,8 +699,22 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     <>
       <h2 className="onb-title">{t("选择基础模型服务 ", "Choose a model provider ")}<span className="onb-badge req">{t("必选", "Required")}</span>
       </h2>
-      <p className="onb-lead">{t("选一家并填入它的 API Key，Beni 的思考大脑和语音就一起配好了。四种方案的大脑都是 DeepSeek-V4.1-Flash。", "Choose a provider and enter its API key to configure both the model and speech. All four options use DeepSeek-V4.1-Flash for reasoning.")}</p>
+      <p className="onb-lead">{t("选择 Beni 的推理模型。使用 ChatGPT 账号登录，或选择 API 密钥方案同时配置模型和语音。", "Choose a reasoning model for Beni. Sign in with ChatGPT, or choose an API-key provider to configure both reasoning and speech.")}</p>
       <div className="onb-options" role="radiogroup" aria-label={t("基础模型服务", "Model provider")}>
+        <button type="button" role="radio" aria-checked={providerChoice === "chatgpt"}
+          className={`onb-option ${providerChoice === "chatgpt" ? "selected" : ""}`}
+          onClick={() => {
+            setProviderTouched(true);
+            setProviderChoice("chatgpt");
+            setProviderKey("");
+            setProviderFb(null);
+          }}>
+          <span className="onb-option-radio" aria-hidden="true" />
+          <span className="onb-option-text">
+            <span className="onb-option-title">ChatGPT</span>
+            <span className="onb-option-desc">{t("使用 ChatGPT 账号为 Beni 的对话提供 GPT 推理。", "Use your ChatGPT account for GPT reasoning in Beni conversations.")}</span>
+          </span>
+        </button>
         {BASE_PROVIDERS.map((o) => {
           const ready = isBaseProviderKeyReady(o.id, omni, nativeDsSaved);
           return (
@@ -734,30 +750,34 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           );
         })}
       </div>
-      <div className="field">
-        <span className="field-label">
-          {chosen.keyLabel}
-          {chosenKeyReady ? t("（已保存，留空保持不变）", " (saved, leave blank to keep)") : ""}
-        </span>
-        {keyField({
-          value: providerKey,
-          onChange: (v) => {
-            setProviderKey(v);
-            setProviderFb(null);
-          },
-          show: showProviderKey,
-          onToggleShow: () => setShowProviderKey((v) => !v),
-          placeholder: chosen.keyPlaceholder,
-          busy: providerBusy,
-          onSave: () => void applyProvider(),
-        })}
-      </div>
-      <Note fb={providerFb} />
-      <p className="onb-hint">{t("在", "Get a key from ")}{" "}
-        <a href={chosen.keyUrl} target="_blank" rel="noreferrer">
-          {chosen.keyUrlLabel}
-        </a>{" "}{t("获取密钥。密钥保存在", ". Your key is stored in ")}{isNativeApp() ? secretStoreLabel : t("本机（仅当前用户可读）", "local storage (readable only by you)")}{t("，只用于直接请求所选服务。", " and used only to contact your selected provider.")}</p>
-      <p className="onb-hint">{t("想让语音用另一家服务（比如大脑用 DeepSeek、语音用百炼）？完成引导后到「设置 → 语音」里单独配置。", "You can use different providers for reasoning and speech. Set them separately in Settings → Voice after setup.")}</p>
+      {chosen === null ? (
+        <ChatGptAccountCard role={role} demoMode={demoMode} omni={omni} onOmniChange={onOmniChange} onVerified={setGptVerified} />
+      ) : <>
+        <div className="field">
+          <span className="field-label">
+            {chosen.keyLabel}
+            {chosenKeyReady ? t("（已保存，留空保持不变）", " (saved, leave blank to keep)") : ""}
+          </span>
+          {keyField({
+            value: providerKey,
+            onChange: (v) => {
+              setProviderKey(v);
+              setProviderFb(null);
+            },
+            show: showProviderKey,
+            onToggleShow: () => setShowProviderKey((v) => !v),
+            placeholder: chosen.keyPlaceholder,
+            busy: providerBusy,
+            onSave: () => void applyProvider(),
+          })}
+        </div>
+        <Note fb={providerFb} />
+        <p className="onb-hint">{t("在", "Get a key from ")}{" "}
+          <a href={chosen.keyUrl} target="_blank" rel="noreferrer">
+            {chosen.keyUrlLabel}
+          </a>{" "}{t("获取密钥。密钥保存在", ". Your key is stored in ")}{isNativeApp() ? secretStoreLabel : t("本机（仅当前用户可读）", "local storage (readable only by you)")}{t("，只用于直接请求所选服务。", " and used only to contact your selected provider.")}</p>
+        <p className="onb-hint">{t("想让语音用另一家服务（比如大脑用 DeepSeek、语音用百炼）？完成引导后到「设置 → 语音」里单独配置。", "You can use different providers for reasoning and speech. Set them separately in Settings → Voice after setup.")}</p>
+      </>}
     </>
   );
 
@@ -872,8 +892,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   );
 
   const renderDone = () => {
-    const brain = getBaseProvider(activeProvider);
-    const brainReady = isBaseProviderKeyReady(activeProvider, omni, nativeDsSaved);
+    const brain = activeProvider === "chatgpt" ? "ChatGPT" : activeProvider ? getBaseProvider(activeProvider).title : omni?.worker_provider;
+    const brainReady = activeProvider === "chatgpt" ? gptVerified : activeProvider && isBaseProviderKeyReady(activeProvider, omni, nativeDsSaved);
     const voiceReady =
       ttsProvider === "bailian"
         ? Boolean(omni?.configured)
@@ -891,7 +911,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       {
         tone: brainReady ? "ok" : "danger",
         label: t("基础模型", "Base model"),
-        value: brainReady ? `${brain.title} · DeepSeek-V4.1-Flash` : t("未配置密钥", "Key missing"),
+        value: brain && omni?.worker_model ? `${brain} · ${omni.worker_model}` : t("未配置", "Not configured"),
       },
       { tone: voiceReady ? "ok" : "warn", label: t("语音服务", "Speech service"), value: voiceReady ? providerName : fmt("{0}（未就绪）", "{0} (not ready)", providerName) },
       {
@@ -980,7 +1000,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <span />
           )}
           <div className="row nowrap" style={{ gap: 12 }}>
-            {providerBlocked && <span className="onb-foot-hint">{t("填入密钥后才能继续", "Enter a key to continue")}</span>}
+            {providerBlocked && <span className="onb-foot-hint">{providerChoice === "chatgpt" ? t("请登录并选择「使用 GPT」", "Sign in and select Use GPT") : t("填入密钥后才能继续", "Enter a key to continue")}</span>}
             <button
               type="button"
               className="btn btn-primary onb-next"
