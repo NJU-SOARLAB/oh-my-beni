@@ -24,7 +24,206 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
         }),
     )
 }
+
+// Voice dispatch checks the selected DSH worker before sending a transcript.
+fn mock_console() -> Router {
+    Router::new().route(
+        "/model",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["provider"], "deepseek-official");
+            assert_eq!(body["model"], "deepseek-flash");
+            Json(json!({ "model": body }))
+        }),
+    )
+}
+
 #[tokio::test]
+async fn rejected_switch_preserves_saved_worker_and_next_voice_turn() {
+    use axum::http::StatusCode;
+
+    // Isolate the fallback ASR path from developer accounts and cloud ASR defaults.
+    if std::env::var_os("BENI_WORKER_TEST_CHILD").is_none() {
+        let home = std::env::temp_dir().join(format!("beni-worker-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "rejected_switch_preserves_saved_worker_and_next_voice_turn",
+            ])
+            .env("BENI_WORKER_TEST_CHILD", "1")
+            .env("HOME", &home)
+            .env("DSH_HOME", home.join("dsh"))
+            .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("OHMYBENI_BAILIAN_API_KEY")
+            .env_remove("OHMYBENI_ASR_PROVIDER")
+            .status()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(home);
+        assert!(status.success());
+        return;
+    }
+    let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("secrets");
+    let path = root.join("omni.json");
+    let selected = Arc::new(Mutex::new(Value::Null));
+    let requests = selected.clone();
+    let (console, mock) = serve(
+        Router::new()
+            .route(
+                "/model",
+                post(move |Json(body): Json<Value>| {
+                    let requests = requests.clone();
+                    async move {
+                        *requests.lock().await = body.clone();
+                        match body["model"].as_str() {
+                            Some("rejected") => (StatusCode::CONFLICT, Json(json!({}))),
+                            Some("mismatched") => (
+                                StatusCode::OK,
+                                Json(json!({"model":{"provider":"other","model":"other"}})),
+                            ),
+                            _ => (StatusCode::OK, Json(json!({"model":body}))),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/prompt",
+                post(|| async { Json(json!({"accepted": true})) }),
+            )
+            .route(
+                "/asr",
+                post(|| async { Json(json!({"text":"Beni, battery level?"})) }),
+            ),
+    )
+    .await;
+    let core = BeniCore::new(DaemonConfig {
+        asr_url: Some(format!("http://{console}/asr")),
+        ..Default::default()
+    });
+    core.audio
+        .attach_system_asr(Some(Arc::new(OfflineTranscript("Beni, what time is it?"))))
+        .await;
+    let dsh = DshManager::new(DshInitialConfig {
+        profile: "test".into(),
+        port: 0,
+        external_url: None,
+        dsh_bin: None,
+        uds_path: root.join("uds"),
+        repo_root: root.clone(),
+        daemon_http_url: String::new(),
+        omni_bridge_token: String::new(),
+    });
+    dsh.register_embedded_console(format!("http://{console}"), None, None, Some("test".into()))
+        .await
+        .unwrap();
+    let state = Arc::new(AppState {
+        core,
+        credentials_path: root.join("unused"),
+        mock_robot: Mutex::new(None),
+        omni: OmniRealtimeManager::load(&path),
+        ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
+        voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
+        dsh,
+    });
+    let (addr, server) = serve(build_router(state, None)).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/omni/config");
+    let update = |patch: Value| {
+        client
+            .post(&url)
+            .header("x-beni-role", "debug")
+            .json(&patch)
+            .send()
+    };
+    for (provider, model, other) in [
+        ("deepseek-official", "deepseek-flash", "openai"),
+        ("openai", "gpt-test", "deepseek-official"),
+    ] {
+        let ok = update(json!({
+            "worker_provider":provider, "worker_model":model, "voice_architecture":"asr_worker_tts",
+            "gatekeeper_backend":"deterministic_only", "speak_to_beni":false,
+            "wake_mode":"wake_word", "awake_window_secs":0, "speaker_volume":70
+        }))
+        .await
+        .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let saved = std::fs::read(&path).unwrap();
+        for bad in ["rejected", "mismatched"] {
+            let failed = update(json!({
+                "worker_provider":other, "worker_model":bad, "voice_architecture":"layered",
+                "gatekeeper_backend":"deepseek", "speaker_volume":99
+            }))
+            .await
+            .unwrap();
+            assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(selected.lock().await["model"], bad);
+            let live: Value = client.get(&url).send().await.unwrap().json().await.unwrap();
+            assert_eq!(live["data"]["worker_provider"], provider);
+            assert_eq!(live["data"]["worker_model"], model);
+            assert_eq!(live["data"]["voice_architecture"], "asr_worker_tts");
+            assert_eq!(live["data"]["gatekeeper_backend"], "deterministic_only");
+            assert_eq!(live["data"]["speaker_volume"], 70);
+            assert!(std::fs::read(&path).unwrap() == saved);
+            let reloaded = OmniRealtimeManager::load(&path).snapshot_config().await;
+            assert_eq!(reloaded.worker_provider, provider);
+            assert_eq!(reloaded.worker_model, model);
+            assert!(!reloaded.asr_provider_explicit);
+
+            // The local transcript established wake. The configured URL supplies the actual question.
+            let turn: Value = client
+                .post(format!(
+                    "http://{addr}/api/voice/audio?mode=wake_word&dispatch=dsh"
+                ))
+                .header("content-type", "audio/pcm")
+                .body(vec![1u8; 64000])
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(turn["dsh_dispatched"], true, "{turn}");
+            assert_eq!(turn["command"], "battery level?");
+            assert_eq!(turn["reply_language"], "en");
+            let worker = selected.lock().await;
+            assert_eq!(worker["provider"], provider);
+            assert_eq!(worker["model"], model);
+        }
+    }
+    server.abort();
+    mock.abort();
+}
+
+struct OfflineTranscript(&'static str);
+
+impl beni_daemon::audio::SystemAsrProvider for OfflineTranscript {
+    fn transcribe_pcm16k<'a>(
+        &'a self,
+        _pcm: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + 'a>> {
+        Box::pin(async move { Ok(self.0.to_string()) })
+    }
+}
+
+async fn send_test_tone(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) {
+    for seq in 0u32..65 {
+        let mut data = vec![0u8; 656];
+        data[..2].copy_from_slice(&[0xb1, 1]);
+        data[4..8].copy_from_slice(&seq.to_le_bytes());
+        data[8..12].copy_from_slice(&(seq * 320).to_le_bytes());
+        if (10..25).contains(&seq) {
+            for i in 0..320 {
+                let v = (6000. * (i as f32 * 0.15).sin()) as i16;
+                data[16 + 2 * i..18 + 2 * i].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        ws.send(Message::Binary(data.into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streaming_negotiation_vad_asr_and_result() {
     // Hermetic provider: force a fresh child environment even when a developer
     // has a real Bailian credential exported. Do not mutate process-global env.
@@ -41,11 +240,14 @@ async fn streaming_negotiation_vad_asr_and_result() {
         return;
     }
     let asr_reply = Arc::new(std::sync::Mutex::new("客厅里的灯光".to_string()));
+    let asr_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asr_calls_route = asr_calls.clone();
     let asr_reply_route = asr_reply.clone();
     let (asr, asr_task) = serve(Router::new().route(
         "/",
         post(move |body: axum::body::Bytes| {
             let reply = asr_reply_route.clone();
+            asr_calls_route.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             async move {
                 assert!(body.windows(4).any(|s| s == b"RIFF"));
                 let text = reply.lock().unwrap().clone();
@@ -101,20 +303,7 @@ async fn streaming_negotiation_vad_asr_and_result() {
         if mode == "full_duplex" {
             let mut vad = Vec::new();
             let mut telemetry = false;
-            for seq in 0u32..65 {
-                let mut data = vec![0u8; 656];
-                data[..2].copy_from_slice(&[0xb1, 1]);
-                data[4..8].copy_from_slice(&seq.to_le_bytes());
-                data[8..12].copy_from_slice(&(seq * 320).to_le_bytes());
-                if (10..25).contains(&seq) {
-                    for i in 0..320 {
-                        let v = (6000. * (i as f32 * 0.15).sin()) as i16;
-                        data[16 + 2 * i..18 + 2 * i].copy_from_slice(&v.to_le_bytes());
-                    }
-                }
-                ws.send(Message::Binary(data.into())).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            send_test_tone(&mut ws).await;
             tokio::time::timeout(Duration::from_secs(3), async {
                 while let Some(Ok(m)) = ws.next().await {
                     let v: Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
@@ -141,17 +330,23 @@ async fn streaming_negotiation_vad_asr_and_result() {
     // - shadow: observational only, playback untouched
     // - on + echo / sigh ("哎。"): filtered after ASR, playback stays ALIVE (never cuts off a story!)
     // - on + explicit stop-speaking ("别讲了"): cancels playback immediately WITHOUT PAUSED lock
-    // - on + new speech ("客厅里的灯光"): dispatches to Agent while playback stays alive until Agent speaks/stops
-    for (policy, mock_asr, beni_text, expect_action, expect_alive) in [
-        ("shadow", "客厅里的灯光", "客厅里的灯光", None, true),
-        ("on", "客厅里的灯光", "客厅里的灯光", Some("ignored_echo"), true),
-        ("on", "哎。", "我正在讲故事", Some("ignored_noise"), true),
-        ("on", "别讲了", "我正在讲故事", Some("stopped_speaking"), false),
-        ("on", "客厅里的灯光", "我正在讲故事", Some("dispatched"), true),
+    // - on + ordinary speech: suppress dispatch and preserve the active reply
+    // - templates: a stop check may silence playback, never grant a new command
+    for (policy, mock_asr, beni_text, templates, expect_action, expect_alive) in [
+        ("shadow", "客厅里的灯光", "客厅里的灯光", false, None, true),
+        ("on", "客厅里的灯光", "客厅里的灯光", false, Some("ignored_while_speaking"), true),
+        ("on", "哎。", "我正在讲故事", false, Some("ignored_while_speaking"), true),
+        ("on", "别讲了", "我正在讲故事", false, Some("stopped_speaking"), false),
+        ("on", "客厅里的灯光", "我正在讲故事", true, Some("ignored_while_speaking"), true),
+        ("on", "Stop talking", "A story", true, Some("stopped_speaking"), false),
+        ("on", "Beni, stop talking and tell me a joke", "A story", true, Some("stopped_speaking"), false),
     ] {
         *asr_reply.lock().unwrap() = mock_asr.to_string();
         omni.update_config(
-            serde_json::from_value(json!({"barge_in_mode":policy,"vad_silence_ms":250,"gatekeeper_enabled":false})).unwrap(),
+            serde_json::from_value(json!({
+                "barge_in_mode":policy, "vad_silence_ms":250, "gatekeeper_enabled":false,
+                "wake_mode":"wake_word", "awake_window_secs":if templates {0} else {30}
+            })).unwrap(),
         )
         .await
         .unwrap();
@@ -160,7 +355,7 @@ async fn streaming_negotiation_vad_asr_and_result() {
         )
             .await
             .unwrap();
-        ws.send(Message::Text(json!({"type":"hello","v":1,"sample_rate":16000,"frame_samples":320,"mode":"wake_word"}).to_string().into())).await.unwrap();
+        ws.send(Message::Text(json!({"type":"hello","v":1,"sample_rate":16000,"frame_samples":320,"mode":"wake_word","local_templates":templates}).to_string().into())).await.unwrap();
         ws.next().await.unwrap().unwrap();
         let stream = core.audio.begin_stream(None, None).await;
         core.audio.note_stream_transcript(beni_text).await;
@@ -234,14 +429,6 @@ async fn streaming_negotiation_vad_asr_and_result() {
         );
         if let Some(expected) = expect_action {
             assert_eq!(actions, vec![json!(expected)]);
-            if expected == "ignored_echo" {
-                assert!(
-                    core.audio.aec_telemetry()["false_barge_suspects"]
-                        .as_u64()
-                        .unwrap()
-                        > 0
-                );
-            }
             if expected == "stopped_speaking" {
                 assert_ne!(core.body_state().await.mode, beni_protocol::BodyMode::Paused);
             }
@@ -254,6 +441,99 @@ async fn streaming_negotiation_vad_asr_and_result() {
         }
         ws.close(None).await.unwrap();
     }
+    // A saved template must keep idle chatter local. With motion and no local
+    // stop detector, check for urgent stops without accepting a normal request.
+    omni.update_config(serde_json::from_value(json!({
+        "wake_mode":"wake_word", "awake_window_secs":0, "vad_silence_ms":250,
+        "gatekeeper_enabled":false, "barge_in_mode":"on"
+    })).unwrap()).await.unwrap();
+    core.config.write().await.suppress_onboard_ego = false;
+    let mock = beni_daemon::mock_robot::RunningMockRobot::spawn(std::net::Ipv4Addr::LOCALHOST, 0)
+        .await.unwrap();
+    core.connect(mock.credentials.clone()).await.unwrap();
+    for (speed, phrase, expected, calls) in [
+        (0, "Background chatter", "ignored_no_wake", 0),
+        (8, "Beni, tell me a joke", "ignored_no_wake", 1),
+        (8, "Emergency stop", "fast_stop", 1),
+    ] {
+        mock.state.write().await.velocity_cms = speed;
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while core.body_state().await.digest["velocity_cms"] != speed {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+        *asr_reply.lock().unwrap() = phrase.into();
+        let before = asr_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let (mut ws, _) = connect_async(format!("ws://{addr}/ws/voice")).await.unwrap();
+        ws.send(Message::Text(json!({
+            "type":"hello", "v":1, "sample_rate":16000, "frame_samples":320,
+            "mode":"wake_word", "local_templates":true
+        }).to_string().into())).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        send_test_tone(&mut ws).await;
+        // Deliberately omit a template_result to exercise the 200 ms timeout.
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let m = ws.next().await.unwrap().unwrap();
+                let v: Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+                if v["type"] == "result" { break v; }
+            }
+        }).await.unwrap();
+        assert_eq!(result["action"], expected, "{phrase}: {result}");
+        assert_eq!(result["dsh_dispatched"], false);
+        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst) - before, calls);
+        ws.close(None).await.unwrap();
+    }
+    assert_eq!(core.body_state().await.mode, beni_protocol::BodyMode::Paused);
+    core.disconnect().await;
+    mock.stop();
+    // A stale tab cannot grant wake using either its hello mode or its old
+    // follow-up window. No background clip should reach the selected recognizer.
+    let before = asr_calls.load(std::sync::atomic::Ordering::SeqCst);
+    core.audio.attach_system_asr(Some(Arc::new(OfflineTranscript("What time is it?")))).await;
+    *asr_reply.lock().unwrap() = "Beni, what time is it?".into();
+    omni.update_config(serde_json::from_value(json!({
+        "wake_mode":"wake_word", "awake_window_secs":0, "vad_silence_ms":2000,
+        "gatekeeper_enabled":false, "barge_in_mode":"on"
+    })).unwrap()).await.unwrap();
+    let (mut socket, _) = connect_async(format!("ws://{addr}/ws/voice")).await.unwrap();
+    for control in [
+        json!({"type":"hello", "v":1, "sample_rate":16000, "frame_samples":320, "mode":"continuous"}),
+        json!({"type":"awake_window", "remaining_ms":30000}),
+    ] {
+        socket.send(Message::Text(control.to_string().into())).await.unwrap();
+    }
+    let started = tokio::time::Instant::now();
+    for seq in 0u32..175 {
+        let mut frame = vec![0u8; 656];
+        frame[..2].copy_from_slice(&[0xb1, 1]);
+        frame[4..8].copy_from_slice(&seq.to_le_bytes());
+        frame[8..12].copy_from_slice(&(seq * 320).to_le_bytes());
+        // Two voiced bursts one half second apart must form a single recording.
+        if (10..25).contains(&seq) || (50..65).contains(&seq) {
+            for i in 0..320 {
+                let v = (6000. * (i as f32 * 0.15).sin()) as i16;
+                frame[16 + 2*i..18 + 2*i].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        tokio::time::sleep_until(started + Duration::from_millis(u64::from(seq) * 20)).await;
+        socket.send(Message::Binary(frame.into())).await.unwrap();
+    }
+    let mut endpoints = 0;
+    let mut results = 0;
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_millis(500), socket.next()).await {
+        let event: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        if event["event"] == "speech_end" { endpoints += 1; }
+        if event["type"] == "result" {
+            results += 1;
+            assert_eq!(event["action"], "ignored_no_wake", "{event}");
+            assert_eq!(event["offline_rejected"], true);
+            assert_eq!(event["dsh_dispatched"], false);
+        }
+    }
+    assert_eq!((endpoints, results), (1, 1));
+    assert_eq!(before, asr_calls.load(std::sync::atomic::Ordering::SeqCst));
+    socket.close(None).await.unwrap();
     assert_eq!(
         OmniRealtimeManager::load(root.join("omni.json"))
             .public_status()
@@ -348,7 +628,7 @@ async fn voiceprint_whitelist_gating_fast_stop_exempt_and_speaker_tagging() {
     // Mock DSH console-bridge `/prompt` to verify speaker identity pass-through (BENI-27 -> BENI-28/29)
     let prompts: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let prompts_r = prompts.clone();
-    let (console_addr, console_task) = serve(Router::new().route(
+    let (console_addr, console_task) = serve(mock_console().route(
         "/prompt",
         post(move |Json(body): Json<Value>| {
             let log = prompts_r.clone();
@@ -559,7 +839,7 @@ async fn voiceprint_whitelist_gating_fast_stop_exempt_and_speaker_tagging() {
 }
 
 #[tokio::test]
-async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
+async fn gatekeeper_and_mailbox_respect_mic_playback_protection() {
     let asr_reply = Arc::new(std::sync::Mutex::new(String::new()));
     let asr_reply_r = asr_reply.clone();
     let (asr_addr, asr_task) = serve(Router::new().route(
@@ -608,7 +888,7 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
     let mb_cfg_get = mailbox_cfg.clone();
     let mb_cfg_post = mailbox_cfg.clone();
     let (console_addr, console_task) = serve(
-        Router::new()
+        mock_console()
             .route(
                 "/prompt",
                 post(move |Json(body): Json<Value>| {
@@ -740,7 +1020,7 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
     let client = reqwest::Client::new();
     let dummy_pcm = vec![0u8; 3200];
 
-    // 1. Human-to-human 3rd-person Beni chatter -> NOT fast-tracked as wake, Gatekeeper returns IGNORE!
+    // 1. Third-person chatter is rejected locally, even before the optional model.
     // Main DSH `/prompt` MUST receive ZERO messages!
     *asr_reply.lock().unwrap() = "班尼刚才充了一会儿，应该够玩一晚上，你先别管它了。".into();
     *gk_reply.lock().unwrap() =
@@ -758,9 +1038,10 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
     assert_eq!(res1["action"], "ignored_side_chat", "res1={res1}");
     assert_eq!(res1["dsh_dispatched"], false);
     assert_eq!(res1["gatekeeper"]["action"], "IGNORE");
+    assert!(gk_seen_prompts.lock().unwrap().is_empty());
     assert_eq!(prompts.lock().unwrap().len(), 0, "IGNORE must never pollute main DSH");
 
-    // 2. While Beni is speaking, appreciative backchannel ("讲得真好！") -> 0ms BACKCHANNEL, stream stays ALIVE!
+    // 2. During streamed speech the mic guard runs before the gatekeeper.
     let stream_id = core.audio.begin_stream(None, None).await;
     core.audio.note_stream_transcript("从前有一只小恐龙").await;
     *asr_reply.lock().unwrap() = "讲得真好！".into();
@@ -774,7 +1055,7 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
         .json()
         .await
         .unwrap();
-    assert_eq!(res2["action"], "ignored_backchannel", "res2={res2}");
+    assert_eq!(res2["action"], "ignored_while_speaking", "res2={res2}");
     assert_eq!(res2["dsh_dispatched"], false);
     assert!(
         core.audio.push_stream_delta(&stream_id, "继续讲").await.is_ok(),
@@ -782,41 +1063,45 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
     );
     assert_eq!(prompts.lock().unwrap().len(), 0, "BACKCHANNEL must never pollute main DSH");
 
-    // 3. Interruptive override while speaking -> INTERRUPT_AND_DISPATCH cancels TTS stream + sends priority="preempt"!
-    *asr_reply.lock().unwrap() = "换个话题，帮我看看前面有啥".into();
-    *gk_reply.lock().unwrap() = json!({
-        "action": "INTERRUPT_AND_DISPATCH",
-        "tone": "催促",
-        "confidence": 0.96,
-        "reason": "明确打断并切换新任务"
-    });
-    let res3: Value = client
-        .post(format!("http://{addr}/api/voice/audio?dispatch=dsh&mode=continuous"))
-        .header("content-type", "audio/pcm")
-        .body(dummy_pcm.clone())
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(res3["action"], "dispatched", "res3={res3}");
-    assert_eq!(res3["dsh_dispatched"], true);
-    assert_eq!(res3["gatekeeper"]["action"], "INTERRUPT_AND_DISPATCH");
-    assert_eq!(res3["mailbox"]["preempted"], true);
-    assert!(
-        core.audio.push_stream_delta(&stream_id, "should-fail").await.is_err(),
-        "INTERRUPT_AND_DISPATCH must cancel active TTS stream!"
-    );
-    {
-        let log = prompts.lock().unwrap();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0]["priority"], "preempt");
-        assert_eq!(log[0]["source"], "voice");
-        assert_eq!(log[0]["tone"], "催促");
+    // Manual mode and a wake word cannot override a reply that is already in progress.
+    for (mode, text) in [
+        ("continuous", "换个话题，帮我看看前面有啥"),
+        ("wake_word", "班尼，现在几点了"),
+        ("manual", "start a stopwatch"),
+    ] {
+        *asr_reply.lock().unwrap() = text.into();
+        let res: Value = client
+            .post(format!("http://{addr}/api/voice/audio?dispatch=dsh&mode={mode}"))
+            .header("content-type", "audio/pcm")
+            .body(dummy_pcm.clone()).send().await.unwrap().json().await.unwrap();
+        assert_eq!(res["action"], "ignored_while_speaking", "{res}");
+        assert_eq!(res["dsh_dispatched"], false);
+        assert_eq!(prompts.lock().unwrap().len(), 0);
     }
+    assert!(core.audio.push_stream_delta(&stream_id, "故事").await.is_ok());
 
-    // 4. Normal addressed follow-up -> Gatekeeper receives recent main turns + ambient buffer, returns DISPATCH
+    // A deliberate speech-stop still clears playback and prevents a pending model reply.
+    *asr_reply.lock().unwrap() = "stop talking".into();
+    let stop: Value = client
+        .post(format!("http://{addr}/api/voice/audio?dispatch=dsh&mode=manual"))
+        .header("content-type", "audio/pcm")
+        .body(dummy_pcm.clone()).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stop["action"], "stopped_speaking");
+    assert_eq!(cancels.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(core.audio.push_stream_delta(&stream_id, "故事").await.is_err());
+    assert_ne!(core.body_state().await.mode, beni_protocol::BodyMode::Paused);
+    assert_eq!(prompts.lock().unwrap().len(), 0);
+
+    // An upload that overlapped playback remains protected if the ASR result arrives later.
+    *asr_reply.lock().unwrap() = "班尼，刚才说了什么".into();
+    let late: Value = client
+        .post(format!("http://{addr}/api/voice/audio?dispatch=dsh&mode=manual&overlapped_reply=true"))
+        .header("content-type", "audio/pcm")
+        .body(dummy_pcm.clone()).send().await.unwrap().json().await.unwrap();
+    assert_eq!(late["action"], "ignored_while_speaking");
+    assert_eq!(late["dsh_dispatched"], false);
+
+    // 4. The model gets the recent main conversation, without locally rejected speech.
     *asr_reply.lock().unwrap() = "我要听霸王龙的".into();
     *gk_reply.lock().unwrap() = json!({
         "action": "DISPATCH",
@@ -840,7 +1125,7 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
         let seen = gk_seen_prompts.lock().unwrap();
         let last_prompt = seen.last().unwrap();
         assert!(last_prompt.contains("你想听恐龙故事还是太空故事呀？"), "missing main turn context: {last_prompt}");
-        assert!(last_prompt.contains("班尼刚才充了一会儿"), "missing ambient window context: {last_prompt}");
+        assert!(!last_prompt.contains("班尼刚才充了一会儿"));
     }
 
     // 5. GET /api/voice/gatekeeper + POST /api/voice/gatekeeper/config syncs mailbox TTL to console-bridge
@@ -854,8 +1139,8 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
         .unwrap();
     assert_eq!(gk_snap["ok"], true);
     assert_eq!(gk_snap["data"]["counters"]["ignored"], 1);
-    assert_eq!(gk_snap["data"]["counters"]["backchannel"], 1);
-    assert_eq!(gk_snap["data"]["counters"]["interrupted"], 1);
+    assert_eq!(gk_snap["data"]["counters"]["backchannel"], 0);
+    assert_eq!(gk_snap["data"]["counters"]["interrupted"], 0);
     assert_eq!(gk_snap["data"]["counters"]["dispatched"], 1);
     assert_eq!(gk_snap["data"]["mailbox"]["online"], true);
 
@@ -872,7 +1157,92 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
     assert_eq!(mailbox_cfg.lock().unwrap()["ttlSecs"], 42);
     assert_eq!(mailbox_cfg.lock().unwrap()["idleCoalesceMs"], 350);
 
-    // 6. Fast-stop triggers `/cancel` on console-bridge to flush stale BENI-29 mailbox
+    // 6. A single-command wake cannot be extended by a browser's stale awake
+    // flag, the previous response, a bare wake, or a rejected microphone turn.
+    let single: Value = client.post(format!("http://{addr}/api/omni/config"))
+        .header("x-beni-role", "debug")
+        .json(&json!({
+            "wake_mode": "wake_word", "awake_window_secs": 0, "vad_silence_ms": 2000,
+            "speak_to_beni": false
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(single["data"]["awake_window_secs"], 0, "{single}");
+    let post_clip = |mode: &'static str, text: &'static str| {
+        *asr_reply.lock().unwrap() = text.into();
+        let request = client
+            .post(format!("http://{addr}/api/voice/audio?dispatch=dsh&mode={mode}&awake=true"))
+            .header("content-type", "audio/pcm")
+            .body(dummy_pcm.clone());
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let before = prompts.lock().unwrap().len();
+    for (mode, text, action) in [
+        ("wake_word", "Beni", "ignored_no_wake"),
+        ("wake_word", "Tell me a story", "ignored_no_wake"),
+        ("continuous", "What time is it?", "ignored_no_wake"),
+        ("wake_word", "I told Beni to sit", "ignored_side_chat"),
+        ("wake_word", "Beni, Mom, can you pass the salt?", "ignored_side_chat"),
+        ("manual", "Dad, can you help me?", "ignored_side_chat"),
+    ] {
+        let res = post_clip(mode, text).await;
+        assert_eq!(res["action"], action, "{res}");
+        assert_eq!(res["dsh_dispatched"], false);
+        assert!(res["voice_receipt"].is_null());
+        assert!(res["reply_language"].is_null());
+    }
+    let browser: Value = client.post(format!("http://{addr}/api/voice/utterance"))
+        .json(&json!({"text":"Mom, please come here", "from_microphone":true}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(browser["data"]["action"], "ignored_side_chat");
+    assert_eq!(gk_seen_prompts.lock().unwrap().len(), 1);
+    assert_eq!(prompts.lock().unwrap().len(), before);
+
+    // An explicitly selected semantic gate can veto even a plausible wake.
+    *gk_reply.lock().unwrap() = json!({
+        "action": "IGNORE", "tone": "平静", "confidence": 0.85, "reason": "旁人对话"
+    });
+    let vetoed = post_clip("wake_word", "Beni, what time is it?").await;
+    assert_eq!(vetoed["action"], "ignored_side_chat", "{vetoed}");
+    assert_eq!(gk_seen_prompts.lock().unwrap().len(), 2);
+    assert_eq!(prompts.lock().unwrap().len(), before);
+
+    let local: Value = client.post(format!("http://{addr}/api/omni/config"))
+        .header("x-beni-role", "debug")
+        .json(&json!({"gatekeeper_backend":"deterministic_only"}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(local["data"]["gatekeeper_backend"], "deterministic_only");
+    let accepted = post_clip("wake_word", "Beni, what is 2+2?").await;
+    assert_eq!(accepted["action"], "dispatched", "{accepted}");
+    assert_eq!(accepted["command"], "what is 2+2?");
+    assert_eq!(accepted["reply_language"], "en");
+    assert_eq!(accepted["awake_secs"], 0);
+    let follow_up = post_clip("wake_word", "Tell me more").await;
+    assert_eq!(follow_up["action"], "ignored_no_wake");
+    assert_eq!(prompts.lock().unwrap().len(), before + 1);
+    assert_eq!(gk_seen_prompts.lock().unwrap().len(), 2);
+
+    // Choose the language after stripping the wake word. A prior voice turn
+    // (or a Mandarin wake word) must not set a default for the next command.
+    let locale_url = format!("http://{addr}/api/settings/language");
+    let original: Value = client.get(&locale_url).send().await.unwrap().json().await.unwrap();
+    for (recording, command, language) in [
+        ("Beni, 现在几点了？", "现在几点了？", "zh"),
+        ("班尼，tell me a story", "tell me a story", "en"),
+        ("Beni, 42", "42", "zh"),
+        ("Beni, what time is it?", "what time is it?", "en"),
+    ] {
+        let response = post_clip("wake_word", recording).await;
+        assert_eq!(response["reply_language"], language, "{response}");
+        let sent = prompts.lock().unwrap();
+        let latest = sent.last().unwrap();
+        assert_eq!(latest["source"], "voice");
+        assert_eq!(latest["text"], command);
+        assert_eq!(latest["replyLanguage"], language);
+    }
+    let after: Value = client.get(&locale_url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(after["data"]["language"], original["data"]["language"]);
+
+    // 7. An emergency stop needs no wake and flushes the console mailbox.
     *asr_reply.lock().unwrap() = "急停".into();
     let res5: Value = client
         .post(format!("http://{addr}/api/voice/audio?dispatch=dsh&mode=continuous"))
@@ -886,7 +1256,7 @@ async fn gatekeeper_four_way_routing_and_mailbox_preemption_e2e() {
         .unwrap();
     assert_eq!(res5["action"], "fast_stop");
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert!(cancels.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    assert_eq!(cancels.load(std::sync::atomic::Ordering::SeqCst), 2);
 
     server.abort();
     asr_task.abort();

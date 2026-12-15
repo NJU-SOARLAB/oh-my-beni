@@ -304,15 +304,13 @@ async fn dispatch_rpc(
             Ok(json!({ "ok": true, "id": wid }))
         }
         "speech.begin" => {
+            let reply_language = params.get("replyLanguage")
+                .and_then(|value| serde_json::from_value(value.clone()).ok());
             let sess = core.current_session().await;
             let omni_opt = core.omni_manager().await;
             let native_active = omni_opt
                 .as_ref()
                 .is_some_and(|o| o.native_audio_active_within(8_000));
-            // If a new reply preempts currently playing speech, flash crisp BargeIn cue first!
-            if core.audio.is_speaking() {
-                core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
-            }
             if !native_active {
                 core.set_led_auto_preset("speaking_wave").await;
             }
@@ -340,7 +338,7 @@ async fn dispatch_rpc(
             });
             let stream_id = core
                 .audio
-                .begin_stream_with_completion(sess, None, Some(on_complete))
+                .begin_reply_stream(sess, None, Some(on_complete), reply_language)
                 .await;
             Ok(json!({ "streamId": stream_id }))
         }

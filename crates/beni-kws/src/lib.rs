@@ -139,6 +139,35 @@ pub struct KwsHit {
     pub high_confidence: bool,
 }
 
+/// Locate the first voiced frame in the opening three seconds; retain 20 ms of
+/// onset and report its offset in the original recording.
+#[cfg(has_sherpa_onnx)]
+fn wake_opening(samples: &[f32]) -> (&[f32], usize) {
+    let opening = &samples[..samples.len().min(48_000)];
+    if opening.is_empty() { return (opening, 0); }
+    let frames: Vec<f32> = opening.chunks(160).map(|frame| {
+        frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32
+    }).collect();
+    let max_power = frames.iter().copied().fold(0.0, f32::max);
+    let mut sorted = frames.clone();
+    let floor_index = sorted.len() / 5;
+    let (_, floor, _) = sorted.select_nth_unstable_by(floor_index, f32::total_cmp);
+    let threshold = (2.8 * *floor).max(0.027 * max_power);
+    let onset = frames.iter().position(|&power| power >= threshold).unwrap_or(0);
+    let offset = onset.saturating_sub(2) * 160;
+    (&opening[offset..], offset)
+}
+
+/// sherpa-onnx keeps the per-token timestamps alive until its keyword result is destroyed.
+#[cfg(has_sherpa_onnx)]
+unsafe fn keyword_timing(result: &ffi::SherpaOnnxKeywordResult) -> Option<(usize, usize)> {
+    if !(1..=256).contains(&result.count) || result.timestamps.is_null() { return None; }
+    let first = result.start_time + unsafe { *result.timestamps };
+    let last = result.start_time + unsafe { *result.timestamps.add(result.count as usize - 1) };
+    if !first.is_finite() || !last.is_finite() || first < 0.0 || last < first || last > 3600.0 { return None; }
+    Some(((first * 16_000.0) as usize, (last * 16_000.0) as usize))
+}
+
 /// Shared read-only Sherpa-ONNX KWS + Silero VAD engine handle.
 pub struct KwsEngine {
     paths: Option<KwsModelPaths>,
@@ -277,50 +306,90 @@ impl KwsEngine {
     /// Replay one endpointed, short call with the independent English subword model.
     /// A fresh stream prevents evidence from leaking across separate utterances.
     pub fn verify_short_beni_call(&self, samples: &[f32]) -> bool {
-        if samples.is_empty() || samples.len() > 32_000 {
-            return false;
-        }
+        samples.len() <= 32_000 && self.verify_leading_beni(samples)
+    }
+
+    /// Verify a name at the start of a full spoken command.
+    pub fn verify_leading_beni(&self, samples: &[f32]) -> bool {
         #[cfg(has_sherpa_onnx)]
-        if let Some(spotter) = self.english_verifier {
-            unsafe {
-                let stream = ffi::SherpaOnnxCreateKeywordStream(spotter);
-                if stream.is_null() {
-                    return false;
-                }
-                // VAD endpoints include a variable pre-roll. Locate the first voiced
-                // frame relative to both the ambient floor and utterance peak, retaining
-                // 20 ms of onset. Fixed left context avoids chunk-boundary sensitivity.
-                let frames: Vec<f32> = samples.chunks(160).map(|frame| {
-                    frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32
-                }).collect();
-                let max_power = frames.iter().copied().fold(0.0, f32::max);
-                let mut sorted = frames.clone();
-                let floor_index = sorted.len() / 5;
-                let (_, floor, _) = sorted.select_nth_unstable_by(floor_index, f32::total_cmp);
-                let threshold = (2.8 * *floor).max(0.027 * max_power);
-                let onset = frames.iter().position(|&power| power >= threshold).unwrap_or(0);
-                let speech = &samples[onset.saturating_sub(2) * 160..];
-                let peak = speech.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-                let gain = 0.28 / peak.max(0.006);
-                let mut input = Vec::with_capacity(10_240 + speech.len() + 6_400);
-                input.resize(10_240, 0.0);
-                input.extend(speech.iter().map(|x| x * gain));
-                input.resize(input.len() + 6_400, 0.0);
-                ffi::SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, input.as_ptr(), input.len() as i32);
-                let mut matched = false;
-                while !matched && ffi::SherpaOnnxIsKeywordStreamReady(spotter, stream) != 0 {
-                    ffi::SherpaOnnxDecodeKeywordStream(spotter, stream);
-                    let result = ffi::SherpaOnnxGetKeywordResult(spotter, stream);
-                    if !result.is_null() {
-                        matched = !(*result).keyword.is_null() && *(*result).keyword != 0;
-                        ffi::SherpaOnnxDestroyKeywordResult(result);
-                    }
-                }
-                ffi::SherpaOnnxDestroyOnlineStream(stream);
-                return matched;
-            }
+        {
+            let (speech, _) = wake_opening(samples);
+            self.leading_english_name_end(speech).is_some()
         }
-        false
+        #[cfg(not(has_sherpa_onnx))]
+        { let _ = samples; false }
+    }
+
+    /// A completed recording can be sent to a multilingual command recognizer only
+    /// after an opening name and additional speech. Neither evidence carries across recordings.
+    pub fn spoken_command_after_wake(
+        self: &Arc<Self>, robot_name: &str, wake_words: &[String], samples: &[f32],
+    ) -> bool {
+        #[cfg(has_sherpa_onnx)]
+        {
+            let (opening, offset) = wake_opening(samples);
+            if opening.is_empty() { return false; }
+            let accepts_beni = robot_name.eq_ignore_ascii_case("Beni")
+                || wake_words.iter().any(|w| w.eq_ignore_ascii_case("Beni"));
+            let english = accepts_beni.then(|| self.leading_english_name_end(opening)).flatten();
+            let last_token = english.or_else(|| {
+                let mut stream = self.create_kws_stream(robot_name, wake_words)?;
+                // Keep timing relative to the same onset as the English verifier.
+                stream.accept_pcm(&[0.0; 10_240]);
+                opening.chunks(320).chain(std::iter::repeat_n(&[0.0; 320][..], 20))
+                    .filter_map(|frame| stream.accept_pcm_timed(frame))
+                    // A bare primary-model match needs independent confirmation:
+                    // short names can sound like other names or common words.
+                    .find_map(|(hit, timing)| timing.filter(|(start, _)| hit.high_confidence && *start <= 16_640))
+                    .map(|(_, end)| end.saturating_sub(10_240))
+            });
+            // Sherpa timestamps mark token starts. Skip the last name token's
+            // articulation before looking for another voiced segment with Silero.
+            let Some(end) = last_token else { return false };
+            let Some(tail) = samples.get(offset + end + 3_200..) else { return false };
+            let Some(mut vad) = self.create_neural_vad(0.5, 0.25) else { return false };
+            tail.chunks(512).any(|frame| vad.process(frame))
+        }
+        #[cfg(not(has_sherpa_onnx))]
+        { let _ = (robot_name, wake_words, samples); false }
+    }
+
+    #[cfg(has_sherpa_onnx)]
+    fn leading_english_name_end(&self, speech: &[f32]) -> Option<usize> {
+        if speech.is_empty() { return None; }
+        let spotter = self.english_verifier?;
+        unsafe {
+            let stream = ffi::SherpaOnnxCreateKeywordStream(spotter);
+            if stream.is_null() { return None; }
+            let peak = speech.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let gain = 0.28 / peak.max(0.006);
+            let mut input = vec![0.0; 10_240];
+            input.extend(speech.iter().map(|x| x * gain));
+            input.resize(input.len() + 6_400, 0.0);
+            ffi::SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, input.as_ptr(), input.len() as i32);
+            let mut end = None;
+            while end.is_none() && ffi::SherpaOnnxIsKeywordStreamReady(spotter, stream) != 0 {
+                ffi::SherpaOnnxDecodeKeywordStream(spotter, stream);
+                let result = ffi::SherpaOnnxGetKeywordResult(spotter, stream);
+                if !result.is_null() {
+                    if !(*result).keyword.is_null() && *(*result).keyword != 0 {
+                        end = keyword_timing(&*result)
+                            .filter(|(start, _)| *start <= 20_000)
+                            .map(|(_, last)| last.saturating_sub(10_240));
+                    }
+                    ffi::SherpaOnnxDestroyKeywordResult(result);
+                }
+            }
+            ffi::SherpaOnnxDestroyOnlineStream(stream);
+            end
+        }
+    }
+
+    pub fn has_english_verifier(&self) -> bool {
+        #[cfg(has_sherpa_onnx)]
+        { self.english_verifier.is_some() }
+        #[cfg(not(has_sherpa_onnx))]
+        { false }
     }
 
     pub fn is_kws_ready(&self) -> bool {
@@ -378,34 +447,50 @@ impl KwsEngine {
     ) -> Option<KwsStream> {
         #[cfg(has_sherpa_onnx)]
         {
-            let spotter = self.spotter?;
             let lexicon = self.lexicon.as_ref()?;
             let (kw_lines, _) = lexicon.compile_keywords(robot_name, wake_words);
-            if kw_lines.is_empty() {
-                return None;
-            }
-            // Sherpa-ONNX `CreateKeywordStreamWithKeywords` separates keywords with `/`!
-            let inline = kw_lines.replace('\n', "/");
-            let c_inline = std::ffi::CString::new(inline.as_bytes()).ok()?;
-            let stream =
-                unsafe { ffi::SherpaOnnxCreateKeywordStreamWithKeywords(spotter, c_inline.as_ptr()) };
-            if stream.is_null() {
-                warn!(keywords = %kw_lines, "beni-kws: failed to create dynamic KWS stream");
-                return None;
-            }
-            Some(KwsStream {
-                engine: self.clone(),
-                stream,
-                signature: format!("{robot_name}|{}", wake_words.join(",")),
-                agc_gain: 1.0,
-                agc_buf: Vec::with_capacity(512),
-            })
+            self.stream_for_keywords(&kw_lines, format!("{robot_name}|{}", wake_words.join(",")))
         }
         #[cfg(not(has_sherpa_onnx))]
         {
             let _ = (robot_name, wake_words);
             None
         }
+    }
+
+    /// A local safety candidate permits transcription of this recording only. The daemon
+    /// still validates the complete command and its speaker before acting.
+    pub fn create_stop_stream(self: &Arc<Self>) -> Option<KwsStream> {
+        #[cfg(has_sherpa_onnx)]
+        {
+            let lexicon = self.lexicon.as_ref()?;
+            let phrases = ["急停", "紧急停止", "停下", "别动", "别说了", "别讲了", "安静",
+                "stop", "halt", "freeze", "emergency stop", "stop talking", "stop speaking", "be quiet"];
+            let lines = phrases.iter().filter_map(|phrase| {
+                let tokens = lexicon.phrase_to_tokens(phrase);
+                (tokens.len() >= 2).then(|| format!("{} :1.5 #0.30 @{}", tokens.join(" "), phrase.replace(' ', "_")))
+            }).collect::<Vec<_>>().join("\n");
+            self.stream_for_keywords(&lines, "safety".into())
+        }
+        #[cfg(not(has_sherpa_onnx))]
+        None
+    }
+
+    #[cfg(has_sherpa_onnx)]
+    fn stream_for_keywords(self: &Arc<Self>, lines: &str, signature: String) -> Option<KwsStream> {
+        if lines.is_empty() {
+            return None;
+        }
+        let spotter = self.spotter?;
+        let inline = std::ffi::CString::new(lines.replace('\n', "/")).ok()?;
+        let stream = unsafe { ffi::SherpaOnnxCreateKeywordStreamWithKeywords(spotter, inline.as_ptr()) };
+        if stream.is_null() {
+            warn!("beni-kws: failed to create dynamic KWS stream");
+            return None;
+        }
+        Some(KwsStream {
+            engine: self.clone(), stream, signature, agc_gain: 1.0, agc_buf: Vec::with_capacity(512),
+        })
     }
 
     pub fn create_neural_vad(&self, threshold: f32, min_silence_sec: f32) -> Option<NeuralVad> {
@@ -493,6 +578,10 @@ impl KwsStream {
     /// noise floor) so far-field `-35 dB` room speech reaches the model's trained dynamic range
     /// without amplifying background silence.
     pub fn accept_pcm(&mut self, samples_16k: &[f32]) -> Option<KwsHit> {
+        self.accept_pcm_timed(samples_16k).map(|(hit, _)| hit)
+    }
+
+    fn accept_pcm_timed(&mut self, samples_16k: &[f32]) -> Option<(KwsHit, Option<(usize, usize)>)> {
         #[cfg(has_sherpa_onnx)]
         {
             if samples_16k.is_empty() || self.stream.is_null() {
@@ -553,10 +642,7 @@ impl KwsStream {
                     if s.is_empty() {
                         None
                     } else {
-                        Some(KwsHit {
-                            keyword: s,
-                            high_confidence,
-                        })
+                        Some((KwsHit { keyword: s, high_confidence }, keyword_timing(&*res)))
                     }
                 } else {
                     None
@@ -651,6 +737,57 @@ impl NeuralVad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(has_sherpa_onnx, target_os = "macos"))]
+    #[test]
+    fn bilingual_wake_requires_an_opening_call_and_subsequent_speech() {
+        use std::process::Command;
+        let engine = KwsEngine::load_auto(None);
+        if !engine.has_english_verifier() || !engine.is_vad_ready() { return; }
+        let voices = Command::new("say").args(["-v", "?"]).output().unwrap();
+        let voices = String::from_utf8_lossy(&voices.stdout);
+        if !["Samantha", "Tingting"].iter().all(|v| voices.lines().any(|l| l.starts_with(v)))
+            || Command::new("ffmpeg").arg("-version").output().is_err() { return; }
+
+        // Synthesize into a private scratch file. No microphone, speaker, network
+        // or speech-recognition assets are needed to run this regression.
+        let dir = std::env::temp_dir().join(format!("beni-bilingual-kws-{}-{}",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("utterance.aiff");
+        let synth = |voice: &str, text: &str| -> Vec<f32> {
+            assert!(Command::new("say").args(["-v", voice, "-o"]).arg(&file)
+                .arg(text).status().unwrap().success());
+            let result = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&file)
+                .args(["-ac", "1", "-ar", "16000", "-f", "s16le", "-"]).output().unwrap();
+            assert!(result.status.success());
+            result.stdout.chunks_exact(2)
+                .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0).collect()
+        };
+        let english_name = synth("Samantha", "Beni");
+        let mandarin = synth("Tingting", "给我讲一个笑话");
+        let complete = synth("Tingting", "班尼，给我讲一个笑话");
+        let bare = synth("Tingting", "班尼");
+        let personal = synth("Tingting", "嘿团子，给我讲一个笑话");
+        let other = synth("Samantha", "Benji, what color is a bluebird?");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let wakes = vec!["Beni".to_owned(), "班尼".to_owned()];
+        let command = |samples: &[f32]| engine.spoken_command_after_wake("Beni", &wakes, samples);
+        for pause_ms in [30, 300, 1200] {
+            let mut samples = english_name.clone();
+            samples.resize(samples.len() + 16 * pause_ms, 0.0);
+            samples.extend_from_slice(&mandarin);
+            assert!(command(&samples), "missed English call + Mandarin command, pause {pause_ms} ms");
+        }
+        assert!(command(&complete), "missed Mandarin call + Mandarin command");
+        assert!(engine.spoken_command_after_wake("团子", &[], &personal));
+        assert!(!engine.spoken_command_after_wake("团子", &[], &complete));
+        for samples in [&english_name, &bare, &mandarin, &other, &personal] {
+            assert!(!command(samples), "expected a standalone name or unrelated speech to stay local");
+        }
+    }
 
     #[test]
     fn compiles_bilingual_keywords_for_default_and_custom_names() {

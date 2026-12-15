@@ -1,5 +1,6 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
+import { consoleRequestId } from "./voice-reply-language.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1063,7 +1064,10 @@ export function apply(
           receivedAtMs,
           priority,
           timeZone: typeof body.timeZone === "string" ? body.timeZone : undefined,
-          requestId: typeof body.requestId === "string" ? body.requestId : randomUUID(),
+          requestId: consoleRequestId(
+            typeof body.requestId === "string" && body.requestId ? body.requestId : randomUUID(),
+            body.source, body.replyLanguage,
+          ),
           bypassCoalesce,
         });
         notify(state);

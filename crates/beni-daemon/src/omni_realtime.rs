@@ -473,6 +473,11 @@ pub struct OmniConfig {
 }
 
 impl OmniConfig {
+    /// Zero disables follow-up listening. Wake evidence belongs to one utterance only.
+    pub(crate) fn single_command_wake(&self) -> bool {
+        self.wake_mode == "wake_word" && self.awake_window_secs == 0
+    }
+
     fn custom_asr_language(&self) -> &str {
         self.asr_custom_language.as_deref().unwrap_or(self.language.code())
     }
@@ -490,6 +495,10 @@ impl OmniConfig {
     pub fn effective_wake_words(&self) -> Vec<String> {
         crate::core::effective_wake_words(&self.robot_name, &self.wake_words)
     }
+}
+
+fn normalize_awake_window(secs: u64) -> u64 {
+    if secs == 0 { 0 } else { secs.clamp(5, 120) }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1382,6 +1391,7 @@ struct StandbyWs {
 struct HeardAudio {
     prompt_hint: String,
     pcm_16k: Vec<u8>,
+    reply_language: ConversationLanguage,
     captured_at: Instant,
 }
 
@@ -1441,6 +1451,8 @@ impl RealtimeAsrStreamHandle {
 
 pub struct OmniRealtimeManager {
     config: RwLock<OmniConfig>,
+    // Serialize patches without holding the reader lock across a DSH request.
+    config_writer: Mutex<()>,
     bridge_token: String,
     live: Mutex<Option<LiveSession>>,
     asr_ws: Mutex<Option<WarmAsrConn>>,
@@ -1454,6 +1466,46 @@ pub struct OmniRealtimeManager {
     worker_facts: Mutex<VecDeque<String>>,
     last_native_audio_ms: AtomicU64,
     http_client: reqwest::Client,
+}
+
+/// A validated patch remains private until the selected worker confirms it.
+/// Dropping the update (including request cancellation) discards the staged file.
+pub(crate) struct PreparedOmniConfig<'a> {
+    manager: &'a OmniRealtimeManager,
+    _writer: tokio::sync::MutexGuard<'a, ()>,
+    candidate: OmniConfig,
+    staged: StagedConfigFile,
+    reset_caches: bool,
+}
+
+struct StagedConfigFile(PathBuf);
+
+impl Drop for StagedConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl PreparedOmniConfig<'_> {
+    pub(crate) fn candidate(&self) -> &OmniConfig {
+        &self.candidate
+    }
+
+    pub(crate) async fn commit(self) -> Result<OmniPublicStatus> {
+        let mut live = self.manager.config.write().await;
+        let mut next = self.candidate;
+        // These independent settings may have changed during model confirmation.
+        next.language = live.language;
+        next.robot_name = live.robot_name.clone();
+        // Publish both changes together, with no cancellation point between them.
+        std::fs::rename(&self.staged.0, &next.secret_path)?;
+        *live = next;
+        drop(live);
+        if self.reset_caches {
+            self.manager.reset_config_caches().await;
+        }
+        Ok(self.manager.public_status().await)
+    }
 }
 
 impl OmniRealtimeManager {
@@ -1721,8 +1773,8 @@ impl OmniRealtimeManager {
         let awake_window_secs = file_cfg
             .as_ref()
             .and_then(|f| f.awake_window_secs)
-            .unwrap_or(30)
-            .clamp(5, 120);
+            .map(normalize_awake_window)
+            .unwrap_or(30);
         // Default empty ("") -> instant 15ms onboard happy chime + cyan LED + nod (zero mic blackout!).
         let wake_reply_text = file_cfg
             .as_ref()
@@ -1819,6 +1871,7 @@ impl OmniRealtimeManager {
             }
         };
         let mgr = Arc::new(Self {
+            config_writer: Mutex::new(()),
             config: RwLock::new(OmniConfig {
                 language: language.unwrap_or_default(),
                 // Older files wrote default IDs on every unrelated settings save.
@@ -2078,6 +2131,13 @@ impl OmniRealtimeManager {
     }
 
     pub async fn update_config(&self, patch: OmniConfigPatch) -> Result<OmniPublicStatus> {
+        self.prepare_config_update(patch).await?.commit().await
+    }
+
+    pub(crate) async fn prepare_config_update(
+        &self,
+        patch: OmniConfigPatch,
+    ) -> Result<PreparedOmniConfig<'_>> {
         if patch
             .barge_in_mode
             .as_deref()
@@ -2155,7 +2215,8 @@ impl OmniRealtimeManager {
             || patch.voice.is_some()
             || patch.wake_words.is_some()
             || patch.wake_reply_text.is_some();
-        let mut cfg = self.config.write().await;
+        let writer = self.config_writer.lock().await;
+        let mut cfg = self.snapshot_config().await;
         if let Some(k) = patch.api_key {
             let trimmed = k.trim().to_string();
             if !trimmed.is_empty() {
@@ -2370,7 +2431,7 @@ impl OmniRealtimeManager {
             }
         }
         if let Some(secs) = patch.awake_window_secs {
-            cfg.awake_window_secs = secs.clamp(5, 120);
+            cfg.awake_window_secs = normalize_awake_window(secs);
         }
         if let Some(reply) = patch.wake_reply_text {
             cfg.wake_reply_text = reply.trim().to_string();
@@ -2428,7 +2489,8 @@ impl OmniRealtimeManager {
             model: Some(cfg.model.clone()),
             voice_architecture: Some(cfg.voice_architecture.clone()),
             tts_provider: Some(cfg.tts_provider.clone()),
-            asr_provider: Some(cfg.asr_provider.clone()),
+            // Keep automatic routing (including BENI_ASR_URL) across unrelated saves.
+            asr_provider: cfg.asr_provider_explicit.then(|| cfg.asr_provider.clone()),
             asr_bailian_mode: Some(cfg.asr_bailian_mode.clone()),
             asr_openrouter_base_url: Some(cfg.asr_openrouter_base_url.clone()),
             asr_openrouter_model: Some(cfg.asr_openrouter_model.clone()),
@@ -2480,30 +2542,38 @@ impl OmniRealtimeManager {
             mailbox_ttl_secs: Some(cfg.mailbox_ttl_secs),
             mailbox_idle_coalesce_ms: Some(cfg.mailbox_idle_coalesce_ms),
         };
-        let body = serde_json::to_string_pretty(&persisted)?;
-        tokio::fs::write(&cfg.secret_path, body).await?;
+        let body = serde_json::to_vec_pretty(&persisted)?;
+        let path = cfg.secret_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&cfg.secret_path, std::fs::Permissions::from_mode(0o600));
-        }
-        drop(cfg);
+        options.mode(0o600);
+        let mut file = options.open(&path).await?;
+        let staged = StagedConfigFile(path);
+        use tokio::io::AsyncWriteExt;
+        file.write_all(&body).await?;
+        file.flush().await?;
+        Ok(PreparedOmniConfig {
+            manager: self,
+            _writer: writer,
+            candidate: cfg,
+            staged,
+            reset_caches: should_reset_caches,
+        })
+    }
 
-        // Reset cached sockets & wake-ack PCM only when endpoint/model/voice/wake settings changed
-        if should_reset_caches {
-            self.clear_live().await;
-            if let Some(mut old_asr) = self.asr_ws.lock().await.take() {
-                let _ = old_asr.ws.close(None).await;
-            }
-            if let Some(mut old_stream_asr) = self.stream_asr_ws.lock().await.take() {
-                let _ = old_stream_asr.ws.close(None).await;
-            }
-            if let Some(mut old_sb) = self.standby_ws.lock().await.take() {
-                let _ = old_sb.ws.close(None).await;
-            }
-            *self.wake_ack_cache.lock().await = None;
+    async fn reset_config_caches(&self) {
+        self.clear_live().await;
+        if let Some(mut old_asr) = self.asr_ws.lock().await.take() {
+            let _ = old_asr.ws.close(None).await;
         }
-        Ok(self.public_status().await)
+        if let Some(mut old_stream_asr) = self.stream_asr_ws.lock().await.take() {
+            let _ = old_stream_asr.ws.close(None).await;
+        }
+        if let Some(mut old_sb) = self.standby_ws.lock().await.take() {
+            let _ = old_sb.ws.close(None).await;
+        }
+        *self.wake_ack_cache.lock().await = None;
     }
 
     /// Resolve which voice parameter matches a given Realtime model (`_v3.1` voices for Qwen Audio 3.1,
@@ -2635,10 +2705,16 @@ impl OmniRealtimeManager {
     }
 
     /// Attach a 16 kHz mono s16le PCM user recording so the next Omni turn hears the user directly.
-    pub async fn set_heard_audio(&self, prompt_hint: String, pcm_16k: Vec<u8>) {
+    pub async fn set_heard_audio(
+        &self,
+        prompt_hint: String,
+        pcm_16k: Vec<u8>,
+        reply_language: ConversationLanguage,
+    ) {
         *self.heard.lock().await = Some(HeardAudio {
             prompt_hint,
             pcm_16k,
+            reply_language,
             captured_at: Instant::now(),
         });
     }
@@ -3304,12 +3380,16 @@ impl OmniRealtimeManager {
         core: Arc<BeniCore>,
         user_text: &str,
         user_pcm16k: Option<Vec<u8>>,
+        reply_language: Option<ConversationLanguage>,
         on_delegate: F,
     ) -> Result<LayeredTurnResult>
     where
         F: FnOnce(String) + Send + 'static,
     {
-        let cfg = self.config.read().await.clone();
+        let mut cfg = self.config.read().await.clone();
+        if let Some(language) = reply_language {
+            cfg.language = language;
+        }
         let Some(api_key) = cfg.api_key.clone().filter(|k| !k.trim().is_empty()) else {
             bail!("Bailian Realtime API key not configured");
         };
@@ -4482,7 +4562,7 @@ impl OmniRealtimeManager {
                 .into_response();
         }
 
-        let cfg = self.config.read().await.clone();
+        let mut cfg = self.config.read().await.clone();
         let Some(api_key) = cfg.api_key.clone().filter(|k| !k.trim().is_empty()) else {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -4499,6 +4579,14 @@ impl OmniRealtimeManager {
             .unwrap_or(&cfg.model)
             .to_string();
         let mut exchange = ModelExchange::parse(&body);
+        if let Some(last) = exchange.lines.iter().rev().find(|line| !line.from_model) {
+            if let Some(heard) = self.heard.lock().await.as_ref().filter(|h| {
+                h.captured_at.elapsed().as_secs() <= HEARD_TTL_SECS
+                    && !h.prompt_hint.is_empty() && last.text.contains(&h.prompt_hint)
+            }) {
+                cfg.language = heard.reply_language;
+            }
+        }
         exchange.instructions.push('\n');
         exchange.instructions.push_str(cfg.language.reply_instruction());
         let has_images = !exchange.latest_images.is_empty()
@@ -6574,6 +6662,38 @@ records:
     }
 
     #[tokio::test]
+    async fn pending_model_change_is_private_and_does_not_revert_the_language() {
+        let root = std::env::temp_dir().join(format!("beni-stage-{}", uuid::Uuid::new_v4()));
+        let path = root.join("config.json");
+        let manager = OmniRealtimeManager::load(&path);
+        let patch = OmniConfigPatch {
+            worker_provider: Some("openai".into()),
+            worker_model: Some("gpt-test".into()),
+            ..Default::default()
+        };
+        let pending = manager.prepare_config_update(patch.clone()).await.unwrap();
+        assert_eq!(pending.candidate().worker_provider, "openai");
+        assert_eq!(manager.public_status().await.worker_provider, "deepseek-official");
+        assert!(!path.exists());
+        drop(pending);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        let pending = manager.prepare_config_update(patch).await.unwrap();
+        manager.set_conversation_language(ConversationLanguage::En).await.unwrap();
+        manager.set_robot_name("Milo").await;
+        let saved = pending.commit().await.unwrap();
+        assert_eq!(saved.worker_provider, "openai");
+        assert_eq!(saved.robot_name, "Milo");
+        assert_eq!(manager.conversation_language().await, ConversationLanguage::En);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn persists_and_validates_provider_first_tts_config() {
         let tmp_dir = std::env::temp_dir().join(format!("ohmybeni-tts-test-{}", uuid::Uuid::new_v4()));
         let secret_path = tmp_dir.join("secrets/bailian_realtime.json");
@@ -6843,6 +6963,26 @@ records:
         assert_eq!(st2.asr_custom_model, "sensevoice");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn one_command_wake_persists_without_reopening_a_followup_window() {
+        let root = std::env::temp_dir().join(format!("beni-wake-{}", uuid::Uuid::new_v4()));
+        let path = root.join("omni.json");
+        let mgr = OmniRealtimeManager::load(&path);
+        mgr.update_config(OmniConfigPatch {
+            wake_mode: Some("wake_word".into()),
+            awake_window_secs: Some(0),
+            vad_silence_ms: Some(2000),
+            ..Default::default()
+        }).await.unwrap();
+        let cfg = OmniRealtimeManager::load(path).snapshot_config().await;
+        assert!(cfg.single_command_wake());
+        assert_eq!(cfg.vad_silence_ms, 2000);
+        assert_eq!(normalize_awake_window(1), 5);
+        assert_eq!(normalize_awake_window(30), 30);
+        assert_eq!(normalize_awake_window(300), 120);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

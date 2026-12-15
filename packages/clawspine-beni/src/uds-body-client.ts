@@ -87,11 +87,7 @@ export class UdsBodyClient implements BodyClient {
 
     this.speech = {
       begin: async (options) => {
-        const res = await this.rpc<{ streamId: string }>("speech.begin", {
-          turnId: options?.turnId,
-          emotion: options?.emotion,
-          voice: options?.voice,
-        });
+        const res = await this.rpc<{ streamId: string }>("speech.begin", { ...options });
         return { streamId: res.streamId };
       },
       push: async (streamId, textDelta) => {
