@@ -153,11 +153,11 @@ final class BeniDaemonBridge: @unchecked Sendable {
                         enable_system_asr: useSystemAsr,
                         callback_ctx: ctxPtr,
                         on_h265: beniMobileOnH265,
-                        on_tts: beniMobileOnTts,
+                        on_tts: nil,
                         on_asr: beniMobileOnAsr,
                         on_log: beniMobileOnLog
                     )
-                    let h = beni_mobile_start(&cfg, &errorPtr)
+                    let h = beni_mobile_start_with_tts_locale(&cfg, false, false, beniMobileOnTts, &errorPtr)
                     if h == nil {
                         // Retry on ephemeral loopback port if 8765 is busy (e.g. Simulator sharing macOS loopback!)
                         if let e = errorPtr {
@@ -165,7 +165,7 @@ final class BeniDaemonBridge: @unchecked Sendable {
                             errorPtr = nil
                         }
                         cfg.listen_port = 0
-                        return beni_mobile_start(&cfg, &errorPtr)
+                        return beni_mobile_start_with_tts_locale(&cfg, false, false, beniMobileOnTts, &errorPtr)
                     }
                     return h
                 }
@@ -289,8 +289,8 @@ final class BeniDaemonBridge: @unchecked Sendable {
         return String(cString: locale)
     }
 
-    fileprivate func handleTtsRequest(reqId: UInt64, text: String, voice: String?) {
-        audioManager.synthesizePcm48k(text: text, voiceHint: voice, localeID: speechLocale) { [weak self] result in
+    fileprivate func handleTtsRequest(reqId: UInt64, text: String, voice: String?, locale: String?) {
+        audioManager.synthesizePcm48k(text: text, voiceHint: voice, localeID: locale ?? speechLocale) { [weak self] result in
             guard let self, let h = self.handle else { return }
             switch result {
             case .success(let samples):
@@ -356,13 +356,15 @@ private func beniMobileOnTts(
     ctx: UnsafeMutableRawPointer?,
     reqId: UInt64,
     text: UnsafePointer<CChar>?,
-    voice: UnsafePointer<CChar>?
+    voice: UnsafePointer<CChar>?,
+    locale: UnsafePointer<CChar>?
 ) {
     guard let ctx, let text else { return }
     let bridge = Unmanaged<BeniDaemonBridge>.fromOpaque(ctx).takeUnretainedValue()
     let t = String(cString: text)
     let v = voice.map { String(cString: $0) }
-    bridge.handleTtsRequest(reqId: reqId, text: t, voice: v)
+    let language = locale.map { String(cString: $0) }
+    bridge.handleTtsRequest(reqId: reqId, text: t, voice: v, locale: language)
 }
 
 private func beniMobileOnAsr(

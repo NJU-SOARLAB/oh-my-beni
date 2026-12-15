@@ -118,12 +118,12 @@ final class MacBeniDaemonBridge: @unchecked Sendable {
                         enable_system_asr: useSystemAsr,
                         callback_ctx: ctxPtr,
                         on_h265: macBeniOnH265,
-                        on_tts: macBeniOnTts,
+                        on_tts: nil,
                         on_asr: macBeniOnAsr,
                         on_log: macBeniOnLog
                     )
                     // Bind 0.0.0.0:8765 (bind_lan = true) and auto-start pure-Rust ROS 2 DDS (auto_start_ros2 = true)
-                    let h = beni_mobile_start_ex(&cfg, true, true, &errorPtr)
+                    let h = beni_mobile_start_with_tts_locale(&cfg, true, true, macBeniOnTts, &errorPtr)
                     if h == nil {
                         // Automatic fallback to ephemeral LAN port 0.0.0.0:0 if 8765 is already busy
                         if let e = errorPtr {
@@ -131,7 +131,7 @@ final class MacBeniDaemonBridge: @unchecked Sendable {
                             errorPtr = nil
                         }
                         cfg.listen_port = 0
-                        return beni_mobile_start_ex(&cfg, true, true, &errorPtr)
+                        return beni_mobile_start_with_tts_locale(&cfg, true, true, macBeniOnTts, &errorPtr)
                     }
                     return h
                 }
@@ -290,8 +290,8 @@ final class MacBeniDaemonBridge: @unchecked Sendable {
         return String(cString: locale)
     }
 
-    fileprivate func handleTtsRequest(reqId: UInt64, text: String, voice: String?) {
-        audioManager.synthesizePcm48k(text: text, voiceHint: voice, localeID: speechLocale) { [weak self] result in
+    fileprivate func handleTtsRequest(reqId: UInt64, text: String, voice: String?, locale: String?) {
+        audioManager.synthesizePcm48k(text: text, voiceHint: voice, localeID: locale ?? speechLocale) { [weak self] result in
             guard let self else { return }
             self.handleLock.lock()
             defer { self.handleLock.unlock() }
@@ -366,13 +366,15 @@ private func macBeniOnTts(
     ctx: UnsafeMutableRawPointer?,
     reqId: UInt64,
     text: UnsafePointer<CChar>?,
-    voice: UnsafePointer<CChar>?
+    voice: UnsafePointer<CChar>?,
+    locale: UnsafePointer<CChar>?
 ) {
     guard let ctx, let text else { return }
     let bridge = Unmanaged<MacBeniDaemonBridge>.fromOpaque(ctx).takeUnretainedValue()
     let t = String(cString: text)
     let v = voice.map { String(cString: $0) }
-    bridge.handleTtsRequest(reqId: reqId, text: t, voice: v)
+    let language = locale.map { String(cString: $0) }
+    bridge.handleTtsRequest(reqId: reqId, text: t, voice: v, locale: language)
 }
 
 private func macBeniOnAsr(
