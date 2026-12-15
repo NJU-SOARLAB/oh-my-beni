@@ -26,12 +26,12 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State,
+        ConnectInfo, DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use beni_protocol::{ClientRole, ExternalPoseInput, OdomConfig};
 use beni_transport::BeniCredentials;
@@ -3076,13 +3076,54 @@ async fn post_dsh_config(
     Ok(Json(json!({ "ok": true, "data": status })))
 }
 
+// The dashboard can also be served over LAN and accepts cross-origin requests.
+// Account management is intentionally local to the machine receiving the OAuth callback.
+fn local_account_request(peer: Option<std::net::SocketAddr>, headers: &HeaderMap) -> bool {
+    if !peer.is_some_and(|addr| addr.ip().to_canonical().is_loopback()) {
+        return false;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    if !matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]") || host.contains('@') {
+        return false;
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        return origin == format!("http://{host}").as_str() || origin == format!("https://{host}").as_str();
+    }
+    // Same-origin fetch may omit Origin. Require the explicit dashboard header
+    // in this case so a plain form POST cannot start an authorization flow.
+    headers.get("x-beni-role").is_some_and(|value| value == "debug")
+}
+
 async fn proxy_dsh_console(
     State(st): State<Arc<AppState>>,
     method: Method,
     AxumPath(subpath): AxumPath<String>,
     OriginalUri(uri): OriginalUri,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    // Reject paths that URL normalization at either proxy hop could reinterpret.
+    if !subpath.split('/').all(|part| {
+        !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    }) {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid console path").into_response();
+    }
+    if subpath == "chatgpt" {
+        if method != Method::POST || !local_account_request(peer.map(|Extension(ConnectInfo(addr))| addr), &headers) {
+            return api_err(StatusCode::FORBIDDEN, "Open the local dashboard to manage ChatGPT.").into_response();
+        }
+        match resolve_role(&headers, &st.core).await {
+            Ok(ClientRole::Debug) => {}
+            Ok(_) => return api_err(StatusCode::FORBIDDEN, "Debug role required").into_response(),
+            Err(error) => return error.into_response(),
+        }
+    }
     match st
         .dsh
         .proxy_console(method, &subpath, uri.query(), body.to_vec())
@@ -3090,7 +3131,7 @@ async fn proxy_dsh_console(
     {
         Ok((status, content_type, bytes)) => (
             status,
-            [(header::CONTENT_TYPE, content_type)],
+            [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store".into())],
             bytes,
         )
             .into_response(),
@@ -3529,6 +3570,30 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn account_linking_requires_the_local_dashboard() {
+        let here = Some("127.0.0.1:12345".parse().unwrap());
+        let lan = Some("192.168.1.2:12345".parse().unwrap());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "localhost:8765".parse().unwrap());
+        assert!(!local_account_request(here, &headers));
+        headers.insert("x-beni-role", "debug".parse().unwrap());
+        assert!(local_account_request(here, &headers));
+        headers.insert(header::ORIGIN, "http://localhost:8765".parse().unwrap());
+        assert!(local_account_request(here, &headers));
+        assert!(!local_account_request(None, &headers));
+        assert!(!local_account_request(lan, &headers));
+        headers.insert(header::ORIGIN, "https://other.example".parse().unwrap());
+        assert!(!local_account_request(here, &headers));
+        headers.insert(header::HOST, "other.example".parse().unwrap());
+        assert!(!local_account_request(here, &headers));
     }
 }
 
