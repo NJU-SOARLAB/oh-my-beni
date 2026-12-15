@@ -1,6 +1,6 @@
 ---
 translationKey: guide/quickstart
-sourceRevision: 6
+sourceRevision: 13
 ---
 
 # Day-1 Hardware Bring-Up Runbook (G0–G10)
@@ -29,19 +29,19 @@ This runbook walks engineers through bringing up a physical **Mondo Beni** robot
 
 ## First-Launch Setup in the App {#app-onboarding}
 
-After installing the prebuilt macOS App (`v0.1.1`) or building the iPhone / iPad / macOS app from source (see [Install & Build Apps](./apps.md#macos-release)), the app opens a 7-page onboarding wizard automatically on first launch, walking through the LAN pairing above and the model key required for voice conversation and the Agent after G7. Once finished or skipped, the completion flag is persisted natively in `UserDefaults` (`ohmybeni.onboardingDone`) because the embedded `beni-daemon` falls back to an ephemeral port whenever `8765` is busy, which changes the WebView origin and would reset `localStorage`. You can reopen the wizard at any time from the **「新手引导」** (*Onboarding*) button at the top right of Settings; the browser dashboard never opens it automatically unless `?onboarding=1` is appended to the URL.
+After installing the prebuilt macOS App (`v0.1.1`) or building the iPhone / iPad / macOS app from source (see [Install & Build Apps](./apps.md#macos-release)), the app opens a 7-page onboarding wizard automatically on first launch, walking through the LAN pairing above and the model provider used for voice conversation and the Agent after G7. Once finished or skipped, the completion flag is persisted natively in `UserDefaults` (`ohmybeni.onboardingDone`) because the embedded `beni-daemon` falls back to an ephemeral port whenever `8765` is busy, which changes the WebView origin and would reset `localStorage`. You can reopen the wizard at any time from the **「新手引导」** (*Onboarding*) button at the top right of Settings; the browser dashboard never opens it automatically unless `?onboarding=1` is appended to the URL.
 
 | Wizard page | What you do | Maps to this runbook |
 | --- | --- | --- |
 | Feature tour (3 pages) | Preview the three core capabilities with live animated 3D Beni scenes (talking, driving, rising to look around) | — |
 | Connect your Beni | Paste the Mondo App pairing JSON (with an optional IP override), save, and connect | Before You Start step 2, G0–G5 |
-| Choose a base model provider | Pick one of four providers and enter a single API key (required) to configure both brain and speech | Voice conversation and Agent after G7 |
+| Choose a base model provider | Choose an API-key preset for the Agent and speech, or use the ChatGPT account option on the managed local dashboard | Voice conversation and Agent after G7 |
 | Wake word and voice | Record the wake word 2–3 times, audition voices, and pick one (optional) | G7 |
 | Ready | Review the configuration checklist and pick one of the four feature entry cards | — |
 
 ![OhMyBeni onboarding first feature page with the live animated 3D Beni and voice wake-up overview](/shots/onboarding-welcome.png)
 
-The provider page configures both the Agent brain and speech stack with **one key**—a DeepSeek key is no longer required. All four presets use DeepSeek-V4.1-Flash as the brain, listed in the order shown in the UI:
+The four API-key presets below configure both the Agent and speech. For a ChatGPT account, follow [Sign in on the managed local dashboard](#chatgpt-account).
 
 | Option | Key required | Brain route / model | Speech recognition and synthesis |
 | --- | --- | --- | --- |
@@ -63,7 +63,34 @@ Key details to keep in mind:
 
 - **Verified (2026-12-03)**: With a real Token Plan key, `deepseek-v4.1-flash` chat completion passed against the Token Plan OpenAI-compatible endpoint; through an isolated `beni-daemon`, applying the Token Plan preset, synthesizing audio with both `longanlingxin` and `longanlufeng`, and transcribing a Chinese test utterance all succeeded. In the installed macOS app, the embedded DSH lists and can select both `bailian` and `openrouter`, and the loopback proxy rejects requests without the token (HTTP `401`).
 - **Not yet verified**: Full spoken conversation on a physical robot for any of the three non-DeepSeek presets; the standard-Bailian model name `deepseek-v4.1-flash` (confirmed on Token Plan only); the OpenRouter route with a real key; and onboarding on a physical iPhone/iPad (layout, microphone wake-word recording, and pairing).
-- **Limitation**: The `bailian` and `openrouter` brain routes are registered only in the embedded DSH of the iOS / macOS apps; a desktop `beni-daemon` paired with an external DSH profile still offers DeepSeek only.
+- **Limitation**: The `bailian` and `openrouter` presets require the embedded DSH in the iOS or macOS app. For ChatGPT on a desktop, use the managed DSH setup below.
+
+### Sign in with ChatGPT on the managed local dashboard {#chatgpt-account}
+
+1. On the computer running `beni-daemon` and its managed DeepSeek Harness (DSH), open the dashboard at the **loopback URL printed by the daemon**, using the same scheme, hostname, and port for the dashboard and API. Use the Debug role. Keep local port `1455` free for the browser sign-in callback.
+2. Open **Settings → Agent and models → ChatGPT account** and choose **Sign in with ChatGPT**. The same account card is available on the onboarding provider page. Approve the requested plan access on OpenAI’s page and return to the dashboard. When connected, the card lists the models eligible for your account.
+3. Pick a model and choose **Use GPT**. This selects the model in the current Agent session, saves it as the worker for later speech turns, and switches the voice gatekeeper to local rules. DSH stores the account grant locally. Disconnecting it affects other profiles that share the same `DSH_HOME`.
+4. For voice on macOS, choose **Use local speech** when the card offers it. This separately selects on-device speech recognition and synthesis. The standalone daemon uses installed macOS 26 speech assets for the selected language and uses `say` with `ffmpeg` for playback. After installing additional speech assets, restart the standalone daemon to refresh its language list.
+
+**Switch models.** In the Agent console, choose an available DeepSeek model to switch back. In the direct speech pipeline, selecting a ChatGPT model for both text and voice also enables local filtering. The picker checks your account and the installed model catalog. If a switch is rejected, the previous voice settings stay in effect. Use **Refresh models** on the ChatGPT account card to retry a failed lookup.
+
+**One command per wake.** Open **Settings → Hands-free and wake words**. Choose **Wake word → Listen for one command**, check that the pause is **2000 ms**, and save. Turn on hands-free listening and say “Beni, what time is it?” You can pause for less than two seconds after the name or during the question. Two seconds of silence end the recording. If you only say the name, Beni goes back to standby. Say the name again for each new question, including after a reply.
+
+Hands-free listening uses the computer’s microphone to check for the name. On a Mac with local recognition available, the daemon checks speech locally before sending a candidate command to the selected speech recognizer. On devices without local recognition, cloud transcription may be needed to detect the name. The dashboard also checks each microphone transcript for speech addressed to someone else before handing it to the Agent. These rules can misinterpret ambiguous phrases. Push-to-talk skips the wake word and keeps the address check.
+
+**Spoken replies.** After checking that you’re talking to Beni, the app checks the language of each command locally. English requests get English replies. Other requests, including unclear ones such as a number alone, default to Mandarin. For mixed speech, the app looks at the words you use to ask the question. With bilingual recognition, switch languages between turns by asking the next question in the other language. **CN / EN** sets the language of the dashboard, typed chat and local Apple speech recognition. On Mac and iPhone, native synthesis uses each reply’s language for the acknowledgment and answer.
+
+In ASR → worker → TTS mode, select **DeepSeek** for speech synthesis to hear both languages in your chosen voice. While the model works, Beni can say “I got it” or “收到” in the same language as the reply. These short clips use a local voice and may sound different from the full answer. Beni skips the clip if the speaker is off or the local voice isn’t ready.
+
+**To stop a reply**, say “Stop talking” with full-duplex hands-free listening and spoken stops enabled. You can also use **Interrupt**, including when the microphone is muted. Ordinary speech captured during playback is ignored. Wait until Beni finishes before asking your next question. Emergency stop remains available separately. If a saved wake template misses a stop while Beni is speaking or moving and no local stop detector is available, the selected recognizer may receive that clip. This check can only stop playback or motion. It cannot start a new command.
+
+**The browser shows success but the dashboard says sign-in failed.** The local callback page confirms that the browser returned to the computer. DSH must still reach `auth.openai.com` to exchange the code, save the grant, and reach `api.openai.com` to list models. If the dashboard reports a network error and your browser uses a proxy, check the managed DSH launcher's `HTTPS_PROXY` setting. Keep `localhost` and `127.0.0.1` in `NO_PROXY`. After changing these settings, restart managed DSH and start a fresh sign-in. Never share the callback URL.
+
+**A model is available to my account but missing from the picker.** Choose **Refresh models**. OhMyBeni checks the account list against the model catalog bundled with the managed DSH installation. If the card names a model that the catalog lacks, update the managed runtime, restart DSH, and refresh the list again. For example, `@earendil-works/pi-ai` `1.10.0` includes GPT-6.3 Astra and its tool settings. Version `1.8.0` lacks this entry. Signing in again does not update the catalog.
+
+Local tests used DSH `0.2.3-alpha.4` and Node.js `24.22`. They covered sign-in and inference with Pi `1.8`, then GPT-6.3 Astra selection, chat, and voice routing with Pi `1.10`. These tests used mock responses. A reply in your Agent console verifies access with your account.
+
+GPT receives the user’s text and the conversation context sent by Beni, including the transcript of a spoken turn. ChatGPT plan usage covers eligible Responses API requests. Speech recognition and synthesis use the speech providers selected in Beni. [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source) · [Model availability](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) · [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
 ## Gate Overview & Decoupled Path
 
