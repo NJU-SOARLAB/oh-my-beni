@@ -9,6 +9,7 @@ members = [
     "crates/beni-daemon",
     "crates/beni-mobile-ffi",
     "crates/beni-ros2-bridge",
+    "apps/windows",
 ]
 
 [workspace.package]

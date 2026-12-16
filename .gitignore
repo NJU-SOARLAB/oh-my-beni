@@ -39,3 +39,10 @@ xcuserdata/
 *.xcarchive
 *.ipa
 *.dmg
+
+# Local worktrees, datasets & Windows/Android portable bundles
+.worktrees/
+dist-windows/
+dist-android/
+datasets/
+data/

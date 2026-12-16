@@ -504,7 +504,7 @@ export const App: React.FC = () => {
                     : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
                   : fmt("喊「{0}」", "Say “{0}”", firstWakeWord);
 
-  const isMacNative = getRuntimePlatform() === "macos";
+  const isMacNative = getRuntimePlatform() === "macos" || getRuntimePlatform() === "windows";
   const isPhoneLockedView = viewport.layoutClass === "phone" && tab === "voice";
   const isTabletLockedView = viewport.layoutClass === "tablet" && tab === "voice";
   const isDesktopLockedView =

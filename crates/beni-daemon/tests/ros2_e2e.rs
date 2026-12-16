@@ -6,13 +6,13 @@ use beni_daemon::omni_realtime::OmniRealtimeManager;
 use beni_daemon::ros2::{Ros2ConfigPatch, Ros2Manager};
 use beni_daemon::voiceprint::VoiceprintManager;
 use beni_protocol::BodyMode;
-use beni_ros2_bridge::bridge::{reliable_qos, sensor_qos, BENI_JOINT_NAMES};
+use beni_ros2_bridge::bridge::{create_ros2_context, reliable_qos, sensor_qos, BENI_JOINT_NAMES};
 use beni_ros2_bridge::msgs::{
     BatteryState, DiagnosticArray, Imu, JointState, Odometry, Path, Point, Pose, PoseStamped,
     Quaternion, RosBool, RosFloat32, RosInt32, RosString, TFMessage, UInt32MultiArray, Vector3,
 };
 use futures_util::StreamExt;
-use ros2_client::{Context, ContextOptions, MessageTypeName, Name, NodeName, NodeOptions};
+use ros2_client::{MessageTypeName, Name, NodeName, NodeOptions};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -41,7 +41,7 @@ async fn pure_rust_ros2_dds_full_bidirectional_bridge_and_monitor_e2e() {
 
     let tmp_cfg = std::env::temp_dir().join(format!("ohmybeni-ros2-cfg-{}.json", uuid::Uuid::new_v4().simple()));
     let tmp_vp = std::env::temp_dir().join(format!("ohmybeni-ros2-vp-{}.json", uuid::Uuid::new_v4().simple()));
-    let omni = OmniRealtimeManager::load("/tmp/nonexistent-omni-test.json");
+    let omni = OmniRealtimeManager::load(std::env::temp_dir().join("nonexistent-omni-test.json"));
     let ros2 = Ros2Manager::load(&tmp_cfg, daemon_http_url.clone(), None);
     let voiceprint = VoiceprintManager::load(&tmp_vp);
     let app_state = Arc::new(AppState {
@@ -53,7 +53,7 @@ async fn pure_rust_ros2_dds_full_bidirectional_bridge_and_monitor_e2e() {
             profile: "ohmybeni".into(),
             port: 8890,
             external_url: None,
-            uds_path: std::path::PathBuf::from("/tmp/ohmybeni-ros2-test.sock"),
+            uds_path: std::env::temp_dir().join("ohmybeni-ros2-test.sock"),
             daemon_http_url: daemon_http_url.clone(),
             repo_root: std::path::PathBuf::from("."),
             omni_bridge_token: omni.bridge_token().to_string(),
@@ -82,7 +82,7 @@ async fn pure_rust_ros2_dds_full_bidirectional_bridge_and_monitor_e2e() {
     assert_eq!(boot.state, "running");
 
     // 3. Spawn a second independent ROS 2 DDS participant simulating `ros2 topic echo` & `ros2 topic pub`!
-    let peer_ctx = Context::with_options(ContextOptions::new().domain_id(domain_id)).unwrap();
+    let peer_ctx = create_ros2_context(domain_id).unwrap();
     let mut peer_node = peer_ctx
         .new_node(
             NodeName::new("/test_peer", "ros2_cli_sim").unwrap(),

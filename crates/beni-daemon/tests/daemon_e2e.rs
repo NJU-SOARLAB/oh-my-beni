@@ -1,17 +1,16 @@
 use beni_daemon::core::{BeniCore, DaemonConfig};
 use beni_daemon::mock_robot::RunningMockRobot;
-use beni_daemon::uds_server::RunningUdsServer;
+use beni_daemon::uds_server::{connect_ipc_client, IpcClientStream, RunningUdsServer};
 use beni_protocol::{BodyMode, ClientRole, GoalStatus};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 
 async fn uds_rpc(
-    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    reader: &mut BufReader<ReadHalf<IpcClientStream>>,
+    writer: &mut WriteHalf<IpcClientStream>,
     id: u64,
     method: &str,
     params: Value,
@@ -147,8 +146,8 @@ async fn uds_body_protocol_v21_concurrent_goals_speech_and_disconnect_hold() {
         .expect("start UDS server");
 
     // Client 1: Agent role
-    let stream1 = UnixStream::connect(&sock_path).await.unwrap();
-    let (rd1, wr1) = stream1.into_split();
+    let stream1 = connect_ipc_client(&uds_srv.socket_path).await.unwrap();
+    let (rd1, wr1) = tokio::io::split(stream1);
     let mut r1 = BufReader::new(rd1);
     let mut w1 = wr1;
 
@@ -231,16 +230,16 @@ async fn uds_body_protocol_v21_concurrent_goals_speech_and_disconnect_hold() {
 
     // Client 2: Agent CANNOT resume when paused; Client 3 (Guardian) CAN!
     core.emergency_stop("child", "停下").await;
-    let stream2 = UnixStream::connect(&sock_path).await.unwrap();
-    let (rd2, wr2) = stream2.into_split();
+    let stream2 = connect_ipc_client(&uds_srv.socket_path).await.unwrap();
+    let (rd2, wr2) = tokio::io::split(stream2);
     let mut r2 = BufReader::new(rd2);
     let mut w2 = wr2;
     let _ = uds_rpc(&mut r2, &mut w2, 1, "hello", json!({ "role": "agent" })).await;
     let agent_resume = uds_rpc(&mut r2, &mut w2, 2, "resume", json!({})).await;
     assert_eq!(agent_resume["ok"], json!(false));
 
-    let stream3 = UnixStream::connect(&sock_path).await.unwrap();
-    let (rd3, wr3) = stream3.into_split();
+    let stream3 = connect_ipc_client(&uds_srv.socket_path).await.unwrap();
+    let (rd3, wr3) = tokio::io::split(stream3);
     let mut r3 = BufReader::new(rd3);
     let mut w3 = wr3;
     let _ = uds_rpc(&mut r3, &mut w3, 1, "hello", json!({ "role": "guardian" })).await;

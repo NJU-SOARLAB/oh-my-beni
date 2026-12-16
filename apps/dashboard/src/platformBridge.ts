@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export type RuntimePlatform = "web" | "ios" | "macos" | "android";
+export type RuntimePlatform = "web" | "ios" | "macos" | "android" | "windows";
 export type HapticStyle = "light" | "medium" | "heavy" | "warning" | "error";
 export type DriveControlMode = "auto" | "joystick" | "keyboard";
 export type OrientationLockMode = "auto" | "landscape" | "portrait";
@@ -52,7 +52,7 @@ export interface NativeCapabilities {
 export interface OhMyBeniNativeBridge {
   personalWakeTemplates?: import("./hooks/wakeAcoustic").WakeAcousticTemplate[];
   forgetPersonalWakeTemplates?: (ids: string[]) => void;
-  readonly platform: "ios" | "macos" | "android";
+  readonly platform: "ios" | "macos" | "android" | "windows";
   readonly appVersion?: string;
   readonly osVersion?: string;
   readonly capabilities?: Partial<NativeCapabilities>;
@@ -204,7 +204,12 @@ export function useMobilePrefs(): [MobilePrefs, (patch: Partial<MobilePrefs>) =>
 
 export function getRuntimePlatform(): RuntimePlatform {
   const native = typeof window !== "undefined" ? window.__OHMYBENI_NATIVE__ : undefined;
-  if (native?.platform === "ios" || native?.platform === "macos" || native?.platform === "android") {
+  if (
+    native?.platform === "ios" ||
+    native?.platform === "macos" ||
+    native?.platform === "android" ||
+    native?.platform === "windows"
+  ) {
     return native.platform;
   }
   return "web";
@@ -224,7 +229,7 @@ export function getNativeCapabilities(): NativeCapabilities {
     systemAsr: Boolean(native?.capabilities?.systemAsr),
     embeddedDsh: Boolean(native?.capabilities?.embeddedDsh),
     remoteTunnel: Boolean(native?.capabilities?.remoteTunnel),
-    localRos2: native?.capabilities?.localRos2 ?? (!isNative || native?.platform === "macos"),
+    localRos2: native?.capabilities?.localRos2 ?? (!isNative || native?.platform === "macos" || native?.platform === "windows"),
   };
 }
 
