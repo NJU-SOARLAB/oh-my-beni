@@ -12,6 +12,7 @@ use beni_daemon::{
     audio::{SystemAsrProvider, SystemTtsProvider},
     core::{BeniCore, DaemonConfig},
     dsh::{DshInitialConfig, DshManager},
+    fmrag::FmragManager,
     http_api::{build_router, AppState},
     omni_realtime::{ConversationLanguage, OmniRealtimeManager},
     ros2::Ros2Manager,
@@ -485,6 +486,7 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
         let credentials_path = data_dir.join("secrets/beni_pairing.json");
         let auto_connect_creds_path = credentials_path.clone();
         let voiceprint = VoiceprintManager::load(data_dir.join("secrets/voiceprints.json"));
+        let fmrag = FmragManager::load(data_dir.join("secrets/fmrag_config.json"));
         let app_state = Arc::new(AppState {
             core: core.clone(),
             mock_robot: AsyncMutex::new(None),
@@ -493,6 +495,7 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
             omni: omni.clone(),
             ros2: ros2.clone(),
             voiceprint,
+            fmrag,
         });
 
         let router = build_router(app_state, static_dir);

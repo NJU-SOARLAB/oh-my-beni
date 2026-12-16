@@ -2,6 +2,7 @@ use axum::{Json, Router, routing::{get, post}};
 use beni_daemon::{
     core::{BeniCore, DaemonConfig},
     dsh::{DshInitialConfig, DshManager},
+    fmrag::FmragManager,
     gatekeeper::{DEFAULT_OPENROUTER_CHAT_URL, GatekeeperManager},
     http_api::{AppState, build_router},
     omni_realtime::OmniRealtimeManager,
@@ -123,6 +124,7 @@ async fn rejected_switch_preserves_saved_worker_and_next_voice_turn() {
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
         dsh,
+        fmrag: FmragManager::load(root.join("fmrag.json")),
     });
     let (addr, server) = serve(build_router(state, None)).await;
     let client = reqwest::Client::new();
@@ -280,6 +282,7 @@ async fn streaming_negotiation_vad_asr_and_result() {
             daemon_http_url: String::new(),
             omni_bridge_token: String::new(),
         }),
+        fmrag: FmragManager::load(root.join("fmrag.json")),
     });
     let (addr, server) = serve(build_router(state, None)).await;
     for (policy, capture, mode) in [
@@ -668,6 +671,7 @@ async fn voiceprint_whitelist_gating_fast_stop_exempt_and_speaker_tagging() {
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
         dsh,
+        fmrag: FmragManager::load(root.join("fmrag.json")),
     });
     let (addr, server) = serve(build_router(state, None)).await;
     let client = reqwest::Client::new();
@@ -1015,6 +1019,7 @@ async fn gatekeeper_and_mailbox_respect_mic_playback_protection() {
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
         dsh,
+        fmrag: FmragManager::load(root.join("fmrag.json")),
     });
     let (addr, server) = serve(build_router(state, None)).await;
     let client = reqwest::Client::new();
@@ -1287,6 +1292,7 @@ async fn brain_and_omni_proxy_accept_multimodal_payloads_above_axum_default_2mib
             daemon_http_url: String::new(),
             omni_bridge_token: String::new(),
         }),
+        fmrag: FmragManager::load(root.join("fmrag.json")),
     });
     let (addr, server) = serve(build_router(state, None)).await;
 

@@ -4,6 +4,7 @@ pub mod audio;
 pub mod core;
 pub mod coverage_mapper;
 pub mod dsh;
+pub mod fmrag;
 pub mod gatekeeper;
 pub mod http_api;
 pub mod imu_diag;

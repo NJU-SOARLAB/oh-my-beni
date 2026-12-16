@@ -16,6 +16,7 @@ mod windows_app {
     use beni_daemon::{
         core::{BeniCore, DaemonConfig},
         dsh::{DshInitialConfig, DshManager},
+        fmrag::FmragManager,
         http_api::{build_router, AppState},
         mock_robot::RunningMockRobot,
         network::{build_server_network_info, format_startup_banner},
@@ -350,6 +351,7 @@ mod windows_app {
             let omni_manager = OmniRealtimeManager::load(secrets_dir.join("bailian_realtime.json"));
             core.attach_omni(omni_manager.clone()).await;
             let voiceprint_manager = VoiceprintManager::load(secrets_dir.join("voiceprints.json"));
+            let fmrag_manager = FmragManager::load(secrets_dir.join("fmrag_config.json"));
             let ros2_manager = Ros2Manager::load(
                 secrets_dir.join("ros2_config.json"),
                 daemon_http_url.clone(),
@@ -410,6 +412,7 @@ mod windows_app {
                 omni: omni_manager,
                 ros2: ros2_manager,
                 voiceprint: voiceprint_manager,
+                fmrag: fmrag_manager,
             });
             let router = build_router(app_state, Some(static_dir.clone()));
 

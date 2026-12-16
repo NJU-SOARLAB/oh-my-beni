@@ -1,5 +1,6 @@
 use beni_daemon::core::{BeniCore, DaemonConfig};
 use beni_daemon::dsh::{DshInitialConfig, DshManager};
+use beni_daemon::fmrag::FmragManager;
 use beni_daemon::http_api::{build_router, AppState};
 use beni_daemon::mock_robot::RunningMockRobot;
 use beni_daemon::omni_realtime::OmniRealtimeManager;
@@ -44,6 +45,7 @@ async fn pure_rust_ros2_dds_full_bidirectional_bridge_and_monitor_e2e() {
     let omni = OmniRealtimeManager::load(std::env::temp_dir().join("nonexistent-omni-test.json"));
     let ros2 = Ros2Manager::load(&tmp_cfg, daemon_http_url.clone(), None);
     let voiceprint = VoiceprintManager::load(&tmp_vp);
+    let fmrag = FmragManager::load(std::env::temp_dir().join("nonexistent-fmrag-test.json"));
     let app_state = Arc::new(AppState {
         core: core.clone(),
         mock_robot: Mutex::new(None),
@@ -61,6 +63,7 @@ async fn pure_rust_ros2_dds_full_bidirectional_bridge_and_monitor_e2e() {
         omni,
         ros2: ros2.clone(),
         voiceprint,
+        fmrag,
     });
     let router = build_router(app_state, None);
     let server_task = tokio::spawn(async move {

@@ -1400,6 +1400,110 @@ export async function clearVoiceGatekeeperLog(role: UiRole = "debug"): Promise<G
   return res.data;
 }
 
+export interface FmragConfig {
+  agx_url: string;
+  profile: string;
+  vlm_lifecycle: "online" | "deferred" | string;
+  stream_hz: number;
+  include_stereo: boolean;
+  sync_optimized_pose: boolean;
+}
+
+export interface FmragStreamStats {
+  streaming: boolean;
+  frames_sent: number;
+  frames_failed: number;
+  frames_skipped_stale: number;
+  poses_synced_back: number;
+  last_rtt_ms?: number | null;
+  last_sent_ms?: number | null;
+  last_error?: string | null;
+}
+
+export interface FmragRemoteHealth {
+  ok?: boolean;
+  host?: string;
+  device?: string;
+  memory?: { total_gb: number; available_gb: number; used_gb: number };
+  disk_data_avail_gb?: number;
+  vlm?: { running: boolean; provider?: string; model?: string; endpoint?: string };
+  clip_service?: { running: boolean; port?: number; model?: string; frontend?: string };
+  mapping_stack?: {
+    running: boolean;
+    mode?: string;
+    profile?: string;
+    output_dir?: string;
+    frames_ingested?: number;
+    last_frame_ms?: number | null;
+    ros_connected?: boolean;
+  };
+  rag_db?: {
+    path?: string | null;
+    exists?: boolean;
+    counts?: { floors: number; rooms: number; entities: number; events: number };
+  };
+}
+
+export interface FmragStatusSnapshot {
+  config: FmragConfig;
+  reachable: boolean;
+  probe_rtt_ms?: number | null;
+  probe_error?: string | null;
+  remote_health?: FmragRemoteHealth | null;
+  stream: FmragStreamStats;
+}
+
+export interface FmragSceneGraphPayload {
+  ok?: boolean;
+  db_path?: string | null;
+  revision?: number | null;
+  counts?: { floors: number; rooms: number; entities: number; events: number };
+  floors?: Array<{
+    floor_uid: string;
+    floor_index?: number;
+    display_floor?: number;
+    z_min?: number;
+    z_max?: number;
+  }>;
+  rooms?: Array<{
+    room_uid: string;
+    floor_uid?: string;
+    room_type?: string;
+    functions?: string[];
+    description?: string;
+    entity_count?: number;
+    centroid?: [number, number, number];
+  }>;
+  entities?: Array<{
+    entity_uid: string;
+    label: string;
+    room_uid?: string | null;
+    floor_uid?: string | null;
+    centroid?: [number, number, number];
+    visual_caption?: string | null;
+    temporal_state?: string | null;
+  }>;
+}
+
+export interface FmragQueryResponse {
+  ok?: boolean;
+  question?: string;
+  answer?: string;
+  latency_ms?: number;
+  db_path?: string;
+  grounded_targets?: Array<{
+    uid?: string;
+    label?: string;
+    floor?: string | number | null;
+    room?: string | null;
+    centroid?: [number, number, number] | null;
+    visual_caption?: string | null;
+    score?: number | null;
+  }>;
+  evidence_count?: number;
+  error?: string;
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown; role?: UiRole } = {},

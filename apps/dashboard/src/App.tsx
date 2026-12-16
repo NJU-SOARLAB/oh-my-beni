@@ -31,6 +31,7 @@ import {
 import { VoiceTab } from "./components/VoiceTab";
 import { DshTab, resolveSameSiteIframeUrl } from "./components/DshTab";
 import { TelemetryHmsTab } from "./components/TelemetryHmsTab";
+import { MappingTab } from "./components/MappingTab";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { MicPickerPopoverButton } from "./components/MicDevicePicker";
@@ -45,10 +46,11 @@ import {
   type Tone,
 } from "./components/ui";
 
-type TabId = "voice" | "telemetry" | "dsh" | "explorer";
+type TabId = "voice" | "mapping" | "telemetry" | "dsh" | "explorer";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; mobileLabel: string; icon: IconName }> = [
   { id: "voice", label: t("互动与驾驶", "Drive & voice"), mobileLabel: t("互动驾驶", "Drive & voice"), icon: "joystick" },
+  { id: "mapping", label: t("采集建图", "Mapping"), mobileLabel: t("建图", "Mapping"), icon: "layers" },
   { id: "telemetry", label: t("遥测与健康", "Telemetry & health"), mobileLabel: t("遥测", "Telemetry"), icon: "activity" },
   { id: "dsh", label: "Agent", mobileLabel: "Agent", icon: "sparkle" },
   { id: "explorer", label: t("协议实验室", "Protocol lab"), mobileLabel: t("协议", "Protocol"), icon: "compass" },
@@ -638,6 +640,7 @@ export const App: React.FC = () => {
                     {snap.observed_count}/{snap.total_registry_topics}
                   </span>
                 )}
+                {item.id === "mapping" && snap?.slam_recorder?.active && <StatusDot tone="danger" />}
                 {item.id === "telemetry" && snap && snap.hms_faults.length > 0 && <StatusDot tone="danger" />}
                 {item.id === "telemetry" && (!snap || snap.hms_faults.length === 0) && ros2Status?.state === "running" && (
                   <StatusDot tone="ok" />
@@ -884,7 +887,17 @@ export const App: React.FC = () => {
       </header>
 
       {/* Live workspace */}
-      <main className={`workspace ${tab === "dsh" ? "workspace-dsh" : tab === "voice" ? "workspace-cockpit" : ""}`}>
+      <main
+        className={`workspace ${
+          tab === "dsh"
+            ? "workspace-dsh"
+            : tab === "voice"
+              ? "workspace-cockpit"
+              : tab === "mapping"
+                ? "workspace-mapping"
+                : ""
+        }`}
+      >
         {!snap ? (
           <div className="loading-state">
             <div>
@@ -943,6 +956,15 @@ export const App: React.FC = () => {
                 onToggleSafetyLock={() => snap && void setSafetyLock(!snap.companion_mode)}
                 safetyBusy={safetyBusy}
               />
+            ) : tab === "mapping" ? (
+              <MappingTab
+                snap={snap}
+                role={role}
+                colorMode={theme}
+                demoMode={demoMode}
+                notify={notify}
+                onOpenSettings={() => openSettings("robot")}
+              />
             ) : tab === "telemetry" ? (
               <TelemetryHmsTab
                 snap={snap}
@@ -953,6 +975,7 @@ export const App: React.FC = () => {
                 notify={notify}
                 onOpenSettings={() => openSettings("robot")}
                 onOpenRos2Settings={() => openSettings("ros2")}
+                onOpenMapping={() => setTab("mapping")}
               />
             ) : tab === "explorer" ? (
               <ExplorerTab snap={snap} registry={registry} role={role} notify={notify} />
@@ -1081,17 +1104,18 @@ export const App: React.FC = () => {
 
         <button
           type="button"
-          className={`mobile-tab-btn ${tab === "explorer" ? "active" : ""}`}
-          aria-current={tab === "explorer" ? "page" : undefined}
+          className={`mobile-tab-btn ${tab === "mapping" ? "active" : ""}`}
+          aria-current={tab === "mapping" ? "page" : undefined}
           onClick={() => {
             triggerHaptic("light");
-            setTab("explorer");
+            setTab("mapping");
           }}
         >
           <span className="mobile-tab-icon">
-            <Icon name="compass" size={19} stroke={tab === "explorer" ? 2.1 : 1.8} />
+            <Icon name="layers" size={19} stroke={tab === "mapping" ? 2.1 : 1.8} />
+            {snap?.slam_recorder?.active && <StatusDot tone="danger" />}
           </span>
-          <span className="mobile-tab-label">{t("协议", "Protocol")}</span>
+          <span className="mobile-tab-label">{t("建图", "Mapping")}</span>
         </button>
       </nav>
 

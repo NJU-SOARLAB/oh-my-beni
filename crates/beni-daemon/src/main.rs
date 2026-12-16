@@ -8,6 +8,7 @@ use beni_daemon::{
     audio::{generate_sine_tone_pcm, AudioEngine, TtsConfig},
     core::{BeniCore, DaemonConfig},
     dsh::{DshInitialConfig, DshManager},
+    fmrag::FmragManager,
     http_api::{build_router, AppState},
     mock_robot::RunningMockRobot,
     network::{build_server_network_info, format_startup_banner},
@@ -189,6 +190,7 @@ async fn main() -> Result<()> {
             #[cfg(has_macos_cli_asr)]
             macos_cli_asr::attach(&core, omni_manager.clone()).await;
             let voiceprint_manager = VoiceprintManager::load(repo_root.join("secrets/voiceprints.json"));
+            let fmrag_manager = FmragManager::load(repo_root.join("secrets/fmrag_config.json"));
 
             let ros2_manager = Ros2Manager::load(
                 repo_root.join("secrets/ros2_config.json"),
@@ -260,6 +262,7 @@ async fn main() -> Result<()> {
                 omni: omni_manager,
                 ros2: ros2_manager,
                 voiceprint: voiceprint_manager,
+                fmrag: fmrag_manager,
             });
             let addr: SocketAddr = format!("{host}:{port}").parse()?;
             let listener = tokio::net::TcpListener::bind(addr).await?;
