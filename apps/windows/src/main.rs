@@ -433,6 +433,7 @@ mod windows_app {
                     .with_graceful_shutdown(async move {
                         let _ = shutdown_rx.await;
                         info!("Shutting down embedded OhMyBeni daemon...");
+                        let _ = core_stop.stop_slam_recording().await;
                         ros2_stop.stop().await;
                         dsh_stop.shutdown().await;
                         core_stop.disconnect().await;

@@ -21,7 +21,9 @@ docs/site/.vitepress/dist/
 # Rust / Node / Python / Build outputs & captures
 target/
 dist/
-captures/
+captures/*
+!captures/boards/
+!captures/boards/**
 __pycache__/
 *.pyc
 .venv/

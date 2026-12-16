@@ -82,7 +82,7 @@ const POINTER_DRIVE_SCALE = 0.6;
 
 const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 const HOLD_KEYS = new Set([...MOVE_KEYS, "KeyI", "KeyJ", "KeyK", "KeyL", "Shift"]);
-const TAP_KEYS = new Set(["Space", "KeyC"]);
+const TAP_KEYS = new Set(["Space", "KeyC", "KeyR"]);
 
 const JUMP_LOCKED_MSG = t("安全锁开启中，已限制跳跃（点击顶栏「安全锁」解锁后可跳）", "The safety lock disables jumping. Unlock it in the top bar to jump.");
 const STOWED_DRIVE_MSG = t("按 Space / 手柄 A 从收纳启动站起", "Press Space or gamepad A to stand up from the stowed position");
@@ -505,6 +505,17 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const [kbdActive, setKbdActive] = useState(false);
   const kbdUserMutedRef = useRef(false);
   const [pressed, setPressed] = useState<ReadonlySet<string>>(() => new Set());
+  const [spinDir, setSpinDir] = useState<0 | 1 | -1>(0);
+  const spinRef = useRef<{
+    active: boolean;
+    dir: 1 | -1;
+    accumRad: number;
+    lastYaw: number | null;
+    startedMs: number;
+  }>({ active: false, dir: 1, accumRad: 0, lastYaw: null, startedMs: 0 });
+  const snapOdomYawRef = useRef<number | null>(null);
+  snapOdomYawRef.current =
+    typeof snap.odometry?.yaw === "number" && Number.isFinite(snap.odometry.yaw) ? snap.odometry.yaw : null;
   const [stickBoost, setStickBoost] = useState(false);
   const [jumping, setJumping] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
@@ -787,13 +798,23 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     }
   }, []);
 
+  const stopSpin = useCallback((msg?: string) => {
+    if (!spinRef.current.active) return;
+    spinRef.current.active = false;
+    spinRef.current.accumRad = 0;
+    spinRef.current.lastYaw = null;
+    setSpinDir(0);
+    if (msg) showHint(msg);
+  }, [showHint]);
+
   const clearKeys = useCallback(() => {
+    stopSpin();
     clearSticks();
     if (kbdKeysRef.current.size === 0 && ptrKeysRef.current.size === 0) return;
     kbdKeysRef.current.clear();
     ptrKeysRef.current.clear();
     setPressed(new Set());
-  }, [clearSticks]);
+  }, [clearSticks, stopSpin]);
 
   const openDrivingHud = useCallback((auto = false) => {
     autoEnteredHudRef.current = auto;
@@ -937,15 +958,41 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     else showHint(t("已是趴地收纳，按 Space 启动站起", "Already stowed. Press Space to stand up."));
   };
 
+  const toggleSpin = (dir: 1 | -1 = 1) => {
+    if (postureRef.current === "stowed") {
+      showHint(STOWED_DRIVE_MSG, true);
+      return;
+    }
+    if (!canDrive) return;
+    if (spinRef.current.active) {
+      stopSpin(t("已停止原地转圈", "Stopped in-place spin"));
+      return;
+    }
+    triggerHaptic("light");
+    spinRef.current = {
+      active: true,
+      dir,
+      accumRad: 0,
+      lastYaw: snapOdomYawRef.current,
+      startedMs: Date.now(),
+    };
+    setSpinDir(dir);
+    showHint(t("开始慢速原地转圈 360°（按 R 或任意方向键停止）", "Starting slow 360° in-place spin (press R or any move key to stop)"));
+  };
+
   const actionsRef = useRef({
     stepUp,
     stepDown,
+    toggleSpin,
+    stopSpin,
     cycleView: (_dir: 1 | -1) => {},
     togglePreview: () => {},
     estop: () => {},
   });
   actionsRef.current.stepUp = stepUp;
   actionsRef.current.stepDown = stepDown;
+  actionsRef.current.toggleSpin = toggleSpin;
+  actionsRef.current.stopSpin = stopSpin;
 
   const { gamepadConnected, gamepadName, gamepadActive, gamepadVectorRef } = useGamepadDrive(canDrive, {
     onStepUp: () => actionsRef.current.stepUp(),
@@ -971,6 +1018,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     if (!kbdActive) return;
     const kbd = kbdKeysRef.current;
     const dropKbd = () => {
+      actionsRef.current.stopSpin();
       if (kbd.size === 0) return;
       kbd.clear();
       syncPressed();
@@ -984,6 +1032,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       if (isTypingTarget(e.target) || hasOpenModal()) return;
       const code = normalizeKey(e.code);
       if (code === "Escape") {
+        actionsRef.current.stopSpin(t("已停止原地转圈", "Stopped in-place spin"));
         if (!e.shiftKey) {
           kbdUserMutedRef.current = true;
           setKbdActive(false);
@@ -995,9 +1044,18 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       if (e.repeat || kbd.has(code)) return;
       kbd.add(code);
       syncPressed();
-      if (code === "Space") actionsRef.current.stepUp();
-      else if (code === "KeyC") actionsRef.current.stepDown();
-      else if (MOVE_KEYS.has(code) && postureRef.current === "stowed") showHint(STOWED_DRIVE_MSG, true);
+      if (code === "KeyR") {
+        actionsRef.current.toggleSpin(e.shiftKey ? -1 : 1);
+      } else if (code === "Space") {
+        actionsRef.current.stopSpin();
+        actionsRef.current.stepUp();
+      } else if (code === "KeyC") {
+        actionsRef.current.stopSpin();
+        actionsRef.current.stepDown();
+      } else if (MOVE_KEYS.has(code)) {
+        actionsRef.current.stopSpin();
+        if (postureRef.current === "stowed") showHint(STOWED_DRIVE_MSG, true);
+      }
     };
     const onUp = (e: KeyboardEvent) => {
       const code = normalizeKey(e.code);
@@ -1027,7 +1085,37 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     let wasActive = false;
     const neutral: JoystickIntent = { forward: 0, turn: 0, gimbal_yaw: 0, pitch: 0 };
     const iv = window.setInterval(() => {
-      const v = intentVector();
+      let v = intentVector();
+      if (v.forward !== 0 || v.turn !== 0) {
+        actionsRef.current.stopSpin();
+      } else if (spinRef.current.active) {
+        const curYaw = snapOdomYawRef.current;
+        if (curYaw !== null) {
+          if (spinRef.current.lastYaw !== null) {
+            const delta = Math.atan2(
+              Math.sin(curYaw - spinRef.current.lastYaw),
+              Math.cos(curYaw - spinRef.current.lastYaw),
+            );
+            if (Math.abs(delta) < 1.2) {
+              spinRef.current.accumRad += Math.abs(delta);
+            }
+          }
+          spinRef.current.lastYaw = curYaw;
+        }
+        if (
+          spinRef.current.accumRad >= Math.PI * 2 - 0.08 ||
+          Date.now() - spinRef.current.startedMs >= 14_000
+        ) {
+          actionsRef.current.stopSpin(t("已完成原地 360° 转圈", "Completed 360° in-place spin"));
+        } else {
+          v = {
+            forward: 0,
+            turn: spinRef.current.dir * 0.55,
+            gimbal_yaw: v.gimbal_yaw,
+            pitch: v.pitch,
+          };
+        }
+      }
       const active = v.forward !== 0 || v.turn !== 0 || v.gimbal_yaw !== 0 || v.pitch !== 0;
       if (!active) {
         if (wasActive) {
@@ -1388,7 +1476,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     sub: string,
     opts: { tap?: () => void; variant?: string } = {},
   ) => {
-    const down = pressed.has(code);
+    const down = pressed.has(code) || (code === "KeyR" && spinDir !== 0);
     return (
       <button
         type="button"
@@ -3122,6 +3210,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                           {keycap("Space", "Space", spaceSub, { tap: stepUp, variant: "keycap-mod" })}
                           <span className="mod-label">{spaceSub}</span>
                         </div>
+                        <div className="mod-row">
+                          {keycap("KeyR", "R", spinDir !== 0 ? t("停转", "Stop") : t("转圈", "Spin"), {
+                            tap: () => toggleSpin(1),
+                            variant: "keycap-mod",
+                          })}
+                          <span className="mod-label">{spinDir !== 0 ? t("转圈中 · 停", "Spinning · Stop") : t("原地转圈", "Spin 360°")}</span>
+                        </div>
                       </div>
 
                       <div className="gimbal">
@@ -3175,8 +3270,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                       : useJoystickDeck
                         ? t("左摇杆位移 · 右摇杆方向与云台 · 点上方「驾驶 HUD」进入全屏 FPS 驾驶", "Left stick to move, right stick to steer and aim. Select Drive HUD above for fullscreen first-person drive.")
                         : kbdActive
-                          ? t("WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · 主摄/双目/3D 通用 · Esc 暂停", "WASD/arrows to move · IJKL for gimbal · Space to rise/jump · C to crouch/stow · Shift to boost · Esc to pause · Works in all views")
-                          : t("WASD/方向键 移动 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · 点击启用键盘或连接蓝牙/USB 手柄", "WASD/arrows to move · IJKL for gimbal · Space to rise/jump · C to crouch/stow · Click to enable keyboard or connect a gamepad"))}
+                          ? t("WASD/方向键 移动 · R 原地转圈 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · Shift 加速 · 主摄/双目/3D 通用 · Esc 暂停", "WASD/arrows to move · R to spin · IJKL for gimbal · Space to rise/jump · C to crouch/stow · Shift to boost · Esc to pause · Works in all views")
+                          : t("WASD/方向键 移动 · R 原地转圈 · IJKL 云台 · Space 起/跳 · C 蹲/趴 · 点击启用键盘或连接蓝牙/USB 手柄", "WASD/arrows to move · R to spin · IJKL for gimbal · Space to rise/jump · C to crouch/stow · Click to enable keyboard or connect a gamepad"))}
                 </span>
                 {connected && (
                   <span className="deck-telemetry mono">
