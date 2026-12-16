@@ -31,6 +31,16 @@ typedef void (*BeniSystemTtsCallback)(
     const char *voice
 );
 
+/// As for BeniSystemTtsCallback, with the BCP 47 locale for this request.
+/// A NULL locale uses the dashboard language. Copy strings before returning.
+typedef void (*BeniLocalizedTtsCallback)(
+    void *ctx,
+    uint64_t req_id,
+    const char *text,
+    const char *voice,
+    const char *locale
+);
+
 /// Callback invoked when Beni wants platform-native offline ASR (e.g. iOS 26 SpeechAnalyzer / SFSpeechRecognizer).
 /// `pcm16k_le` / `len`: 16 kHz mono signed 16-bit little-endian PCM bytes (valid only during callback).
 /// Host MUST call `beni_mobile_complete_asr` with the same `req_id`.
@@ -71,6 +81,16 @@ BeniMobileHandle *beni_mobile_start_ex(
     const BeniMobileConfig *cfg,
     bool bind_lan,
     bool auto_start_ros2,
+    char **error_out
+);
+
+/// Like beni_mobile_start_ex. When provided, localized_tts replaces cfg->on_tts.
+/// Receipt warmup may request different locales concurrently during startup.
+BeniMobileHandle *beni_mobile_start_with_tts_locale(
+    const BeniMobileConfig *cfg,
+    bool bind_lan,
+    bool auto_start_ros2,
+    BeniLocalizedTtsCallback localized_tts,
     char **error_out
 );
 

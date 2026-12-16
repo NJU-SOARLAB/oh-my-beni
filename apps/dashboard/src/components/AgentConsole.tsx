@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import {
   apiRequest,
   dshConsoleRequest,
+  ignoredVoiceRecordingMessage,
   resolveDaemonUrl,
   uploadVoiceAudio,
   type DshConsoleImage,
@@ -18,6 +19,7 @@ import {
   type UiRole,
 } from "../api";
 import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
+import { selectAgentModel } from "../agentModel";
 import { openAudioInputStream } from "../hooks/audioInput";
 import { MicPickerPopoverButton } from "./MicDevicePicker";
 import { Icon, StatusDot } from "./ui";
@@ -34,6 +36,7 @@ interface AgentConsoleProps {
   role: UiRole;
   demoMode: boolean;
   omni: OmniPublicStatus | null;
+  onOmniChange: (next: OmniPublicStatus) => void;
   handsFree: HandsFreeVoiceState;
   dshStatus: DshStatusSnapshot | null;
   onDshStatusChange: (next: DshStatusSnapshot) => void;
@@ -67,6 +70,8 @@ const omniModelLabels: Record<string, [name: string, zh: string, en: string]> = 
 };
 
 function modelLabel(model: DshConsoleModel): string {
+  if (model.provider === "deepseek-official") return model.name + t("（密钥）", " (API)");
+  if (model.provider === "deepseek-account") return model.name + t("（账号）", " (Account)");
   const label = model.provider === "ohmybeni-omni" && Object.hasOwn(omniModelLabels, model.id)
     ? omniModelLabels[model.id] : undefined;
   if (!label) return model.name;
@@ -221,6 +226,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
   role,
   demoMode,
   omni,
+  onOmniChange,
   handsFree,
   dshStatus,
   onDshStatusChange,
@@ -245,6 +251,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [startingDsh, setStartingDsh] = useState(false);
   const [sending, setSending] = useState(false);
+  const [changingModel, setChangingModel] = useState(false);
+  const modelRevision = useRef(0);
   const [recording, setRecording] = useState(false);
   const [uploadingAudio, setUploadingAudio] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
@@ -267,14 +275,35 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     onActiveSessionChange?.(simulated ? null : sessionId);
   }, [sessionId, simulated, onActiveSessionChange]);
 
+  const refreshModel = useCallback(async () => {
+    const revision = ++modelRevision.current;
+    try {
+      const opt = await dshConsoleRequest<DshConsoleOptions>("/options");
+      if (revision === modelRevision.current) setOptions(opt);
+    } catch (e) {
+      if (revision === modelRevision.current) setBridgeError((e as Error).message);
+    }
+  }, []);
+
+  // Settings can change the worker without changing the session ID.
+  const workerKey = JSON.stringify([omni?.voice_architecture, omni?.worker_provider,
+    omni?.worker_model, omni?.worker_reasoning_effort]);
+  const previousWorker = useRef(workerKey);
+  useEffect(() => {
+    if (previousWorker.current === workerKey) return;
+    previousWorker.current = workerKey;
+    if (consoleReady && options && !changingModel) void refreshModel();
+  }, [workerKey, consoleReady, options, changingModel, refreshModel]);
+
   const loadMeta = useCallback(async () => {
     if (!consoleReady) return;
+    const revision = ++modelRevision.current;
     try {
       const [opt, sess] = await Promise.all([
         dshConsoleRequest<DshConsoleOptions>("/options"),
         dshConsoleRequest<{ sessionId: string | null; items: DshConsoleSessionSummary[] }>("/sessions"),
       ]);
-      setOptions(opt);
+      if (revision === modelRevision.current) setOptions(opt);
       setSessions(sess.items ?? []);
       if (opt.sessionId) setSessionId(opt.sessionId);
       setRunning(Boolean(opt.running));
@@ -294,8 +323,6 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     const ac = new AbortController();
     cursorRef.current = 0;
 
-    void loadMeta();
-
     const loop = async () => {
       try {
         const init = await dshConsoleRequest<{
@@ -306,6 +333,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           mailbox?: MailboxStatusSnapshot;
         }>("/events", { signal: ac.signal });
         if (cancelled) return;
+        // /events restores the saved session. Before it resolves, /options
+        // on older bridges can return the catalog default instead.
+        void loadMeta();
         setSessionId(init.sessionId ?? null);
         setRunning(Boolean(init.running));
         setMailboxPendingCount(init.mailbox?.pendingCount ?? 0);
@@ -350,6 +380,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           if (poll.mailbox) {
             setMailboxPendingCount(poll.mailbox.pendingCount ?? 0);
           }
+          if (poll.items?.some(item => item.kind === "turn" && item.phase === "end")) {
+            void refreshModel();
+          }
           if (poll.items?.length) {
             setItems((prev) => {
               const seen = new Set(prev.map((x) => x.seq));
@@ -375,8 +408,9 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     return () => {
       cancelled = true;
       ac.abort();
+      modelRevision.current++;
     };
-  }, [consoleReady, loadMeta]);
+  }, [consoleReady, loadMeta, refreshModel]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -496,7 +530,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || !consoleReady || sending) return;
+    if (!text || !consoleReady || sending || changingModel) return;
     setInput("");
     setPendingUserText(text);
     setSending(true);
@@ -572,14 +606,20 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     : "";
   const activeModelObj = options?.models.find((m) => `${m.provider}::${m.id}` === currentModelKey);
 
-  const handleModelChange = async (value: string) => {
-    const [provider, model] = value.split("::");
-    if (!provider || !model) return;
+  const handleModelChange = async (target?: DshConsoleModel, effort?: string) => {
+    if (!target || changingModel) return;
+    setChangingModel(true);
+    ++modelRevision.current;
     try {
-      await dshConsoleRequest("/model", { method: "POST", body: { provider, model } });
-      await loadMeta();
+      const result = await selectAgentModel(target, { role, demoMode, omni }, effort);
+      ++modelRevision.current;
+      setOptions(result.options);
+      if (result.config) onOmniChange(result.config);
     } catch (e) {
       notify(fmt("切换模型失败: {0}", "Could not switch model: {0}", (e as Error).message));
+      await refreshModel();
+    } finally {
+      setChangingModel(false);
     }
   };
 
@@ -623,8 +663,19 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           return;
         }
         setUploadingAudio(true);
-        void uploadVoiceAudio(blob, { dispatchToDsh: true, role, mode: "manual", awake: true })
+        void uploadVoiceAudio(blob, {
+          dispatchToDsh: true,
+          role,
+          mode: "manual",
+          awake: true,
+          overlappedReply: overlappedReply(),
+        })
           .then((res) => {
+            const ignoredMessage = ignoredVoiceRecordingMessage(res.action);
+            if (ignoredMessage) {
+              notify(ignoredMessage);
+              return;
+            }
             if (res.transcript) {
               if (res.dsh_dispatched) {
                 setPendingUserText(res.delegated_task || res.command || res.transcript);
@@ -632,7 +683,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               }
               notify(
                 res.delegated_task
-                  ? fmt("前台已回应，已派发 DeepSeek 执行：「{0}」", "Immediate reply sent. Forwarded to DeepSeek: “{0}”", res.delegated_task)
+                  ? fmt("前台已回应，已派发给执行模型：「{0}」", "Immediate reply sent. Forwarded to the agent: “{0}”", res.delegated_task)
                   : res.layered_ack
                     ? fmt("前台秒回：「{0}」", "Immediate reply: “{0}”", res.layered_ack)
                     : res.dsh_dispatched
@@ -647,31 +698,10 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           .finally(() => setUploadingAudio(false));
       };
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      const overlappedReply = handsFree.startTrackedRecording(recorder);
       setRecording(true);
     } catch (e) {
       notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (e as Error).message));
-    }
-  };
-
-  const handleEffortChange = async (effort: string) => {
-    if (!activeModelObj) return;
-    try {
-      await dshConsoleRequest("/model", {
-        method: "POST",
-        body: { provider: activeModelObj.provider, model: activeModelObj.id, reasoningEffort: effort },
-      });
-      // Keep daemon's persisted `worker_reasoning_effort` aligned so voice turns don't override it
-      if (role === "debug" && !demoMode && ["off", "low", "high", "max"].includes(effort)) {
-        void apiRequest("/api/omni/config", {
-          method: "POST",
-          role,
-          body: { worker_reasoning_effort: effort },
-        }).catch(() => {});
-      }
-      await loadMeta();
-    } catch (e) {
-      notify(fmt("切换思考档位失败: {0}", "Could not change reasoning level: {0}", (e as Error).message));
     }
   };
 
@@ -703,13 +733,6 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     return fmt("百炼 · {0}", "Bailian · {0}", found ? found.name : vid);
   })();
 
-  const aec = handsFree.aecTelemetry;
-  const duplex = aec?.aec_mode === "full_duplex";
-  const effSuppression = Math.max(aec?.erle_db ?? 0, aec?.suppression_db ?? 0);
-  const canInterrupt =
-    duplex &&
-    ((aec.delay_locked && effSuppression >= 8) || Boolean(aec.nl_ready)) &&
-    ["Idle", "FarSingle", "NearCand", "EchoTail", "OnsetBlank"].includes(aec.dtd_state);
   const liveSubtitleShort = handsFree.liveTranscript
     ? handsFree.liveTranscript.length > 26
       ? `…${handsFree.liveTranscript.slice(-25)}`
@@ -723,21 +746,21 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       ? t("点页面启麦", "Click to enable mic")
       : liveSubtitleShort && (handsFree.phase === "capturing" || handsFree.phase === "processing")
         ? fmt("「{0}」", "“{0}”", liveSubtitleShort)
-        : duplex && aec.dtd_state === "Barge"
-          ? t("聆听插话…", "Listening for interruptions…")
-          : canInterrupt && handsFree.phase !== "capturing" && handsFree.phase !== "processing"
-            ? t("可随时插话", "Interrupt anytime")
-            : handsFree.phase === "capturing"
-              ? t("收音中…", "Recording…")
-              : handsFree.phase === "processing"
-                ? t("识别中…", "Recognizing…")
-                : handsFree.phase === "muted_echo"
-                  ? t("防回声", "Echo guard")
-                  : handsFree.phase === "awake"
-                    ? omni?.wake_mode === "continuous"
-                      ? t("连续免提", "Continuous hands-free")
-                      : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
-                    : fmt("喊“{0}”", "Say “{0}”", wakeWord);
+        : handsFree.playbackStopHint
+          ? handsFree.playbackStopHint
+          : handsFree.phase === "checking_wake"
+            ? t("正在检测唤醒词…", "Checking for the wake word…")
+          : handsFree.phase === "capturing"
+            ? t("收音中…", "Recording…")
+            : handsFree.phase === "processing"
+              ? t("识别中…", "Recognizing…")
+              : handsFree.phase === "muted_echo"
+                ? t("麦克风暂时静音", "Mic temporarily muted")
+                : handsFree.phase === "awake"
+                  ? omni?.wake_mode === "continuous"
+                    ? t("连续免提", "Continuous hands-free")
+                    : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
+                  : fmt("喊“{0}”", "Say “{0}”", wakeWord);
 
   const handsFreeTitle = !handsFree.connected
     ? t("未连接机器人时已自动关闭语音监听", "Voice listening is off while the robot is disconnected")
@@ -1097,7 +1120,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           <button
             type="button"
             className={`ac-mic ${recording ? "live" : ""}`}
-            disabled={uploadingAudio || demoMode}
+            disabled={uploadingAudio || demoMode || changingModel}
             onClick={() => void handleToggleVoiceMic()}
             aria-label={recording ? t("结束录音并发送", "Stop recording and send") : t("按下说话", "Press to talk")}
             title={
@@ -1127,7 +1150,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               <button
                 type="button"
                 className="ac-send ac-send-inline"
-                disabled={sending || !input.trim()}
+                disabled={sending || changingModel || !input.trim()}
                 onClick={() => void handleSend()}
                 aria-label={t("发送", "Send")}
                 title={t("发送", "Send")}
@@ -1142,10 +1165,19 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
             {options && options.models.length > 0 && (
               <select
                 aria-label={t("模型", "Model")}
-                className="ac-select"
+                className="ac-select ac-model-select"
                 value={currentModelKey}
-                onChange={(e) => void handleModelChange(e.target.value)}
+                title={activeModelObj ? modelLabel(activeModelObj) : currentModelKey}
+                disabled={changingModel || sending || recording || uploadingAudio}
+                onChange={(e) => void handleModelChange(options.models.find(
+                  m => `${m.provider}::${m.id}` === e.target.value,
+                ))}
               >
+                {!activeModelObj && (
+                  <option value={currentModelKey} disabled>
+                    {options.model?.model ?? t("选择模型", "Select model")}
+                  </option>
+                )}
                 {options.models.map((m) => (
                   <option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
                     {modelLabel(m)}
@@ -1159,7 +1191,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 aria-label={t("思考强度", "Reasoning level")}
                 className="ac-select ac-select-narrow"
                 value={options?.model?.reasoningEffort ?? activeModelObj.defaultEffort ?? ""}
-                onChange={(e) => void handleEffortChange(e.target.value)}
+                disabled={changingModel || sending || recording || uploadingAudio}
+                onChange={(e) => void handleModelChange(activeModelObj, e.target.value)}
               >
                 {activeModelObj.efforts.map((ef) => (
                   <option key={ef.id} value={ef.id}>
@@ -1174,6 +1207,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 aria-label={t("Agent 模式", "Agent mode")}
                 className="ac-select"
                 value={options.preset ?? options.defaultPreset}
+                disabled={changingModel}
                 onChange={(e) => void handleNewSession(e.target.value)}
                 title={t("切换模式将新建一个对应预设的会话", "Switching modes starts a session with the selected preset")}
               >
@@ -1199,7 +1233,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
                 <button
                   type="button"
                   className="ac-send"
-                  disabled={sending || !input.trim()}
+                  disabled={sending || changingModel || !input.trim()}
                   onClick={() => void handleSend()}
                 >
                   <Icon name="send" size={13} />
@@ -1229,6 +1263,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
               aria-label={t("切换 DSH 会话", "Switch DSH session")}
               className="ac-select ac-session-select"
               value={sessionId ?? ""}
+              disabled={changingModel}
               onChange={(e) => void handleSelectSession(e.target.value)}
             >
               {sessions.length === 0 && <option value="">{t("新会话", "New session")}</option>}
@@ -1244,6 +1279,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
             <button
               type="button"
               className="ac-head-btn"
+              disabled={changingModel}
               onClick={() => void handleNewSession()}
               title={t("新建一个同模式 DSH 会话", "Start a DSH session in the same mode")}
             >

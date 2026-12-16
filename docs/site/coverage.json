@@ -18,10 +18,11 @@
     "section": "guide",
     "title_zh": "Day-1 真机 Bring-up 手册（G0–G10）",
     "title_en": "Day-1 Hardware Bring-Up Runbook (G0–G10)",
-    "translation_revision": 6,
+    "translation_revision": 13,
     "anchors": [
       "prerequisites",
       "app-onboarding",
+      "chatgpt-account",
       "steps",
       "g7-audio-matrix",
       "troubleshooting"

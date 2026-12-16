@@ -2,6 +2,7 @@ import { DaemonRequestError, displayDaemonError } from "../daemonErrors";
 import { t, fmt } from "../i18n";
 import { captureNode } from "./voiceCapture";
 import { voiceSocket } from "./voiceSocket";
+import { isOneCommandWake, silenceEndsCapture, WakeWindow } from "./wakeWindow";
 import {
   getAudioInputSnapshot,
   labelsMatch,
@@ -12,7 +13,7 @@ import {
   transportBadgeText,
 } from "./audioInput";
 import type { AudioInputTransport } from "../platformBridge";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   triggerLocalWake,
   uploadVoiceAudio,
@@ -25,7 +26,7 @@ import {
 } from "../api";
 import { loadWakeTemplates, matchWakeTemplate } from "./wakeAcoustic";
 
-export type HandsFreePhase = "off" | "standby" | "awake" | "capturing" | "processing" | "muted_echo";
+export type HandsFreePhase = "off" | "standby" | "awake" | "checking_wake" | "capturing" | "processing" | "muted_echo";
 
 export interface HandsFreeVoiceState {
   connected: boolean;
@@ -35,6 +36,9 @@ export interface HandsFreeVoiceState {
   level: number;
   awakeRemainingSec: number;
   aecTelemetry: AecTelemetry | null;
+  playbackStopHint: string;
+  /** Start recording and return a reader for this clip's playback overlap. */
+  startTrackedRecording: (recorder: MediaRecorder) => () => boolean;
   liveTranscript: string;
   lastTranscript: string;
   lastAction: string;
@@ -87,6 +91,9 @@ function writeHandsFreePref(on: boolean): void {
 const TARGET_RATE = 16_000;
 const MIN_SPEECH_MS = 200;
 const MAX_SPEECH_MS = 14_000;
+// Match the daemon. Never dispatch the first half of an unfinished command.
+const MAX_ONE_COMMAND_MS = 120_000;
+const oversizedMessage = () => t("录音超过两分钟，未发送。请重新唤醒并缩短指令。", "Recording exceeded two minutes. Say the wake word again and try a shorter command.");
 const PRE_ROLL_CHUNKS = 21; // 420 ms at 20 ms per frame
 const ECHO_GUARD_TAIL_MS = 850; // Covers Beni's onboard speaker buffer + room reverb without sluggish mute
 
@@ -157,19 +164,36 @@ export function useHandsFreeVoice(opts: {
 
   const speakingRef = useRef(opts.beniSpeaking);
   const lastSpeakingAtRef = useRef(0);
-  const awakeUntilRef = useRef(0);
+  const wakeWindow = useRef(new WakeWindow());
   if (opts.beniSpeaking) {
     const now = Date.now();
     lastSpeakingAtRef.current = now;
     if (enabledRef.current) {
-      const secs = omniRef.current?.awake_window_secs ?? 30;
-      awakeUntilRef.current = Math.max(awakeUntilRef.current, now + ECHO_GUARD_TAIL_MS + secs * 1000);
+      wakeWindow.current.afterPlayback(omniRef.current, now, ECHO_GUARD_TAIL_MS);
     }
   }
   speakingRef.current = opts.beniSpeaking;
 
-  // Refresh a full follow-up awake window whenever Beni speaks and right as Beni finishes speaking,
-  // so the user can reply directly without repeating "Hi Beni".
+  const manualPlaybackObservers = useRef(new Set<() => void>());
+  useLayoutEffect(() => {
+    if (opts.beniSpeaking) {
+      for (const markOverlap of manualPlaybackObservers.current) markOverlap();
+    }
+  }, [opts.beniSpeaking]);
+
+  const startTrackedRecording = useCallback((recorder: MediaRecorder) => {
+    recorder.start();
+    let overlappedReply = speakingRef.current;
+    const markOverlap = () => {
+      if (recorder.state === "recording") overlappedReply = true;
+    };
+    const observers = manualPlaybackObservers.current;
+    observers.add(markOverlap);
+    recorder.addEventListener("stop", () => observers.delete(markOverlap), { once: true });
+    return () => overlappedReply;
+  }, []);
+
+  // Playback extends listening only when follow-up commands are enabled.
   const prevSpeakingRef = useRef(opts.beniSpeaking);
   useEffect(() => {
     const wasSpeaking = prevSpeakingRef.current;
@@ -178,9 +202,8 @@ export function useHandsFreeVoice(opts: {
     if (opts.beniSpeaking || (wasSpeaking && !opts.beniSpeaking)) {
       const now = Date.now();
       lastSpeakingAtRef.current = now;
-      const secs = omniRef.current?.awake_window_secs ?? 30;
-      awakeUntilRef.current = Math.max(awakeUntilRef.current, now + ECHO_GUARD_TAIL_MS + secs * 1000);
-      setAwakeRemainingSec(Math.max(1, Math.ceil((awakeUntilRef.current - now) / 1000)));
+      wakeWindow.current.afterPlayback(omniRef.current, now, ECHO_GUARD_TAIL_MS);
+      setAwakeRemainingSec(Math.ceil(wakeWindow.current.remainingMs(omniRef.current, now) / 1000));
     }
   }, [opts.beniSpeaking, enabled]);
 
@@ -197,6 +220,7 @@ export function useHandsFreeVoice(opts: {
 
   // VAD buffers
   const preRollRef = useRef<Int16Array[]>([]);
+  const framesDuringReply = useRef(new WeakSet<Int16Array>());
   const speechBufRef = useRef<Int16Array[]>([]);
   const inSpeechRef = useRef(false);
   const speechStartMsRef = useRef(0);
@@ -213,10 +237,9 @@ export function useHandsFreeVoice(opts: {
       const mode: WakeMode = omniRef.current?.wake_mode ?? "wake_word";
       const inSpeakingOrTail = speakingRef.current || now - lastSpeakingAtRef.current < ECHO_GUARD_TAIL_MS;
       if (inSpeakingOrTail) {
-        const secs = omniRef.current?.awake_window_secs ?? 30;
-        awakeUntilRef.current = Math.max(awakeUntilRef.current, now + ECHO_GUARD_TAIL_MS + secs * 1000);
+        wakeWindow.current.afterPlayback(omniRef.current, now, ECHO_GUARD_TAIL_MS);
       }
-      const rem = Math.max(0, Math.ceil((awakeUntilRef.current - now) / 1000));
+      const rem = Math.ceil(wakeWindow.current.remainingMs(omniRef.current, now) / 1000);
       setAwakeRemainingSec(rem);
       const muteEcho =
         (remoteMode.current === "half_duplex" ||
@@ -258,8 +281,8 @@ export function useHandsFreeVoice(opts: {
     setActiveDeviceLabel("");
     setActiveDeviceTransport("");
     setActiveAudioInput(null);
-    if (!opts?.preserveAwake) {
-      awakeUntilRef.current = 0;
+    if (!opts?.preserveAwake || isOneCommandWake(omniRef.current)) {
+      wakeWindow.current.clear();
       setAwakeRemainingSec(0);
     }
     inSpeechRef.current = false;
@@ -301,9 +324,13 @@ export function useHandsFreeVoice(opts: {
   );
 
   const handleResult = useCallback((res: VoiceAudioUploadResult) => {
+    setLastAction(res.action ?? "");
+    if (res.action === "ignored_while_speaking") {
+      setLastGatekeeperAction("");
+      return;
+    }
     const offlineRejected = Boolean((res as VoiceAudioUploadResult & { offline_rejected?: boolean }).offline_rejected);
     if (res.transcript && !offlineRejected) setLastTranscript(res.transcript);
-    setLastAction(res.action ?? "");
 
     if (res.speaker_matched && res.speaker_name) {
       setLastSpeakerName(res.speaker_name);
@@ -347,6 +374,14 @@ export function useHandsFreeVoice(opts: {
     const spPrefix = res.speaker_matched && res.speaker_name ? `[${res.speaker_name}] ` : "";
     const callName = omniRef.current?.robot_name?.trim() || "Beni";
 
+    const resultOpensWindow = res.action === "woke_up" || res.action === "dispatched" || res.action === "stopped_speaking";
+    let followUpSecs = 0;
+    if (resultOpensWindow) {
+      followUpSecs = wakeWindow.current.afterWakeOrCommand(omniRef.current, Date.now(), res.awake_secs);
+      setAwakeRemainingSec(followUpSecs);
+      if (!inSpeechRef.current) setPhase(isOneCommandWake(omniRef.current) ? "standby" : "awake");
+    }
+
     if (
       res.action === "ignored_side_chat" ||
       res.action === "ignored_backchannel" ||
@@ -360,30 +395,20 @@ export function useHandsFreeVoice(opts: {
       const pct = typeof res.speaker_score === "number" ? fmt("（相似度 {0}%）", " ({0}% match)", Math.round(res.speaker_score * 100)) : "";
       notifyRef.current(fmt("已拦截非白名单人声{0}", "Blocked a speaker outside the allowlist{0}", pct));
     } else if (res.action === "fast_stop") {
-      awakeUntilRef.current = 0;
+      wakeWindow.current.clear();
       lastSpeakingAtRef.current = 0;
       queueRef.current = [];
       const exemptTag = res.fast_stop_exempt ? t("（急停豁免）", " (emergency stop exempt)") : "";
       notifyRef.current(fmt("{0}语音快停已触发{1}：「{2}」", "{0}Voice stop triggered{1}: “{2}”", spPrefix, exemptTag, res.transcript));
     } else if (res.action === "stopped_speaking") {
-      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
-      awakeUntilRef.current = Date.now() + secs * 1000;
-      setAwakeRemainingSec(secs);
-      setPhase("awake");
       notifyRef.current(fmt("{0}已停止播报：「{1}」", "{0}Speech stopped: “{1}”", spPrefix, res.transcript));
     } else if (res.action === "woke_up") {
-      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
-      awakeUntilRef.current = Date.now() + secs * 1000;
-      setAwakeRemainingSec(secs);
-      setPhase("awake");
-      notifyRef.current(fmt("{0}{1} 已唤醒！{2} 秒内可直接说指令", "{0}{1} is awake. Speak a command within {2} seconds.", spPrefix, callName, secs));
+      if (followUpSecs > 0) {
+        notifyRef.current(fmt("{0}{1} 已唤醒！{2} 秒内可直接说指令", "{0}{1} is awake. Speak a command within {2} seconds.", spPrefix, callName, followUpSecs));
+      }
     } else if (res.action === "dispatched") {
-      const secs = res.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
-      awakeUntilRef.current = Date.now() + secs * 1000;
-      setAwakeRemainingSec(secs);
-      setPhase("awake");
       if (res.delegated_task) {
-        notifyRef.current(fmt("{0}前台已回应，已派发 DeepSeek 执行：「{1}」", "{0}Immediate reply sent. Forwarded to DeepSeek: “{1}”", spPrefix, res.delegated_task));
+        notifyRef.current(fmt("{0}前台已回应，已派发给执行模型：「{1}」", "{0}Immediate reply sent. Forwarded to the agent: “{1}”", spPrefix, res.delegated_task));
       } else if (res.layered_ack) {
         notifyRef.current(fmt("{0}前台秒回：「{1}」", "{0}Immediate reply: “{1}”", spPrefix, res.layered_ack));
       } else if (res.mailbox?.queued && (res.mailbox.pendingCount ?? 0) > 0) {
@@ -401,18 +426,21 @@ export function useHandsFreeVoice(opts: {
   const processOneUtterance = useCallback(
     async (chunks: Int16Array[]) => {
       if (!enabledRef.current) return;
+      const capturingSession = sessionId.current;
       setPhase("processing");
 
       const mode: WakeMode = omniRef.current?.wake_mode ?? "wake_word";
       const effectiveMode: WakeMode = mode === "manual" ? "wake_word" : mode;
-      const isAwake = effectiveMode === "continuous" || Date.now() < awakeUntilRef.current;
+      const isAwake = wakeWindow.current.httpAwake(omniRef.current, Date.now());
 
       try {
         const pcmBuf = concatInt16(chunks);
 
         // Fast-path (<20ms): when waiting in wake_word standby and user has recorded personal wake-word
         // voice samples, match locally via DTW acoustic envelope before hitting cloud ASR!
-        if (effectiveMode === "wake_word" && !isAwake) {
+        // One-command HTTP capture submits the wake word and its command together for verification.
+        // A delayed template match must never start a second recording window.
+        if (effectiveMode === "wake_word" && isAwake === false) {
           const templates = loadWakeTemplates();
           if (templates.length > 0) {
             const hit = matchWakeTemplate(new Int16Array(pcmBuf), templates);
@@ -421,9 +449,8 @@ export function useHandsFreeVoice(opts: {
                 { label: hit.template.label, score: hit.score },
                 roleRef.current,
               );
-              if (!enabledRef.current) return;
-              const secs = w.awake_secs ?? omniRef.current?.awake_window_secs ?? 30;
-              awakeUntilRef.current = Date.now() + secs * 1000;
+              if (!enabledRef.current || sessionId.current !== capturingSession) return;
+              const secs = wakeWindow.current.afterWakeOrCommand(omniRef.current, Date.now(), w.awake_secs);
               setAwakeRemainingSec(secs);
               setLastTranscript(`${hit.template.label} (${Math.round(hit.score * 100)}%)`);
               setLastAction("woke_up");
@@ -438,12 +465,14 @@ export function useHandsFreeVoice(opts: {
           role: roleRef.current,
           mode: effectiveMode,
           awake: isAwake,
+          overlappedReply: chunks.some((chunk) => framesDuringReply.current.has(chunk)),
           contentType: "audio/pcm",
         });
-        if (!enabledRef.current) return;
+        if (!enabledRef.current || sessionId.current !== capturingSession) return;
         handleResult(res);
         // `ignored_no_wake` stays quietly in standby without distracting toast spam
       } catch (e) {
+        if (sessionId.current !== capturingSession) return;
         const msg = (e as Error).message;
         // Ignore silent/too-short noise errors quietly
         if (!/太短|未识别到有效语音/.test(e instanceof DaemonRequestError ? e.diagnostic : msg)) {
@@ -465,21 +494,22 @@ export function useHandsFreeVoice(opts: {
       queueRef.current.push(chunks);
       if (processingRef.current) return;
 
+      const capturingSession = sessionId.current;
       processingRef.current = true;
       try {
-        while (enabledRef.current && queueRef.current.length > 0) {
+        while (enabledRef.current && sessionId.current === capturingSession && queueRef.current.length > 0) {
           const next = queueRef.current.shift();
           if (next) {
             await processOneUtterance(next);
           }
         }
       } finally {
-        processingRef.current = false;
-        if (enabledRef.current && !inSpeechRef.current) {
-          const mode: WakeMode = omniRef.current?.wake_mode ?? "wake_word";
-          const effectiveMode: WakeMode = mode === "manual" ? "wake_word" : mode;
-          const rem = Math.max(0, Math.ceil((awakeUntilRef.current - Date.now()) / 1000));
-          setPhase(effectiveMode === "continuous" || rem > 0 ? "awake" : "standby");
+        if (sessionId.current === capturingSession) {
+          processingRef.current = false;
+          if (enabledRef.current && !inSpeechRef.current) {
+            const stillAwake = wakeWindow.current.httpAwake(omniRef.current, Date.now());
+            setPhase(stillAwake ? "awake" : "standby");
+          }
         }
       }
     },
@@ -598,7 +628,7 @@ export function useHandsFreeVoice(opts: {
         enabledRef.current = true;
         setEnabled(true);
         const initMode = omniRef.current?.wake_mode ?? "wake_word";
-        const awakeRemNow = Math.max(0, Math.ceil((awakeUntilRef.current - Date.now()) / 1000));
+        const awakeRemNow = Math.ceil(wakeWindow.current.remainingMs(omniRef.current, Date.now()) / 1000);
         setPhase(initMode === "continuous" || awakeRemNow > 0 ? "awake" : "standby");
 
       let lastUiMeterMs = 0;
@@ -608,10 +638,12 @@ export function useHandsFreeVoice(opts: {
       const templates = loadWakeTemplates();
       let templateFrames: Int16Array[] = [];
       let localUtterance = false;
+      let confirmedWakeId: number | null = null;
       const completedTemplates = new Map<number, Int16Array[]>();
       const resetCapture = () => {
         inSpeechRef.current = false;
         localUtterance = false;
+        confirmedWakeId = null;
         templateFrames = [];
         completedTemplates.clear();
         speechBufRef.current = [];
@@ -632,10 +664,12 @@ export function useHandsFreeVoice(opts: {
             case "mode":
               remoteMode.current = String(event.aec);
               resetCapture();
-              socketRef.current?.control({
-                type: "awake_window",
-                remaining_ms: Math.max(0, awakeUntilRef.current - Date.now()),
-              });
+              if (!isOneCommandWake(omniRef.current)) {
+                socketRef.current?.control({
+                  type: "awake_window",
+                  remaining_ms: wakeWindow.current.remainingMs(omniRef.current, Date.now()),
+                });
+              }
               break;
             case "check_template": {
               const frames = completedTemplates.get(Number(event.utter_id));
@@ -652,6 +686,7 @@ export function useHandsFreeVoice(opts: {
               setAecTelemetry(event as unknown as AecTelemetry);
               break;
             case "vad": {
+              if (event.oversized) notifyRef.current(oversizedMessage());
               inSpeechRef.current = event.event === "speech_start";
               localUtterance = inSpeechRef.current;
               const isStandbyVerify = Boolean(event.standby_verify);
@@ -667,17 +702,18 @@ export function useHandsFreeVoice(opts: {
                   completedTemplates.delete(completedTemplates.keys().next().value!);
               }
               const stillAwake =
-                omniRef.current?.wake_mode === "continuous" || Date.now() < awakeUntilRef.current;
+                omniRef.current?.wake_mode === "continuous" || wakeWindow.current.remainingMs(omniRef.current, Date.now()) > 0;
               processingRef.current = !inSpeechRef.current && !event.discarded && !isStandbyVerify;
               setPhase(
                 inSpeechRef.current
-                  ? "capturing"
+                  ? isOneCommandWake(omniRef.current) && confirmedWakeId !== event.utter_id ? "checking_wake" : "capturing"
                   : processingRef.current
                     ? "processing"
                     : stillAwake
                       ? "awake"
                       : "standby",
               );
+              if (!inSpeechRef.current && confirmedWakeId === event.utter_id) confirmedWakeId = null;
               break;
             }
             case "asr_delta": {
@@ -688,14 +724,16 @@ export function useHandsFreeVoice(opts: {
               break;
             }
             case "kws_wake": {
-              const secs = Number(event.awake_secs) || (omniRef.current?.awake_window_secs ?? 30);
-              awakeUntilRef.current = Math.max(awakeUntilRef.current, Date.now() + secs * 1000);
+              if (typeof event.utter_id === "number") confirmedWakeId = event.utter_id;
+              const secs = wakeWindow.current.afterWakeOrCommand(
+                omniRef.current, Date.now(), typeof event.awake_secs === "number" ? event.awake_secs : undefined,
+              );
               setAwakeRemainingSec(secs);
               if (typeof event.keyword === "string" && event.keyword.trim()) {
                 setLastTranscript(event.keyword.trim());
               }
               setLastAction("woke_up");
-              setPhase("awake");
+              setPhase(isOneCommandWake(omniRef.current) ? "capturing" : "awake");
               break;
             }
             case "barge_in":
@@ -771,13 +809,24 @@ export function useHandsFreeVoice(opts: {
           preRollRef.current = [];
           return;
         }
+        if (speakingRef.current) framesDuringReply.current.add(pcm16);
 
         // Keep capturing continuously even while a previous clip (e.g. "Hi Beni") is uploading!
         const baseThreshold = omniRef.current?.vad_threshold ?? 0.012;
         const effectiveThreshold = Math.max(baseThreshold, Math.min(0.028, noiseFloor * 2.1));
-        const silenceMs = omniRef.current?.vad_silence_ms ?? 500;
 
-        if (inSpeechRef.current && now - speechStartMsRef.current >= MAX_SPEECH_MS) {
+        const oneCommand = isOneCommandWake(omniRef.current);
+        if (oneCommand && inSpeechRef.current && now - speechStartMsRef.current >= MAX_ONE_COMMAND_MS) {
+          speechBufRef.current = [];
+          if (energy >= effectiveThreshold) lastVoiceMsRef.current = now;
+          else if (silenceEndsCapture(omniRef.current, lastVoiceMsRef.current, now)) {
+            inSpeechRef.current = false;
+            setPhase("standby");
+            notifyRef.current(oversizedMessage());
+          }
+          return;
+        }
+        if (!oneCommand && inSpeechRef.current && now - speechStartMsRef.current >= MAX_SPEECH_MS) {
           void flushUtterance(speechBufRef.current);
           speechBufRef.current = [];
           inSpeechRef.current = false;
@@ -789,22 +838,21 @@ export function useHandsFreeVoice(opts: {
             speechStartMsRef.current = now;
             speechBufRef.current = [...preRollRef.current, pcm16];
             preRollRef.current = [];
-            setPhase("capturing");
+            setPhase(isOneCommandWake(omniRef.current) ? "checking_wake" : "capturing");
           } else {
             speechBufRef.current.push(pcm16);
           }
         } else if (inSpeechRef.current) {
           speechBufRef.current.push(pcm16);
           const durMs = now - speechStartMsRef.current;
-          const quietMs = now - lastVoiceMsRef.current;
-          if (quietMs >= silenceMs || durMs >= MAX_SPEECH_MS) {
+          if (silenceEndsCapture(omniRef.current, lastVoiceMsRef.current, now)) {
             const captured = speechBufRef.current;
             speechBufRef.current = [];
             inSpeechRef.current = false;
             if (durMs >= MIN_SPEECH_MS) {
               void flushUtterance(captured);
             } else {
-              const rem = Math.max(0, Math.ceil((awakeUntilRef.current - now) / 1000));
+              const rem = Math.ceil(wakeWindow.current.remainingMs(omniRef.current, now) / 1000);
               setPhase(
                 (omniRef.current?.wake_mode ?? "wake_word") === "continuous" || rem > 0 ? "awake" : "standby",
               );
@@ -959,11 +1007,12 @@ export function useHandsFreeVoice(opts: {
     });
   }, [start, stopInternal]);
 
-  const prevAudioCfgRef = useRef<{ barge?: string; wake?: string; role?: UiRole } | null>(null);
+  const prevAudioCfgRef = useRef<{ barge?: string; wake?: string; single: boolean; role?: UiRole } | null>(null);
   useEffect(() => {
     const next = {
       barge: opts.omni?.barge_in_mode,
       wake: opts.omni?.wake_mode,
+      single: isOneCommandWake(opts.omni),
       role: opts.role,
     };
     const prev = prevAudioCfgRef.current;
@@ -971,12 +1020,12 @@ export function useHandsFreeVoice(opts: {
     if (
       prev &&
       enabledRef.current &&
-      (prev.barge !== next.barge || prev.wake !== next.wake || prev.role !== next.role)
+      (prev.barge !== next.barge || prev.wake !== next.wake || prev.single !== next.single || prev.role !== next.role)
     ) {
       stop();
       void start({ silent: true });
     }
-  }, [opts.omni?.barge_in_mode, opts.omni?.wake_mode, opts.role, start, stop]);
+  }, [opts.omni?.barge_in_mode, opts.omni?.wake_mode, opts.omni?.awake_window_secs, opts.role, start, stop]);
 
   const toggle = useCallback(async () => {
     if (enabledRef.current && awaitingGestureRef.current && audioCtxRef.current) {
@@ -1008,6 +1057,23 @@ export function useHandsFreeVoice(opts: {
     }
   }, [start, stop]);
 
+  let playbackStopHint = "";
+  if (
+    opts.beniSpeaking && enabled && !awaitingGesture && phase !== "muted_echo" &&
+    opts.omni?.barge_in_mode === "on" && aecTelemetry?.aec_mode === "full_duplex"
+  ) {
+    const aec = aecTelemetry;
+    const suppression = Math.max(aec.erle_db, aec.suppression_db ?? 0);
+    if (aec.dtd_state === "Barge") {
+      playbackStopHint = t("正在听是否要停止播报…", "Listening for a stop command…");
+    } else if (
+      phase !== "capturing" && phase !== "processing" &&
+      ((aec.delay_locked && suppression >= 8) || aec.nl_ready) &&
+      ["Idle", "FarSingle", "NearCand", "EchoTail", "OnsetBlank"].includes(aec.dtd_state)
+    ) {
+      playbackStopHint = t("可说「别说了」", "Say “Stop talking”");
+    }
+  }
   return {
     connected: opts.connected,
     enabled,
@@ -1016,6 +1082,8 @@ export function useHandsFreeVoice(opts: {
     level,
     awakeRemainingSec,
     aecTelemetry,
+    playbackStopHint,
+    startTrackedRecording,
     liveTranscript,
     lastTranscript,
     lastAction,

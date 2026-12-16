@@ -731,6 +731,7 @@ impl DshManager {
             .env("OHMYBENI_UDS_PATH", &uds_path)
             .env("OHMYBENI_DAEMON_URL", &daemon_http_url)
             .env("OHMYBENI_CONSOLE_PORT", "0")
+            .env("OHMYBENI_DSH_PROFILE", &profile)
             .env("OHMYBENI_CONSOLE_TOKEN", &console_token)
             .env("OHMYBENI_OMNI_BRIDGE_TOKEN", &omni_bridge_token)
             .stdin(Stdio::null())

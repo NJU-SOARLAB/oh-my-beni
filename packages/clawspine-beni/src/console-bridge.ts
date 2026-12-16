@@ -1,9 +1,11 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
+import { consoleRequestId } from "./voice-reply-language.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CordisLikeContext } from "./host.js";
+import { ChatGPTAccount, type ChatGPTModels, type ChatGPTStatus } from "./chatgpt.js";
 import {
   UtteranceMailbox,
   resolveMailboxConfig,
@@ -67,6 +69,10 @@ interface ConsoleModelCatalog {
   default?: unknown;
   failures?: Array<{ name: string; message: string }>;
   error?: string;
+}
+
+interface PiProviders {
+  register(id: string, profile: { baseURL: string; displayName: string }): () => void;
 }
 
 interface SessionControllerLike {
@@ -378,6 +384,69 @@ export function apply(
     }
   };
 
+  // Only the managed, token-protected console can initiate account linking.
+  // Let the same pi-ai adapter that owns DSH's credential store send and refresh
+  // Responses requests. The route exists only while the grant is present.
+  const profile = process.env.OHMYBENI_DSH_PROFILE;
+  const account = token && profile && /^[\w-][\w.-]*$/.test(profile) ? new ChatGPTAccount({
+    credentials: () => service("credentials"),
+    profileDir: path.join(dshHome, "profiles", profile),
+  }) : null;
+  const openaiEndpoint = "https://api.openai.com/v1";
+  let withdraw: (() => void) | undefined;
+  let disposed = false;
+  let managedOpenAI = false;
+  let catalogCache: {
+    version: number;
+    result: Promise<AccountChoices>;
+    expiresAt?: number;
+  } | undefined;
+  let hasGrant = false;
+  // A profile reload can change provider precedence while we are signed in.
+  // Never let a third-party OpenAI-compatible endpoint receive this grant.
+  if (account) ctx.on?.("llm-pi-ai/request-headers", (request, _headers, next) => {
+    const destination = request as { provider: string; baseURL: string };
+    if (hasGrant && destination.provider === "openai" && destination.baseURL !== openaiEndpoint) {
+      throw new Error("ChatGPT requires the OpenAI Responses endpoint.");
+    }
+    return (next as () => unknown)();
+  });
+  const checkAccount = async (): Promise<ChatGPTStatus> => {
+    const providers = service<PiProviders>("piAiProviders");
+    const llm = service<{ listProviders(): Array<{ id: string }> }>("llm");
+    if (!account || disposed || !providers?.register || !llm?.listProviders) return { state: "unavailable" };
+    const status = await account.status();
+    if (disposed) return { state: "unavailable" };
+    hasGrant = status.state === "connected";
+    // Avoid replacing an existing DSH route, including ones using an API key
+    // from the environment rather than an inline credential record.
+    if (!withdraw && llm.listProviders().some(p => p.id === "openai")) {
+      managedOpenAI = false;
+      return { state: "conflict" };
+    }
+    managedOpenAI = status.state !== "conflict";
+    if (hasGrant) {
+      withdraw ??= providers.register("openai", {
+        displayName: "ChatGPT",
+        baseURL: openaiEndpoint,
+      });
+    } else if (withdraw) {
+      withdraw();
+      withdraw = undefined;
+      catalogCache = undefined;
+    }
+    return status;
+  };
+
+  // Serialize store reads with startup and sign-out so an old status cannot
+  // restore a withdrawn route after a more recent disconnect.
+  let checking = Promise.resolve();
+  const syncAccount = () => {
+    const result = checking.then(checkAccount);
+    checking = result.then(() => {}, () => {});
+    return result;
+  };
+
   const readSaved = (): { sessions?: Record<string, string> } => {
     try {
       return (JSON.parse(readFileSync(stateFile, "utf8")) as { sessions?: Record<string, string> }) ?? {};
@@ -632,6 +701,7 @@ export function apply(
     const models: Array<{
       provider: string;
       providerName: string;
+      chatgpt?: boolean;
       id: string;
       name: string;
       efforts: Array<{ id: string; name: string }>;
@@ -642,6 +712,7 @@ export function apply(
         models.push({
           provider: group.id,
           providerName: group.name,
+          ...(group.id === "openai" ? { chatgpt: managedOpenAI } : {}),
           id: m.id,
           name: m.name,
           efforts: (m.reasoning?.efforts ?? []).map((e) => ({ id: e.id, name: e.name })),
@@ -668,6 +739,44 @@ export function apply(
         (catalog.failures ?? []).map((f) => `${f.name}: ${f.message}`).join("；") ??
         null,
     };
+  };
+
+  type Options = Awaited<ReturnType<typeof getOptions>>;
+  type AccountChoices = {
+    models: Pick<Options["models"][number], "id" | "name" | "efforts" | "defaultEffort">[];
+    unsupported?: ChatGPTModels["models"];
+    error?: string;
+  };
+  const catalogError = "Could not load the models available to this ChatGPT account.";
+  const readChoices = async (source: ChatGPTAccount, options?: Options): Promise<AccountChoices> => {
+    const [available, installed] = await Promise.all([source.models(), options ?? getOptions()]);
+    if (available.error) return { models: [], error: available.error };
+    const supported = new Map(installed.models.filter(m => m.provider === "openai").map(m => [m.id, m]));
+    if (!supported.size && installed.modelError) return { models: [], error: catalogError };
+    // The account can offer a model before its installed pi-ai descriptor
+    // supports Beni's tools. Show it separately in Settings.
+    const unsupported = available.models.filter(m => !supported.has(m.id));
+    const models = available.models.flatMap(({ id, name }) => {
+      const model = supported.get(id);
+      return model ? [{ id, name, efforts: model.efforts, defaultEffort: model.defaultEffort }] : [];
+    });
+    return { models, ...(unsupported.length ? { unsupported } : {}) };
+  };
+
+  // /model is also called on every voice turn. Reuse the verified intersection
+  // for the current grant and share an in-flight refresh with the picker.
+  const accountChoices = async (refresh = false, options?: Options): Promise<AccountChoices> => {
+    if (!account || disposed || !withdraw) return { models: [] };
+    const version = account.modelVersion;
+    if (!catalogCache || catalogCache.version !== version ||
+        (catalogCache.expiresAt !== undefined && (refresh || Date.now() >= catalogCache.expiresAt))) {
+      catalogCache = { version, result: readChoices(account, options).catch(() => ({ models: [], error: catalogError })) };
+    }
+    const cached = catalogCache;
+    const result = await cached.result;
+    if (disposed || !withdraw || cached !== catalogCache || version !== account.modelVersion) return { models: [] };
+    cached.expiresAt ??= Date.now() + (result.error ? 10_000 : 300_000);
+    return result;
   };
 
   const getSessions = async (signal?: AbortSignal) => {
@@ -791,6 +900,43 @@ export function apply(
     const abort = new AbortController();
     res.on("close", () => abort.abort());
     try {
+      if (req.method === "POST" && url.pathname === "/chatgpt") {
+        if (!account || !service<PiProviders>("piAiProviders")?.register) {
+          return reply(res, 200, { state: "unavailable" });
+        }
+        const { action } = await readBody(req);
+        try {
+          switch (action) {
+            case "status":
+              return reply(res, 200, await syncAccount());
+            case "start": {
+              const status = await syncAccount();
+              if (["connected", "conflict", "unavailable"].includes(status.state)) return reply(res, 200, status);
+              try {
+                return reply(res, 200, { state: "pending", ...await account.start() });
+              } catch {
+                // Only the account's sanitized status is safe for a browser response.
+                return reply(res, 200, await account.status());
+              }
+            }
+            case "cancel":
+              return reply(res, 200, await account.cancel());
+            case "disconnect": {
+              const status = await account.disconnect();
+              if (status.state === "disconnected" || status.state === "conflict") await syncAccount();
+              return reply(res, 200, status);
+            }
+            case "models": {
+              if ((await syncAccount()).state !== "connected") return reply(res, 200, { models: [] });
+              return reply(res, 200, await accountChoices(true));
+            }
+            default:
+              return reply(res, 400, { error: "Unknown account action" });
+          }
+        } catch {
+          return reply(res, 200, { state: "failed", error: "ChatGPT account operation failed." });
+        }
+      }
       if (req.method === "GET" && url.pathname === "/attachment") {
         const hex = normalizeAttachmentHex(url.searchParams.get("id"));
         if (!hex) return reply(res, 400, { error: "invalid attachment id" });
@@ -918,7 +1064,10 @@ export function apply(
           receivedAtMs,
           priority,
           timeZone: typeof body.timeZone === "string" ? body.timeZone : undefined,
-          requestId: typeof body.requestId === "string" ? body.requestId : randomUUID(),
+          requestId: consoleRequestId(
+            typeof body.requestId === "string" && body.requestId ? body.requestId : randomUUID(),
+            body.source, body.replyLanguage,
+          ),
           bypassCoalesce,
         });
         notify(state);
@@ -936,12 +1085,29 @@ export function apply(
         });
       }
       if (req.method === "GET" && url.pathname === "/options") {
-        return reply(res, 200, await getOptions(abort.signal));
+        // The model picker can open before /events. Restore the saved session
+        // before exposing a catalog default as the user's current selection.
+        await ensureSession(false);
+        const status = await syncAccount();
+        const options = await getOptions(abort.signal);
+        if (managedOpenAI) {
+          const choices: AccountChoices = status.state === "connected" ? await accountChoices(false, options) : { models: [] };
+          const eligible = new Set(choices.models.map(m => m.id));
+          options.models = options.models.filter(m => m.provider !== "openai" || eligible.has(m.id));
+          if (choices.error && !options.modelError) options.modelError = choices.error;
+        }
+        return reply(res, 200, options);
       }
       if (req.method === "POST" && url.pathname === "/model") {
         const body = await readBody(req);
         if (typeof body.provider !== "string" || typeof body.model !== "string") {
           return reply(res, 400, { error: "需要 provider 与 model" });
+        }
+        if (body.provider === "openai") {
+          const status = await syncAccount();
+          if (managedOpenAI && (status.state !== "connected" || !(await accountChoices()).models.some(m => m.id === body.model))) {
+            return reply(res, 409, { error: "Check ChatGPT sign-in and model selection." });
+          }
         }
         const state = await ensureSession(true);
         if (!state) return reply(res, 503, { error: "会话不可用" });
@@ -991,6 +1157,7 @@ export function apply(
   };
 
   const startServer = () => {
+    if (account) void syncAccount().catch(() => {});
     const server = http.createServer((req, res) => {
       void handle(req, res);
     });
@@ -1000,6 +1167,11 @@ export function apply(
       console.log(`ohmybeni-console: http://127.0.0.1:${boundPort}`);
     });
     return () => {
+      disposed = true;
+      catalogCache = undefined;
+      account?.dispose();
+      withdraw?.();
+      withdraw = undefined;
       server.close();
       notifySession();
       closeState(current);
