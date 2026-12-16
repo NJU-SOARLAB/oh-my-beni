@@ -439,6 +439,65 @@ impl DshManager {
         Ok((status, content_type, bytes.to_vec()))
     }
 
+    /// Streaming variant of `proxy_console` returning the raw `reqwest::Response` for SSE endpoints
+    /// (e.g. `POST /llm/stream` used by the Rust streaming sub-loop for ChatGPT OAuth / `deepseek-account`).
+    pub async fn proxy_console_stream(
+        &self,
+        method: axum::http::Method,
+        subpath: &str,
+        body: Vec<u8>,
+    ) -> Result<reqwest::Response, (axum::http::StatusCode, String)> {
+        let (base_url, token) = {
+            let st = self.inner.read().await;
+            match st.console_url.clone() {
+                Some(u) => (u, st.console_token.clone()),
+                None => {
+                    return Err((
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        "DSH Agent 控制台桥接尚未就绪（请先启动托管 DSH）".into(),
+                    ));
+                }
+            }
+        };
+
+        let clean_sub = subpath.trim_start_matches('/');
+        let target = format!("{base_url}/{clean_sub}");
+        let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
+            .unwrap_or(reqwest::Method::POST);
+        let mut req = self
+            .http_client
+            .request(req_method, &target)
+            .header("x-ohmybeni-console-token", token)
+            .header("accept", "text/event-stream");
+        if !body.is_empty() {
+            req = req
+                .header("content-type", "application/json")
+                .body(body);
+        }
+
+        let resp = req.send().await.map_err(|e| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                format!("连接 DSH 流式桥接失败: {e}"),
+            )
+        })?;
+        if !resp.status().is_success() {
+            let status = axum::http::StatusCode::from_u16(resp.status().as_u16())
+                .unwrap_or(axum::http::StatusCode::BAD_GATEWAY);
+            let text = resp.text().await.unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let short: String = text.chars().take(240).collect();
+                    format!("DSH 流式桥接返回 HTTP {}: {}", status.as_u16(), short)
+                });
+            return Err((status, msg));
+        }
+        Ok(resp)
+    }
+
     pub async fn shutdown(&self) {
         self.stop_child_only().await;
     }

@@ -84,12 +84,12 @@ export class BeniEventBridge {
   /**
    * Asymmetric stop: ANY principal (`child-surface`, `agent`, `guardian`, `debug`) may stop immediately.
    */
-  public async requestStop(principal: string, reason: string) {
+  public async requestStop(principal: string, reason: string, hard = true) {
     return await this.body.stop({
       principal,
       source: principal === "agent" ? "agent" : "human",
       reason,
-      hard: true,
+      hard,
     });
   }
 

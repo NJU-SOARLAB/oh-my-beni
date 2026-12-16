@@ -13,6 +13,7 @@ use beni_daemon::{
     network::{build_server_network_info, format_startup_banner},
     omni_realtime::OmniRealtimeManager,
     ros2::Ros2Manager,
+    streaming::StreamingManager,
     uds_server::RunningUdsServer,
     voiceprint::VoiceprintManager,
 };
@@ -230,6 +231,16 @@ async fn main() -> Result<()> {
                 }
             }
 
+            let streaming_manager = StreamingManager::load(
+                credentials_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("secrets"))
+                    .join("streaming_config.json"),
+                core.clone(),
+                omni_manager.clone(),
+                dsh_manager.clone(),
+            );
+            let streaming_for_shutdown = streaming_manager.clone();
             let dsh_for_shutdown = dsh_manager.clone();
             let ros2_for_boot = ros2_manager.clone();
             let ros2_for_shutdown = ros2_manager.clone();
@@ -241,6 +252,7 @@ async fn main() -> Result<()> {
                 omni: omni_manager,
                 ros2: ros2_manager,
                 voiceprint: voiceprint_manager,
+                streaming: streaming_manager,
             });
             let addr: SocketAddr = format!("{host}:{port}").parse()?;
             let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -267,6 +279,7 @@ async fn main() -> Result<()> {
                 .with_graceful_shutdown(async move {
                     shutdown_signal().await;
                     info!("Shutting down beni-daemon...");
+                    streaming_for_shutdown.shutdown().await;
                     ros2_for_shutdown.stop().await;
                     dsh_for_shutdown.shutdown().await;
                 })

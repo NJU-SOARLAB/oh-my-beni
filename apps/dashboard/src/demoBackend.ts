@@ -224,6 +224,67 @@ class BrowserDemoEngine {
       fallback: false,
     },
   ];
+  private demoStreamingState: {
+    config: Record<string, unknown>;
+    phase: string;
+    task_id: string | null;
+    task_epoch: number;
+    goal: string | null;
+    mode: string | null;
+    inflight: number;
+    lease_active: boolean;
+    last_command: string | null;
+    last_result: string | null;
+    last_error: string | null;
+    pending_question: string | null;
+    yield_source: string | null;
+    stats: Record<string, unknown>;
+    messages: Array<{ ts_ms: number; from: string; to: string; kind: string; text: string }>;
+  } = {
+    config: {
+      enabled: false,
+      provider: "deepseek-official",
+      model: "deepseek-flash",
+      reasoning_effort: "low",
+      pipeline_depth: 2,
+      target_tick_ms: 440,
+      lease_ttl_ms: 1200,
+      ramp_down_ms: 250,
+      speed_scale: 0.65,
+      dual_frame: false,
+      max_frame_age_ms: 1500,
+    },
+    phase: "idle",
+    task_id: null,
+    task_epoch: 0,
+    goal: null,
+    mode: null,
+    inflight: 0,
+    lease_active: false,
+    last_command: null,
+    last_result: null,
+    last_error: null,
+    pending_question: null,
+    yield_source: null,
+    stats: {
+      ticks_dispatched: 0,
+      ticks_completed: 0,
+      commands_executed: 0,
+      dropped_stale_req: 0,
+      dropped_stale_epoch: 0,
+      dropped_invalid: 0,
+      deduped_commands: 0,
+      provider_errors: 0,
+      stuck_escalations: 0,
+      live_hz: 0,
+      last: { observe_ms: 0, transport_ms: 0, ttft_ms: 0, line_ms: 0, dispatch_ms: 0, tick_ms: 0 },
+      p50_ttft_ms: 0,
+      p95_ttft_ms: 0,
+      p50_tick_ms: 0,
+      p95_tick_ms: 0,
+    },
+    messages: [],
+  };
   private demoOmniState: Record<string, unknown> = {
     configured: false,
     provider: "ohmybeni-omni",
@@ -1831,6 +1892,55 @@ class BrowserDemoEngine {
           offline: true,
         },
       } as T;
+    }
+    if (path === "/api/streaming/status") {
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
+    }
+    if (path === "/api/streaming/config") {
+      if (options.method === "POST") {
+        this.demoStreamingState.config = { ...this.demoStreamingState.config, ...body };
+        if (this.demoStreamingState.config.enabled === false) {
+          this.demoStreamingState.phase = "idle";
+          this.demoStreamingState.lease_active = false;
+        }
+        return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
+      }
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState.config)) } as T;
+    }
+    if (path === "/api/streaming/models") {
+      return {
+        ok: true,
+        data: [
+          { provider: "deepseek-official", model: "deepseek-flash", label: "DeepSeek Flash (默认)", via: "direct", available: true },
+          { provider: "bailian", model: "qwen3.5-flash", label: "百炼 Qwen3.5 Flash", via: "direct", available: true },
+          { provider: "openai", model: "gpt-5", label: "ChatGPT (DSH OAuth)", via: "dsh-bridge", available: false, hint: "演示模式" },
+        ],
+      } as T;
+    }
+    if (path === "/api/streaming/start") {
+      const goal = String(body.goal ?? "").trim();
+      this.demoStreamingState.phase = "running";
+      this.demoStreamingState.goal = goal;
+      this.demoStreamingState.task_id = "demo-st";
+      this.demoStreamingState.last_command = "d 0.35 0.00";
+      this.demoStreamingState.messages.push({ ts_ms: Date.now(), from: "ui", to: "stream", kind: "start", text: goal });
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
+    }
+    if (path === "/api/streaming/tell") {
+      const msg = String(body.message ?? "").trim();
+      if (body.replace_goal) this.demoStreamingState.goal = msg;
+      this.demoStreamingState.messages.push({ ts_ms: Date.now(), from: "ui", to: "stream", kind: "tell", text: msg });
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
+    }
+    if (path === "/api/streaming/stop") {
+      this.demoStreamingState.phase = "idle";
+      this.demoStreamingState.task_id = null;
+      this.demoStreamingState.lease_active = false;
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
+    }
+    if (path === "/api/streaming/resume") {
+      if (this.demoStreamingState.task_id) this.demoStreamingState.phase = "running";
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
     if (path === "/api/connect") {
       this.manualAutoCruise = true;

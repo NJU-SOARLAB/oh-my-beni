@@ -166,11 +166,23 @@ try {
   await voiceBridge.onBargeIn("child_barge_in");
   assert.ok(truncations[0]?.includes("[spoken-truncation]"));
 
-  // Child fast-stop via voice utterance -> PAUSED; Agent resume rejected; Guardian resume succeeds!
-  await fetch(`${baseUrl}/api/voice/utterance`, {
+  // Child fast-stop via voice utterance -> stops in place WITHOUT locking PAUSED (BENI-46)!
+  const voiceStopRes = await fetch(`${baseUrl}/api/voice/utterance`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: "班尼快停下", speaker: "child", role: "child-surface" }),
+  });
+  const voiceStopJson = await voiceStopRes.json();
+  assert.equal(voiceStopJson.data?.action, "fast_stop");
+  assert.equal(voiceStopJson.data?.paused, false);
+  const readyAfterVoiceStop = await agentClient.state();
+  assert.equal(readyAfterVoiceStop.mode, "READY");
+
+  // Explicit hard E-Stop still locks into PAUSED; Agent resume rejected; Guardian resume succeeds!
+  await fetch(`${baseUrl}/api/estop`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ by: "guardian", reason: "e2e explicit estop" }),
   });
   const pausedState = await agentClient.state();
   assert.equal(pausedState.mode, "PAUSED");
@@ -189,6 +201,19 @@ try {
   assert.equal(resumed.mode, "READY");
 
   console.log("[E2E] 6. Rust <-> TypeScript UDS BodyProtocol 2.1 + VoiceBridge + Safety Isolation ALL PASSED!");
+
+  // 6b. Streaming mode API smoke check (default OFF, refuses start while disabled, lists models)
+  const streamStatusJson = await (await fetch(`${baseUrl}/api/streaming/status`)).json();
+  assert.equal(streamStatusJson.data.config.enabled, false);
+  assert.equal(streamStatusJson.data.config.provider, "deepseek-official");
+  const streamStartOff = await fetch(`${baseUrl}/api/streaming/start`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ goal: "look around" }),
+  });
+  assert.equal(streamStartOff.status, 400);
+  const streamModelsJson = await (await fetch(`${baseUrl}/api/streaming/models`)).json();
+  assert.ok(Array.isArray(streamModelsJson.data) && streamModelsJson.data.length >= 3);
 
   // 6. DSH Manager API + Role Isolation + Real Managed DSH Boot (when local `dsh` binary is installed)
   const dshStatusRes = await fetch(`${baseUrl}/api/dsh/status`);

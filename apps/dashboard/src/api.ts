@@ -1211,6 +1211,152 @@ export async function clearVoiceGatekeeperLog(role: UiRole = "debug"): Promise<G
   return res.data;
 }
 
+export type StreamingPhase = "idle" | "running" | "soft_paused" | "yielded" | "asking";
+export type StreamingMode = "once" | "continuous";
+export type StreamingReasoningEffort = "none" | "minimal" | "low" | "medium";
+
+export interface StreamingConfig {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  reasoning_effort: StreamingReasoningEffort;
+  pipeline_depth: number;
+  target_tick_ms: number;
+  lease_ttl_ms: number;
+  ramp_down_ms: number;
+  speed_scale: number;
+  dual_frame: boolean;
+  max_frame_age_ms: number;
+}
+
+export interface StageTimingSample {
+  observe_ms: number;
+  transport_ms: number;
+  ttft_ms: number;
+  line_ms: number;
+  dispatch_ms: number;
+  tick_ms: number;
+}
+
+export interface StreamingStatsSnapshot {
+  ticks_dispatched: number;
+  ticks_completed: number;
+  commands_executed: number;
+  dropped_stale_req: number;
+  dropped_stale_epoch: number;
+  dropped_invalid: number;
+  deduped_commands: number;
+  provider_errors: number;
+  stuck_escalations: number;
+  live_hz: number;
+  last: StageTimingSample;
+  p50_ttft_ms: number;
+  p95_ttft_ms: number;
+  p50_tick_ms: number;
+  p95_tick_ms: number;
+}
+
+export interface AgentCommEntry {
+  ts_ms: number;
+  from: string;
+  to: string;
+  kind: string;
+  text: string;
+}
+
+export interface StreamingStatusSnapshot {
+  config: StreamingConfig;
+  phase: StreamingPhase;
+  task_id: string | null;
+  task_epoch: number;
+  goal: string | null;
+  mode: StreamingMode | null;
+  inflight: number;
+  lease_active: boolean;
+  last_command: string | null;
+  last_result: string | null;
+  last_error: string | null;
+  pending_question: string | null;
+  yield_source: string | null;
+  stats: StreamingStatsSnapshot;
+  messages: AgentCommEntry[];
+}
+
+export interface StreamingModelOption {
+  provider: string;
+  model: string;
+  label: string;
+  via: string;
+  available: boolean;
+  hint?: string;
+}
+
+export async function getStreamingStatus(): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/status");
+  return res.data;
+}
+
+export async function updateStreamingConfig(
+  patch: Partial<StreamingConfig>,
+  role: UiRole = "debug",
+): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/config", {
+    method: "POST",
+    role,
+    body: patch,
+  });
+  return res.data;
+}
+
+export async function getStreamingModels(): Promise<StreamingModelOption[]> {
+  const res = await apiRequest<{ data: StreamingModelOption[] }>("/api/streaming/models");
+  return res.data;
+}
+
+export async function startStreamingTask(
+  goal: string,
+  mode: StreamingMode = "continuous",
+  context?: string,
+  role: UiRole = "debug",
+): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/start", {
+    method: "POST",
+    role,
+    body: { goal, mode, ...(context ? { context } : {}), source: "ui" },
+  });
+  return res.data;
+}
+
+export async function tellStreamingTask(
+  message: string,
+  replace_goal = false,
+  role: UiRole = "debug",
+): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/tell", {
+    method: "POST",
+    role,
+    body: { message, replace_goal },
+  });
+  return res.data;
+}
+
+export async function stopStreamingTask(reason?: string): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/stop", {
+    method: "POST",
+    body: reason ? { reason } : {},
+  });
+  return res.data;
+}
+
+export async function resumeStreamingTask(role: UiRole = "debug"): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/resume", {
+    method: "POST",
+    role,
+    body: {},
+  });
+  return res.data;
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown; role?: UiRole } = {},

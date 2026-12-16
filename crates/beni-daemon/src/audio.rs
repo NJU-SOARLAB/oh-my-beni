@@ -655,6 +655,8 @@ pub struct AudioEngine {
     audio_ts_ms: AtomicU32,
     frames_sent: AtomicU64,
     volume_pct: AtomicU8,
+    ducked: AtomicBool,
+    duck_gain_bits: AtomicU32,
     last_speaking_end_ms: AtomicU64,
     last_activity: Mutex<Instant>,
     // Unlike playback_lock (one PCM buffer), this spans a whole spoken turn,
@@ -696,6 +698,8 @@ impl AudioEngine {
             audio_ts_ms: AtomicU32::new(0),
             frames_sent: AtomicU64::new(0),
             volume_pct: AtomicU8::new(100),
+            ducked: AtomicBool::new(false),
+            duck_gain_bits: AtomicU32::new(1.0f32.to_bits()),
             last_speaking_end_ms: AtomicU64::new(0),
             last_activity: Mutex::new(Instant::now()),
             reply_lock: Arc::default(),
@@ -855,6 +859,41 @@ impl AudioEngine {
         speaker_volume_gain(self.volume_pct())
     }
 
+    /// Non-destructive speech ducking for Tier-0 voice interruption while streaming.
+    /// Scales downlink playback & post-gain AEC reference together without mutating `speaker_volume`.
+    pub fn set_ducked(&self, ducked: bool) {
+        self.ducked.store(ducked, Ordering::Relaxed);
+    }
+
+    pub fn is_ducked(&self) -> bool {
+        self.ducked.load(Ordering::Relaxed)
+    }
+
+    pub fn duck_gain(&self) -> f32 {
+        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed)).clamp(0.05, 1.0)
+    }
+
+    /// Advance the smooth ~60 ms per-20ms-frame ducking ramp between `1.0` and `0.25`.
+    pub fn step_duck_gain(&self) -> f32 {
+        const DUCK_TARGET: f32 = 0.25;
+        const STEP_PER_20MS: f32 = 0.25;
+        let target = if self.ducked.load(Ordering::Relaxed) {
+            DUCK_TARGET
+        } else {
+            1.0
+        };
+        let cur = self.duck_gain();
+        let next = if cur < target {
+            (cur + STEP_PER_20MS).min(target)
+        } else if cur > target {
+            (cur - STEP_PER_20MS).max(target)
+        } else {
+            cur
+        };
+        self.duck_gain_bits.store(next.to_bits(), Ordering::Relaxed);
+        next
+    }
+
     /// True if Beni's speaker is actively playing OR finished playing within `tail_ms` (covers physical speaker buffer + room echo).
     pub fn is_speaking(&self) -> bool {
         self.speaking.load(Ordering::Relaxed)
@@ -915,7 +954,7 @@ impl AudioEngine {
             return 0.0;
         }
         let rms = *self.last_rms.read().await;
-        let gain = self.volume_gain().max(0.03);
+        let gain = (self.volume_gain() * self.duck_gain()).max(0.03);
         let pre_gain_rms = rms / gain;
         (pre_gain_rms * 4.2).clamp(0.0, 1.0)
     }
@@ -1108,8 +1147,8 @@ impl AudioEngine {
                 completed = false;
                 break;
             }
-            // Apply live speaker volume per 20 ms frame so slider edits take effect instantaneously mid-sentence!
-            let gain = self.volume_gain();
+            // Apply live speaker volume + non-destructive ducking per 20 ms frame (AEC reference sees post-gain).
+            let gain = self.volume_gain() * self.step_duck_gain();
             frame_pcm.fill(0);
             let mut sum_sq = 0.0f64;
             for (i, &s) in chunk.iter().enumerate() {
@@ -1278,7 +1317,7 @@ impl AudioEngine {
                                    out_buf: &mut [u8],
                                    stream_t0: &mut Option<Instant>,
                                    frame_idx: &mut u64| {
-                let gain = engine.volume_gain();
+                let gain = engine.volume_gain() * engine.step_duck_gain();
                 let mut scaled_pcm = [0i16; OPUS_FRAME_SAMPLES];
                 let mut sum_sq = 0.0f64;
                 for (i, &s) in pcm.iter().enumerate() {
@@ -1887,6 +1926,8 @@ impl AudioEngine {
             stream.take();
         }
         self.mark_speaking_ended();
+        self.ducked.store(false, Ordering::Relaxed);
+        self.duck_gain_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
         if let Some(s) = close_call_session {
             self.close_call(Some(s)).await;
         }

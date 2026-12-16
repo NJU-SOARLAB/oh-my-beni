@@ -22,3 +22,7 @@ Wire protocol topic registries (`spec/topics.yaml`), HMS fault definitions, and 
 ## `NJU-SOARLAB/ClawSpine` & `NJU-SOARLAB/soar-devflow`
 
 The BodyProtocol 2.1 embodied-agent integration layer (`packages/clawspine-beni`) targets [`NJU-SOARLAB/ClawSpine`](https://github.com/NJU-SOARLAB/ClawSpine) and DeepSeek Harness (`@deepseek-ai/dsh`). Documentation gates and institutional assets follow [`NJU-SOARLAB/soar-devflow`](https://github.com/NJU-SOARLAB/soar-devflow) (MIT License).
+
+## `OpenSpaceDive` (`dsh-spacedive`, MIT License)
+
+The optional overlapped streaming visual-motor pipeline, newer-wins preemption semantics, and incremental line-based command parser in [`crates/beni-daemon/src/streaming/`](./crates/beni-daemon/src/streaming/) adapt design patterns from `OpenSpaceDive` (`dsh-spacedive`, MIT License).

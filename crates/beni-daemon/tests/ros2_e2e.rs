@@ -4,6 +4,7 @@ use beni_daemon::http_api::{build_router, AppState};
 use beni_daemon::mock_robot::RunningMockRobot;
 use beni_daemon::omni_realtime::OmniRealtimeManager;
 use beni_daemon::ros2::{Ros2ConfigPatch, Ros2Manager};
+use beni_daemon::streaming::StreamingManager;
 use beni_daemon::voiceprint::VoiceprintManager;
 use beni_protocol::BodyMode;
 use beni_ros2_bridge::bridge::{reliable_qos, sensor_qos, BENI_JOINT_NAMES};
@@ -44,23 +45,31 @@ async fn pure_rust_ros2_dds_full_bidirectional_bridge_and_monitor_e2e() {
     let omni = OmniRealtimeManager::load("/tmp/nonexistent-omni-test.json");
     let ros2 = Ros2Manager::load(&tmp_cfg, daemon_http_url.clone(), None);
     let voiceprint = VoiceprintManager::load(&tmp_vp);
+    let dsh = DshManager::new(DshInitialConfig {
+        dsh_bin: None,
+        profile: "ohmybeni".into(),
+        port: 8890,
+        external_url: None,
+        uds_path: std::path::PathBuf::from("/tmp/ohmybeni-ros2-test.sock"),
+        daemon_http_url: daemon_http_url.clone(),
+        repo_root: std::path::PathBuf::from("."),
+        omni_bridge_token: omni.bridge_token().to_string(),
+    });
+    let streaming = StreamingManager::load(
+        std::env::temp_dir().join(format!("ohmybeni-ros2-stream-{}.json", uuid::Uuid::new_v4().simple())),
+        core.clone(),
+        omni.clone(),
+        dsh.clone(),
+    );
     let app_state = Arc::new(AppState {
         core: core.clone(),
         mock_robot: Mutex::new(None),
         credentials_path: std::path::PathBuf::from("secrets/beni_pairing.json"),
-        dsh: DshManager::new(DshInitialConfig {
-            dsh_bin: None,
-            profile: "ohmybeni".into(),
-            port: 8890,
-            external_url: None,
-            uds_path: std::path::PathBuf::from("/tmp/ohmybeni-ros2-test.sock"),
-            daemon_http_url: daemon_http_url.clone(),
-            repo_root: std::path::PathBuf::from("."),
-            omni_bridge_token: omni.bridge_token().to_string(),
-        }),
+        dsh,
         omni,
         ros2: ros2.clone(),
         voiceprint,
+        streaming,
     });
     let router = build_router(app_state, None);
     let server_task = tokio::spawn(async move {

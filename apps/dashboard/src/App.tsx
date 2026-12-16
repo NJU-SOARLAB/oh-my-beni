@@ -6,9 +6,11 @@ import {
   apiRequest,
   getDaemonBaseUrl,
   getDaemonWsUrl,
+  getStreamingStatus,
   HEIGHT_STAND,
   setDaemonBaseUrl,
   setDemoMode,
+  updateStreamingConfig,
   type DashboardSnapshot,
   type DshStatusSnapshot,
   type OmniPublicStatus,
@@ -16,6 +18,7 @@ import {
   type Ros2StatusSnapshot,
   type SafetyRequest,
   type StandRequest,
+  type StreamingStatusSnapshot,
   type UiRole,
 } from "./api";
 import { demoEngine } from "./demoBackend";
@@ -33,6 +36,7 @@ import { DshTab, resolveSameSiteIframeUrl } from "./components/DshTab";
 import { TelemetryHmsTab } from "./components/TelemetryHmsTab";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { StreamingBar } from "./components/StreamingBar";
 import { MicPickerPopoverButton } from "./components/MicDevicePicker";
 import { OnboardingWizard, shouldShowOnboarding } from "./components/OnboardingWizard";
 import {
@@ -116,6 +120,8 @@ export const App: React.FC = () => {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("robot");
   const [onboardingOpen, setOnboardingOpen] = useState(shouldShowOnboarding);
   const [safetyBusy, setSafetyBusy] = useState(false);
+  const [streaming, setStreaming] = useState<StreamingStatusSnapshot | null>(null);
+  const [streamingBusy, setStreamingBusy] = useState(false);
   const [dshStatus, setDshStatus] = useState<DshStatusSnapshot | null>(null);
   const [ros2Status, setRos2Status] = useState<Ros2StatusSnapshot | null>(null);
   const [omni, setOmni] = useState<OmniPublicStatus | null>(null);
@@ -272,6 +278,8 @@ export const App: React.FC = () => {
           if (msg.type === "snapshot") {
             liveReady = true;
             setSnap(msg.data as DashboardSnapshot);
+          } else if (msg.type === "streaming") {
+            setStreaming(msg.data as StreamingStatusSnapshot);
           } else if (msg.type === "transcript") {
             setSnap((prev) =>
               prev
@@ -303,6 +311,11 @@ export const App: React.FC = () => {
     void apiRequest<{ data: OmniPublicStatus }>("/api/omni/config")
       .then((r) => {
         if (!cancelled) setOmni(r.data);
+      })
+      .catch(() => {});
+    void getStreamingStatus()
+      .then((s) => {
+        if (!cancelled) setStreaming(s);
       })
       .catch(() => {});
     return () => {
@@ -744,6 +757,45 @@ export const App: React.FC = () => {
               </button>
             )}
 
+            {/* Optional streaming vision-motor sub-loop toggle (default OFF, zero confirmation popup) */}
+            {snap && streaming && (
+              <button
+                type="button"
+                role="switch"
+                className={`safety-pill stream-pill tb-desktop-only ${streaming.config.enabled ? "locked stream-on" : ""}`}
+                aria-checked={streaming.config.enabled}
+                aria-label={t("流式模式", "Streaming mode")}
+                disabled={streamingBusy}
+                onClick={async () => {
+                  setStreamingBusy(true);
+                  try {
+                    const next = await updateStreamingConfig({ enabled: !streaming.config.enabled }, role);
+                    setStreaming(next);
+                  } catch (err) {
+                    notify(t("切换流式模式失败：", "Failed to toggle streaming mode: ") + String(err instanceof Error ? err.message : err));
+                  } finally {
+                    setStreamingBusy(false);
+                  }
+                }}
+                title={
+                  streaming.config.enabled
+                    ? t("流式视觉-运动子环已开启（默认 DeepSeek）。点击关闭并停止当前流式任务。", "Streaming vision-motor mode is on. Click to turn off and stop any active streaming task.")
+                    : t("开启可选流式视觉-运动模式（实验性，默认关闭）。", "Enable optional streaming vision-motor mode (beta, off by default).")
+                }
+              >
+                <Icon name="sparkle" size={13} />
+                <span>{t("流式", "Stream")}</span>
+                <span className="safety-pill-sub">
+                  {streaming.config.enabled
+                    ? streaming.phase === "running" && streaming.stats.live_hz > 0
+                      ? `${streaming.stats.live_hz.toFixed(1)}Hz`
+                      : t("已开", "On")
+                    : t("关", "Off")}
+                </span>
+                <span className="safety-switch" aria-hidden="true" />
+              </button>
+            )}
+
             {/* Agent view quick layout controls (sidecar toggle + popout) */}
             {tab === "dsh" && (
               <div className="tb-group">
@@ -895,6 +947,15 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <>
+            {streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
+              <StreamingBar
+                status={streaming}
+                role={role}
+                onStatusChange={setStreaming}
+                onOpenSettings={() => openSettings("dsh")}
+                notify={notify}
+              />
+            )}
             {dshMounted && (
               <div className="dsh-keepalive" style={{ display: tab === "dsh" ? "flex" : "none" }}>
                 <DshTab
@@ -1115,6 +1176,8 @@ export const App: React.FC = () => {
         onDshStatusChange={setDshStatus}
         ros2Status={ros2Status}
         onRos2StatusChange={setRos2Status}
+        streaming={streaming}
+        onStreamingChange={setStreaming}
         onConnectDaemon={connectDaemon}
         onOpenOnboarding={() => {
           setSettingsOpen(false);

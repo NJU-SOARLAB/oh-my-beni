@@ -1,7 +1,7 @@
 import http from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { consoleRequestId } from "./voice-reply-language.js";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CordisLikeContext } from "./host.js";
@@ -869,13 +869,13 @@ export function apply(
     res.end(data);
   };
 
-  const readBody = (req: http.IncomingMessage): Promise<Record<string, unknown>> =>
+  const readBody = (req: http.IncomingMessage, maxBytes = BODY_MAX): Promise<Record<string, unknown>> =>
     new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
       req.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > BODY_MAX) {
+        if (size > maxBytes) {
           reject(new Error("body too large"));
           req.destroy();
         } else {
@@ -1120,6 +1120,127 @@ export function apply(
             : {}),
         });
         return reply(res, 200, { ...stateOf(state), model: selected.selected });
+      }
+      if (req.method === "POST" && url.pathname === "/llm/stream") {
+        const body = await readBody(req, 8 * 1024 * 1024);
+        const provider = typeof body.provider === "string" ? body.provider.trim() : "";
+        const model = typeof body.model === "string" ? body.model.trim() : "";
+        const system = typeof body.system === "string" ? body.system : undefined;
+        const text = typeof body.text === "string" ? body.text : "";
+        const imagesRaw = Array.isArray(body.images) ? body.images : [];
+        const reasoningEffort =
+          typeof body.reasoningEffort === "string" && body.reasoningEffort.trim() && body.reasoningEffort !== "none"
+            ? body.reasoningEffort.trim()
+            : undefined;
+        const maxTokens =
+          typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens)
+            ? Math.max(16, Math.min(1024, Math.round(body.maxTokens)))
+            : 96;
+        if (!provider || !model) {
+          return reply(res, 400, { error: "需要 provider 与 model" });
+        }
+        if (provider === "openai") {
+          const status = await syncAccount();
+          if (managedOpenAI && status.state !== "connected") {
+            return reply(res, 409, { error: "尚未登录 ChatGPT 账号，请先在设置中完成 OAuth 登录" });
+          }
+        }
+        const llm = service<{
+          stream?(opts: Record<string, unknown>): AsyncIterable<Record<string, unknown>>;
+        }>("llm");
+        if (!llm || typeof llm.stream !== "function") {
+          return reply(res, 503, { error: "当前 DSH 实例未暴露 llm.stream 服务" });
+        }
+        const attachments = service<{
+          saveImage?(input: { data: Uint8Array; mediaType: string; name?: string }): Promise<Record<string, unknown>>;
+        }>("attachments");
+        const content: Array<Record<string, unknown>> = [{ type: "text", text }];
+        const ephemeralPaths: string[] = [];
+        try {
+          for (let i = 0; i < Math.min(imagesRaw.length, 4); i++) {
+            const raw = imagesRaw[i];
+            if (typeof raw !== "string" || !raw.trim()) continue;
+            const b64 = raw.trim().replace(/^data:image\/[^;]+;base64,/i, "");
+            const buf = Buffer.from(b64, "base64");
+            if (buf.length < 4 || typeof attachments?.saveImage !== "function") continue;
+            const mime = sniffImageMime(buf, "image/jpeg");
+            const preHex = createHash("sha256").update(buf).digest("hex");
+            const preObjPath = path.join(dshHome, "attachments", "v1", "objects", preHex.slice(0, 2), preHex);
+            const existedBefore = existsSync(preObjPath);
+            const ref = await attachments.saveImage({
+              data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+              mediaType: mime,
+              name: `stream-ephemeral-${i}.jpg`,
+            });
+            const hex = normalizeAttachmentHex(ref?.attachmentId ?? ref?.id);
+            if (hex && !existedBefore) {
+              const objPath = path.join(dshHome, "attachments", "v1", "objects", hex.slice(0, 2), hex);
+              if (existsSync(objPath) && !ephemeralPaths.includes(objPath)) {
+                ephemeralPaths.push(objPath);
+              }
+            }
+            content.push({ type: "image", attachment: ref });
+          }
+
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-store",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          });
+          res.flushHeaders?.();
+
+          const stream = llm.stream({
+            provider,
+            model,
+            ...(system ? { system } : {}),
+            messages: [{ role: "user", content }],
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            temperature: 0.1,
+            maxTokens,
+            signal: abort.signal,
+            purpose: "streaming-reflex",
+          });
+          for await (const chunk of stream) {
+            if (abort.signal.aborted || res.writableEnded) break;
+            if (chunk?.type === "text-delta" && typeof chunk.text === "string" && chunk.text) {
+              res.write(`data: ${JSON.stringify({ delta: chunk.text })}\n\n`);
+            } else if (chunk?.type === "finish") {
+              const reason = chunk.reason as string | { type?: string; message?: string } | undefined;
+              const isErr =
+                reason === "error" ||
+                (reason && typeof reason === "object" && (reason.type === "error" || Boolean(reason.message)));
+              if (isErr) {
+                const msg =
+                  typeof reason === "object" && reason?.message
+                    ? String(reason.message)
+                    : "DSH 流式推理失败";
+                res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+              }
+            }
+          }
+          if (!res.writableEnded) {
+            res.write("data: [DONE]\n\n");
+            res.end();
+          }
+        } catch (err) {
+          if (!res.headersSent) {
+            return reply(res, 500, { error: String(err instanceof Error ? err.message : err) });
+          }
+          if (!res.writableEnded && !abort.signal.aborted) {
+            res.write(`data: ${JSON.stringify({ error: String(err instanceof Error ? err.message : err) })}\n\n`);
+            res.end();
+          }
+        } finally {
+          for (const p of ephemeralPaths) {
+            try {
+              unlinkSync(p);
+            } catch {
+              // Ignore already-removed ephemeral attachment
+            }
+          }
+        }
+        return;
       }
       if (req.method === "POST" && url.pathname === "/cancel") {
         const state = await ensureSession(false);

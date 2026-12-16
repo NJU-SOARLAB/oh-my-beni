@@ -284,7 +284,12 @@ async fn dispatch_rpc(
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("UDS stop request");
-            let st = core.emergency_stop(by, reason).await;
+            let hard = params.get("hard").and_then(Value::as_bool).unwrap_or(false);
+            let st = if hard {
+                core.emergency_stop(by, reason).await
+            } else {
+                core.stop_in_place(by, reason).await
+            };
             Ok(serde_json::to_value(st)?)
         }
         "resume" => {

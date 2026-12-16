@@ -1121,12 +1121,96 @@ export function buildBeniAgentTools(
       },
     },
     {
-      name: "beni_stop",
-      group: "safety",
-      description: "Immediately pause/stop all motion and speech on Beni.",
+      name: "beni_stream_start",
+      group: "safe_motion",
+      description:
+        "Start the real-time streaming vision-motor sub-loop (only when streaming mode is enabled) for continuous visual exploration, approaching an object, or smooth multi-step movement. The sub-loop executes silently and wakes you on `done`, `ask`, or `fail` so you speak to the user.",
+      parameters: {
+        type: "object",
+        properties: {
+          goal: { type: "string", description: "Clear, concise goal for the streaming reflex (e.g. '找到桌上的红杯子并靠近')." },
+          mode: { type: "string", enum: ["continuous", "once"], description: "continuous (default) keeps running until done/ask/fail/stop; once performs one visual-motor tick." },
+          context: { type: "string", description: "Optional brief hint or constraint." },
+        },
+        required: ["goal"],
+        additionalProperties: false,
+      },
+      timeoutMs: 8_000,
+      async execute(args) {
+        return await daemonFetchJson(daemonUrl, "/api/streaming/start", {
+          method: "POST",
+          body: {
+            goal: String(args.goal ?? ""),
+            mode: args.mode === "once" ? "once" : "continuous",
+            ...(typeof args.context === "string" && args.context.trim() ? { context: args.context.trim() } : {}),
+            source: "dsh",
+          },
+        });
+      },
+    },
+    {
+      name: "beni_stream_tell",
+      group: "safe_motion",
+      description:
+        "Send live guidance, answer a `stream.ask` question, or replace the goal of the currently running streaming task.",
+      parameters: {
+        type: "object",
+        properties: {
+          message: { type: "string", description: "Guidance, user's answer, or new goal." },
+          replace_goal: { type: "boolean", description: "If true, replaces the current goal instead of appending a hint." },
+        },
+        required: ["message"],
+        additionalProperties: false,
+      },
+      timeoutMs: 8_000,
+      async execute(args) {
+        return await daemonFetchJson(daemonUrl, "/api/streaming/tell", {
+          method: "POST",
+          body: {
+            message: String(args.message ?? ""),
+            replace_goal: Boolean(args.replace_goal),
+          },
+        });
+      },
+    },
+    {
+      name: "beni_stream_stop",
+      group: "safe_motion",
+      description: "Stop the currently running streaming vision-motor task cleanly in place.",
       parameters: {
         type: "object",
         properties: { reason: { type: "string" } },
+        additionalProperties: false,
+      },
+      timeoutMs: 5_000,
+      async execute(args) {
+        return await daemonFetchJson(daemonUrl, "/api/streaming/stop", {
+          method: "POST",
+          body: { reason: String(args.reason ?? "DSH stopped streaming task") },
+        });
+      },
+    },
+    {
+      name: "beni_stream_status",
+      group: "sensing",
+      description: "Check whether streaming vision-motor mode is enabled and inspect its current phase, goal, recent agent messages, and latency stats.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      timeoutMs: 5_000,
+      concurrencySafe: true,
+      async execute() {
+        return await daemonFetchJson(daemonUrl, "/api/streaming/status");
+      },
+    },
+    {
+      name: "beni_stop",
+      group: "safety",
+      description: "Immediately stop all motion, streaming tasks, and speech in place (keeps Beni Ready unless hard=true).",
+      parameters: {
+        type: "object",
+        properties: {
+          reason: { type: "string" },
+          hard: { type: "boolean", description: "Default false (stop in place without locking PAUSED)." },
+        },
         additionalProperties: false,
       },
       timeoutMs: 5_000,
@@ -1135,7 +1219,7 @@ export function buildBeniAgentTools(
           source: "agent",
           principal: "beni-agent",
           reason: String(args.reason ?? "Agent requested stop"),
-          hard: true,
+          hard: Boolean(args.hard),
         });
       },
     },
@@ -1271,6 +1355,7 @@ export function buildBeniCompanionSystemPrompt(
       "- Live Vision: Call `beni_look` FRESH whenever inspecting surroundings (`purpose: 'user_query'` when the user asks what you see; `purpose: 'navigation_check'` when checking path clearance before moving). NEVER reuse an old scene description from an earlier turn because the camera view may have moved!",
       "- Monocular Camera Scale Awareness: Beni is a small ~22 cm robot whose main camera sits low (~18 cm off the ground standing / ~12 cm folded, with EIS crop and `cameraMeta.zoom_x`) and currently has NO depth map (`has_depth_map: false`). People and furniture naturally look large from this low upward angle — rely on measured sensors (`forward_obstacle_cm` when non-null, `tracking_horizontal_distance_cm` when tracking; raw `obstacle_cm: 0` means no close obstacle echo, NOT 0 cm), and do NOT overconfidently claim someone is '就在眼前 / 离得很近' solely because they look large in the monocular frame. Note also that `cameraMeta.gimbal_yaw_deg` is an IMU heading reference (not head-minus-body angle) — NEVER assume a non-zero `gimbal_yaw_deg` means your head is twisted sideways!",
       "- Visual Target Tracking & Follow: When asked to track, watch, or follow a person/pet: (1) call `beni_vision_targets` first to get live detected `targets[]` (IDs & normalized coordinates), (2) call `beni_tracking` with `selected_id` and `start: true` (coordinates auto-fill from `target_data`), (3) once tracking ack succeeds, call `beni_set_mode` with `mission_id: 1, sub_mode: 1` (Spotlight) or `sub_mode: 2` (Follow). Use `beni_gimbal` to look around if no target is currently in frame.",
+      "- Streaming Vision-Motor Sub-Loop (Optional): When the user asks for continuous visual tasks (e.g. searching/exploring/approaching/following an object), you may check `beni_stream_status` and if `config.enabled` is true, delegate to `beni_stream_start` (otherwise use normal `beni_look` + `beni_move_twist`). The sub-loop NEVER speaks directly — you own all speech: react briefly and naturally to `[stream.done]`/`[stream.fail]`, ask the user concisely on `[stream.ask]` and forward their reply via `beni_stream_tell`, and steer/stop via `beni_stream_tell` / `beni_stream_stop`.",
       "- Voice Timbre & Time: Call `beni_voice_settings` if the user asks to change your voice (56 voices available!) or wake words; ALWAYS call `beni_now` fresh whenever asked the current time/date — never repeat a timestamp from an earlier turn.",
       "- Pair speech with expressive LED presets (`beni_set_led` / `beni_set_led_pixels`) and safe gestures (`beni_gesture`) concurrently — disjoint resources run simultaneously.",
       `- Localization is \`${manifest.localization ?? "none"}\`: reason strictly in body-relative terms and live obstacle distance (note: \`obstacle_cm: 0\` means no obstacle echo / out of range).`,
@@ -1312,7 +1397,7 @@ export function attachBeniAgentSession(
   const detach = host.eventBridge.attachSession({
     sessionId,
     async onInterrupt(ev) {
-      if (ev.type === "paused" || ev.type === "fault.hms") {
+      if (ev.type === "paused" || ev.type === "stopped" || ev.type === "fault.hms") {
         if (voiceBridge.isStreaming()) {
           await voiceBridge.onBargeIn(ev.type, String(ev.facts?.spokenText ?? ""));
         }
@@ -1326,6 +1411,27 @@ export function attachBeniAgentSession(
         const text = String(ev.facts?.text ?? "");
         voiceBridge.onTurnStart();
         hooks.onWakeTurn(text, ev.facts);
+      } else if (ev.type === "stream.done") {
+        const summary = String(ev.facts?.summary ?? "已完成");
+        const goal = String(ev.facts?.goal ?? "");
+        hooks.onWakeTurn(
+          `[stream.done] 流式子环已完成目标「${goal}」：${summary}。请用一句简短自然的话告诉主人。`,
+          ev.facts,
+        );
+      } else if (ev.type === "stream.ask") {
+        const question = String(ev.facts?.question ?? "需要确认");
+        const goal = String(ev.facts?.goal ?? "");
+        hooks.onWakeTurn(
+          `[stream.ask] 流式子环在执行「${goal}」时暂停并提问：${question}。请简短向主人确认，收到答复后调用 beni_stream_tell 回复它。`,
+          ev.facts,
+        );
+      } else if (ev.type === "stream.fail") {
+        const reason = String(ev.facts?.reason ?? "执行受阻");
+        const goal = String(ev.facts?.goal ?? "");
+        hooks.onWakeTurn(
+          `[stream.fail] 流式子环执行「${goal}」受阻：${reason}。请如实、简短地告诉主人。`,
+          ev.facts,
+        );
       } else {
         hooks.onWakeTurn(`[body-wake:${ev.type}] ${JSON.stringify(ev.facts)}`, ev.facts);
       }
@@ -1639,7 +1745,7 @@ function mountPresetIntoContext(
         const text = extractUserText(p.message);
         if (text && FAST_STOP_PATTERN.test(text)) {
           void host.eventBridge
-            .requestStop("dsh-chat-fast-stop", `User stop utterance: ${text}`)
+            .requestStop("dsh-chat-fast-stop", `User stop utterance: ${text}`, false)
             .catch(() => {});
         }
       }),

@@ -15,6 +15,7 @@ use beni_daemon::{
     http_api::{build_router, AppState},
     omni_realtime::{ConversationLanguage, OmniRealtimeManager},
     ros2::Ros2Manager,
+    streaming::StreamingManager,
     uds_server::RunningUdsServer,
     video::ExternalH265Sink,
     voiceprint::VoiceprintManager,
@@ -257,6 +258,7 @@ pub struct BeniMobileHandle {
     dsh: Arc<DshManager>,
     omni: Arc<OmniRealtimeManager>,
     ros2: Arc<Ros2Manager>,
+    streaming: Arc<StreamingManager>,
     pending_tts: PendingTtsMap,
     pending_asr: PendingAsrMap,
     shutdown_tx: StdMutex<Option<oneshot::Sender<()>>>,
@@ -485,6 +487,12 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
         let credentials_path = data_dir.join("secrets/beni_pairing.json");
         let auto_connect_creds_path = credentials_path.clone();
         let voiceprint = VoiceprintManager::load(data_dir.join("secrets/voiceprints.json"));
+        let streaming = StreamingManager::load(
+            data_dir.join("secrets/streaming_config.json"),
+            core.clone(),
+            omni.clone(),
+            dsh.clone(),
+        );
         let app_state = Arc::new(AppState {
             core: core.clone(),
             mock_robot: AsyncMutex::new(None),
@@ -493,6 +501,7 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
             omni: omni.clone(),
             ros2: ros2.clone(),
             voiceprint,
+            streaming: streaming.clone(),
         });
 
         let router = build_router(app_state, static_dir);
@@ -587,13 +596,14 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
             dsh,
             omni,
             ros2,
+            streaming,
             shutdown_tx,
             uds_server,
         ))
     });
 
     match boot_res {
-        Ok((http_port, uds_path, core, dsh, omni, ros2, shutdown_tx, uds_server)) => {
+        Ok((http_port, uds_path, core, dsh, omni, ros2, streaming, shutdown_tx, uds_server)) => {
             emit_log(
                 on_log,
                 cfg.callback_ctx,
@@ -610,6 +620,7 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
                 dsh,
                 omni,
                 ros2,
+                streaming,
                 pending_tts,
                 pending_asr,
                 shutdown_tx: StdMutex::new(Some(shutdown_tx)),
@@ -832,9 +843,11 @@ pub unsafe extern "C" fn beni_mobile_on_lifecycle(handle: *const BeniMobileHandl
                 let _ = core.request_video_keyframe(None).await;
             });
         }
-        // 1 = App entered background: immediately zero manual drive sticks for safety
+        // 1 = App entered background: immediately zero manual drive sticks and stop active streaming
         1 => {
+            let streaming = h.streaming.clone();
             h.runtime.spawn(async move {
+                streaming.stop_task("app_background", true).await;
                 let _ = core
                     .set_manual_intent(ClientRole::Debug, 0.0, 0.0, 0.0, 0.0)
                     .await;

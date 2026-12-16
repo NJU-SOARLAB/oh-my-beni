@@ -6,6 +6,7 @@ use beni_daemon::{
     http_api::{AppState, build_router},
     omni_realtime::OmniRealtimeManager,
     ros2::Ros2Manager,
+    streaming::StreamingManager,
     voiceprint::VoiceprintManager,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -115,14 +116,17 @@ async fn rejected_switch_preserves_saved_worker_and_next_voice_turn() {
     dsh.register_embedded_console(format!("http://{console}"), None, None, Some("test".into()))
         .await
         .unwrap();
+    let omni = OmniRealtimeManager::load(&path);
+    let streaming = StreamingManager::load(root.join("streaming.json"), core.clone(), omni.clone(), dsh.clone());
     let state = Arc::new(AppState {
         core,
         credentials_path: root.join("unused"),
         mock_robot: Mutex::new(None),
-        omni: OmniRealtimeManager::load(&path),
+        omni,
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
         dsh,
+        streaming,
     });
     let (addr, server) = serve(build_router(state, None)).await;
     let client = reqwest::Client::new();
@@ -263,6 +267,17 @@ async fn streaming_negotiation_vad_asr_and_result() {
     };
     let core = BeniCore::new(cfg);
     let omni = OmniRealtimeManager::load(root.join("omni.json"));
+    let dsh = DshManager::new(DshInitialConfig {
+        profile: "test".into(),
+        port: 0,
+        external_url: None,
+        dsh_bin: None,
+        uds_path: root.join("uds"),
+        repo_root: root.clone(),
+        daemon_http_url: String::new(),
+        omni_bridge_token: String::new(),
+    });
+    let streaming = StreamingManager::load(root.join("streaming.json"), core.clone(), omni.clone(), dsh.clone());
     let state = Arc::new(AppState {
         core: core.clone(),
         credentials_path: root.join("unused"),
@@ -270,16 +285,8 @@ async fn streaming_negotiation_vad_asr_and_result() {
         omni: omni.clone(),
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
-        dsh: DshManager::new(DshInitialConfig {
-            profile: "test".into(),
-            port: 0,
-            external_url: None,
-            dsh_bin: None,
-            uds_path: root.join("uds"),
-            repo_root: root.clone(),
-            daemon_http_url: String::new(),
-            omni_bridge_token: String::new(),
-        }),
+        dsh,
+        streaming,
     });
     let (addr, server) = serve(build_router(state, None)).await;
     for (policy, capture, mode) in [
@@ -484,7 +491,7 @@ async fn streaming_negotiation_vad_asr_and_result() {
         assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst) - before, calls);
         ws.close(None).await.unwrap();
     }
-    assert_eq!(core.body_state().await.mode, beni_protocol::BodyMode::Paused);
+    assert_eq!(core.body_state().await.mode, beni_protocol::BodyMode::Ready);
     core.disconnect().await;
     mock.stop();
     // A stale tab cannot grant wake using either its hello mode or its old
@@ -660,6 +667,7 @@ async fn voiceprint_whitelist_gating_fast_stop_exempt_and_speaker_tagging() {
         .await
         .unwrap();
 
+    let streaming = StreamingManager::load(root.join("streaming.json"), core.clone(), omni.clone(), dsh.clone());
     let state = Arc::new(AppState {
         core: core.clone(),
         credentials_path: root.join("unused"),
@@ -668,6 +676,7 @@ async fn voiceprint_whitelist_gating_fast_stop_exempt_and_speaker_tagging() {
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
         dsh,
+        streaming,
     });
     let (addr, server) = serve(build_router(state, None)).await;
     let client = reqwest::Client::new();
@@ -1007,6 +1016,7 @@ async fn gatekeeper_and_mailbox_respect_mic_playback_protection() {
         .await
         .unwrap();
 
+    let streaming = StreamingManager::load(root.join("streaming.json"), core.clone(), omni.clone(), dsh.clone());
     let state = Arc::new(AppState {
         core: core.clone(),
         credentials_path: root.join("unused"),
@@ -1015,6 +1025,7 @@ async fn gatekeeper_and_mailbox_respect_mic_playback_protection() {
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
         dsh,
+        streaming,
     });
     let (addr, server) = serve(build_router(state, None)).await;
     let client = reqwest::Client::new();
@@ -1270,6 +1281,17 @@ async fn brain_and_omni_proxy_accept_multimodal_payloads_above_axum_default_2mib
     let root = std::env::temp_dir().join(format!("beni-413-{}", uuid::Uuid::new_v4()));
     let core = BeniCore::new(DaemonConfig::default());
     let omni = OmniRealtimeManager::load(root.join("omni.json"));
+    let dsh = DshManager::new(DshInitialConfig {
+        profile: "test".into(),
+        port: 0,
+        external_url: None,
+        dsh_bin: None,
+        uds_path: root.join("uds"),
+        repo_root: root.clone(),
+        daemon_http_url: String::new(),
+        omni_bridge_token: String::new(),
+    });
+    let streaming = StreamingManager::load(root.join("streaming.json"), core.clone(), omni.clone(), dsh.clone());
     let state = Arc::new(AppState {
         core,
         credentials_path: root.join("unused"),
@@ -1277,16 +1299,8 @@ async fn brain_and_omni_proxy_accept_multimodal_payloads_above_axum_default_2mib
         omni,
         ros2: Ros2Manager::load(root.join("ros2.json"), String::new(), None),
         voiceprint: VoiceprintManager::load(root.join("voiceprints.json")),
-        dsh: DshManager::new(DshInitialConfig {
-            profile: "test".into(),
-            port: 0,
-            external_url: None,
-            dsh_bin: None,
-            uds_path: root.join("uds"),
-            repo_root: root.clone(),
-            daemon_http_url: String::new(),
-            omni_bridge_token: String::new(),
-        }),
+        dsh,
+        streaming,
     });
     let (addr, server) = serve(build_router(state, None)).await;
 

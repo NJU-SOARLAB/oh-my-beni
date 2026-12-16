@@ -51,6 +51,8 @@ import {
   type DriveControlMode,
 } from "../platformBridge";
 import { Icon, Segmented, StatusDot, Toggle, type ColorMode, type IconName } from "./ui";
+import { StreamingSettingsCard } from "./StreamingBar";
+import type { StreamingStatusSnapshot } from "../api";
 
 export type SettingsSection = "voice" | "brain" | "soul" | "timbre" | "wake" | "mobile" | "robot" | "dsh" | "ros2";
 type ResolvedSection = "voice" | "soul" | "wake" | "mobile" | "robot" | "dsh" | "ros2";
@@ -80,6 +82,8 @@ interface SettingsModalProps {
   onDshStatusChange: (next: DshStatusSnapshot) => void;
   ros2Status: Ros2StatusSnapshot | null;
   onRos2StatusChange: (next: Ros2StatusSnapshot) => void;
+  streaming: StreamingStatusSnapshot | null;
+  onStreamingChange: (next: StreamingStatusSnapshot) => void;
   onConnectDaemon: (url: string) => void;
   /** Re-open the first-launch onboarding wizard (closes Settings first). */
   onOpenOnboarding?: () => void;
@@ -359,6 +363,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDshStatusChange,
   ros2Status,
   onRos2StatusChange,
+  streaming,
+  onStreamingChange,
   onConnectDaemon,
   onOpenOnboarding,
   onClose,
@@ -3638,6 +3644,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <>
                   <ChatGptAccountCard role={role} demoMode={demoMode} omni={omni} onOmniChange={onOmniChange} />
                   {renderDeepSeekKeyCard()}
+                  <StreamingSettingsCard
+                    role={role}
+                    streaming={streaming}
+                    onStreamingChange={onStreamingChange}
+                    notify={notify}
+                  />
 
                   <div className="dsh-diag-strip">
                     <div className="dsh-diag-cell">

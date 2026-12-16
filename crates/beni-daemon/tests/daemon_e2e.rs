@@ -98,15 +98,18 @@ async fn full_daemon_m2_voice_and_safety_e2e() {
     assert!(mock.joystick_frames_received.load(Ordering::Relaxed) >= 3);
     assert_eq!(mock.joystick_header_rejects.load(Ordering::Relaxed), 0);
 
-    // 4. Child fast-stop voice utterance immediately pauses robot!
+    // 4. Child fast-stop voice utterance stops in place WITHOUT locking into PAUSED (BENI-46).
     let stop_res = core
         .handle_voice_utterance("班尼快停下！", "child", ClientRole::ChildSurface)
         .await
         .expect("fast stop");
     assert_eq!(stop_res["action"], json!("fast_stop"));
-    assert_eq!(core.body_state().await.mode, BodyMode::Paused);
+    assert_eq!(stop_res["paused"], json!(false));
+    assert_eq!(core.body_state().await.mode, BodyMode::Ready);
 
-    // 5. Asymmetric Resume Gate: Agent & Child CANNOT resume; Guardian CAN!
+    // 5. Explicit hard emergency_stop still pauses; Asymmetric Resume Gate still enforced!
+    core.emergency_stop("guardian", "explicit estop").await;
+    assert_eq!(core.body_state().await.mode, BodyMode::Paused);
     assert!(core.resume(ClientRole::Agent, "agent-1").await.is_err());
     assert!(core.resume(ClientRole::ChildSurface, "child-1").await.is_err());
     let resumed = core

@@ -18,6 +18,7 @@ use crate::omni_realtime::{
     match_wake_word, OmniConfigPatch, OmniRealtimeManager, SynthesizedTts, WakeMatch,
 };
 use crate::ros2::{Ros2ConfigPatch, Ros2Manager};
+use crate::streaming::{StreamingConfigPatch, StreamingManager, StreamingMode};
 use crate::voiceprint::{
     SpeakerMatchInfo, VoiceprintConfigPatch, VoiceprintManager,
 };
@@ -52,6 +53,7 @@ pub struct AppState {
     pub omni: Arc<OmniRealtimeManager>,
     pub ros2: Arc<Ros2Manager>,
     pub voiceprint: Arc<VoiceprintManager>,
+    pub streaming: Arc<StreamingManager>,
 }
 
 /// Loopback LLM proxy routes carry multimodal chat histories (inline base64 `beni_look` JPEGs),
@@ -179,6 +181,20 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/ros2/config", post(post_ros2_config))
         .route("/api/ros2/start", post(post_ros2_start))
         .route("/api/ros2/stop", post(post_ros2_stop))
+        .route("/api/streaming/status", get(get_streaming_status))
+        .route(
+            "/api/streaming/config",
+            get(get_streaming_config).post(post_streaming_config),
+        )
+        .route("/api/streaming/models", get(get_streaming_models))
+        .route("/api/streaming/start", post(post_streaming_start))
+        .route("/api/streaming/tell", post(post_streaming_tell))
+        .route("/api/streaming/stop", post(post_streaming_stop))
+        .route("/api/streaming/resume", post(post_streaming_resume))
+        .route(
+            "/api/streaming/mock-frame",
+            post(post_streaming_mock_frame).layer(DefaultBodyLimit::max(VOICE_UPLOAD_MAX_BODY_BYTES)),
+        )
         .route("/ws", get(ws_handler))
         .with_state(state);
 
@@ -1472,7 +1488,8 @@ pub(crate) async fn process_voice_transcript(
         }));
     }
 
-    if beni_speaking_now && !is_urgent_stop_cmd {
+    let streaming_active = st.streaming.is_running_or_paused().await;
+    if beni_speaking_now && !is_urgent_stop_cmd && !streaming_active {
         return Ok(with_speaker(ignored_while_speaking(&text)));
     }
     let body_snapshot = st.core.body_state().await;
@@ -1481,7 +1498,8 @@ pub(crate) async fn process_voice_transcript(
         .iter()
         .map(|g| g.skill.clone())
         .collect();
-    let robot_moving_now = robot_is_moving(&body_snapshot);
+    let robot_moving_now =
+        robot_is_moving(&body_snapshot) || st.core.has_active_stream_motion() || streaming_active;
 
     // Check explicit speech-only stop ("别讲了", "别说了", "安静", or "停下"/"停一下" while speaking & stationary)
     // BEFORE motion fast-stop so telling Beni to stop a story never locks the robot into PAUSED!
@@ -1857,12 +1875,50 @@ pub(crate) async fn process_voice_transcript(
     }
 
     // Gatekeeper inference can outlast the gap between model output and playback.
-    if !speech_was_stopped && st.core.audio.reply_in_progress() {
+    if !speech_was_stopped && !streaming_active && st.core.audio.reply_in_progress() {
         return Ok(with_speaker(ignored_while_speaking(&text)));
     }
 
     if explicit_wake_matched && !speech_was_stopped {
         st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+    }
+
+    // Tier-2 streaming interruption: a valid new command while a streaming task is active steers
+    // the streaming sub-loop directly for low latency and notifies DSH as an ambient note.
+    if streaming_active
+        && !crate::core::BeniCore::is_real_fast_stop_utterance(&dispatch_text)
+        && st.streaming.is_running_or_paused().await
+    {
+        if cancel_speaking || speech_was_stopped {
+            let _ = st.core.audio.cancel(None).await;
+        }
+        st.core.audio.set_ducked(false);
+        if let Ok(snap) = st.streaming.tell_task(dispatch_text.clone(), true).await {
+            st.core
+                .emit_event(
+                    "stream.note",
+                    None,
+                    beni_protocol::EventLevel::Ambient,
+                    beni_protocol::SupersededByRule::NewerSameKey,
+                    Some("stream.steer".into()),
+                    Some(speaker_label.to_string()),
+                    json!({
+                        "text": format!("语音改向: {dispatch_text}"),
+                        "speaker": speaker_label,
+                        "task_id": snap.task_id,
+                    }),
+                    None,
+                )
+                .await;
+            return Ok(with_speaker(json!({
+                "ok": true,
+                "action": "stream_steered",
+                "transcript": text,
+                "dispatch_text": dispatch_text,
+                "dsh_dispatched": false,
+                "data": snap,
+            })));
+        }
     }
 
     // Decide from the accepted, wake-stripped command before any mailbox
@@ -2645,6 +2701,8 @@ struct JoystickIntentBody {
     boost: bool,
     #[serde(default)]
     height: Option<u8>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 async fn post_joystick_intent(
@@ -2654,7 +2712,8 @@ async fn post_joystick_intent(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let role = resolve_role(&headers, &st.core).await?;
     st.core
-        .set_manual_intent_fps(
+        .set_manual_intent_from(
+            body.source.as_deref().unwrap_or("manual"),
             role,
             body.forward,
             body.turn,
@@ -3670,6 +3729,166 @@ async fn post_ros2_stop(
     Ok(Json(json!({ "ok": true, "data": status })))
 }
 
+async fn get_streaming_status(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "ok": true, "data": st.streaming.status().await }))
+}
+
+async fn get_streaming_config(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "ok": true, "data": st.streaming.config().await }))
+}
+
+async fn post_streaming_config(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(patch): Json<StreamingConfigPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role == ClientRole::ChildSurface {
+        return Err(api_err(StatusCode::FORBIDDEN, "ChildSurface cannot modify streaming config"));
+    }
+    let snap = st
+        .streaming
+        .update_config(patch)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+async fn get_streaming_models(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "ok": true, "data": st.streaming.list_models().await }))
+}
+
+#[derive(Deserialize)]
+struct StreamingStartBody {
+    goal: String,
+    #[serde(default)]
+    mode: Option<StreamingMode>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+async fn post_streaming_start(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<StreamingStartBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role == ClientRole::ChildSurface {
+        return Err(api_err(StatusCode::FORBIDDEN, "ChildSurface cannot start streaming task"));
+    }
+    let snap = st
+        .streaming
+        .start_task(
+            body.goal,
+            body.mode.unwrap_or_default(),
+            body.context,
+            body.source.as_deref().unwrap_or("ui"),
+        )
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+#[derive(Deserialize)]
+struct StreamingTellBody {
+    message: String,
+    #[serde(default)]
+    replace_goal: bool,
+}
+
+async fn post_streaming_tell(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<StreamingTellBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role == ClientRole::ChildSurface {
+        return Err(api_err(StatusCode::FORBIDDEN, "ChildSurface cannot send streaming guidance"));
+    }
+    let snap = st
+        .streaming
+        .tell_task(body.message, body.replace_goal)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+#[derive(Deserialize, Default)]
+struct StreamingStopBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn post_streaming_stop(
+    State(st): State<Arc<AppState>>,
+    body: Option<Json<StreamingStopBody>>,
+) -> Json<Value> {
+    let reason = body
+        .and_then(|b| b.0.reason)
+        .unwrap_or_else(|| "用户停止流式任务".into());
+    let snap = st.streaming.stop_task(&reason, true).await;
+    Json(json!({ "ok": true, "data": snap }))
+}
+
+async fn post_streaming_resume(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role == ClientRole::ChildSurface {
+        return Err(api_err(StatusCode::FORBIDDEN, "ChildSurface cannot resume streaming task"));
+    }
+    let snap = st
+        .streaming
+        .resume_task()
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+#[derive(Deserialize)]
+struct MockFrameBody {
+    jpeg_base64: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+async fn post_streaming_mock_frame(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<MockFrameBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role != ClientRole::Debug {
+        return Err(api_err(StatusCode::FORBIDDEN, "Debug role required"));
+    }
+    let allow = st.mock_robot.lock().await.is_some()
+        || std::env::var("BENI_ALLOW_MOCK_FRAME").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if !allow {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "仅在 mock 模式或 BENI_ALLOW_MOCK_FRAME=1 下允许注入测试帧",
+        ));
+    }
+    let cleaned = body
+        .jpeg_base64
+        .trim()
+        .strip_prefix("data:image/jpeg;base64,")
+        .unwrap_or(body.jpeg_base64.trim());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, format!("Invalid base64 JPEG: {e}")))?;
+    st.core
+        .video_decoder
+        .inject_decoded_jpeg(beni_transport::VideoTrackKind::Main, bytes, body.width, body.height)
+        .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(st): State<Arc<AppState>>,
@@ -3682,6 +3901,10 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
     let snap = st.core.dashboard_snapshot().await;
     let init = json!({ "type": "snapshot", "data": snap }).to_string();
     if socket.send(Message::Text(init.into())).await.is_err() {
+        return;
+    }
+    let stream_init = json!({ "type": "streaming", "data": st.streaming.status().await }).to_string();
+    if socket.send(Message::Text(stream_init.into())).await.is_err() {
         return;
     }
 

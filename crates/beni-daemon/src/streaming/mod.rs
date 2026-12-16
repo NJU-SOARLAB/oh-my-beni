@@ -1,0 +1,828 @@
+//! Optional streaming visual-motor sub-loop manager for `beni-daemon` (`BENI-46`).
+//!
+//! Default is OFF (`enabled: false`). When enabled, DSH (the main conversational brain) or the
+//! Dashboard can launch continuous or single-shot vision-motor tasks that stream compact DSL
+//! commands directly into `BeniCore`'s 50 Hz joystick mixer via short-lived velocity leases.
+
+pub mod commands;
+pub mod pipeline;
+pub mod prompt;
+pub mod providers;
+pub mod telemetry;
+
+use crate::core::{BeniCore, StreamSignal};
+use crate::dsh::DshManager;
+use crate::omni_realtime::OmniRealtimeManager;
+use anyhow::{bail, Result};
+use pipeline::TaskControl;
+use providers::{LiveVisionStreamBrain, StreamingModelOption, VisionStreamBrain};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use telemetry::{AgentCommEntry, StreamingStatsSnapshot, StreamingTelemetry};
+use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamingMode {
+    Once,
+    #[default]
+    Continuous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamingPhase {
+    #[default]
+    Idle,
+    Running,
+    SoftPaused,
+    Yielded,
+    Asking,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamingConfig {
+    pub enabled: bool,
+    pub provider: String,
+    pub model: String,
+    /// `none` | `minimal` | `low` | `medium`
+    pub reasoning_effort: String,
+    /// Concurrent in-flight vision requests (`1..=3`)
+    pub pipeline_depth: u8,
+    /// Minimum dispatch cadence in milliseconds (`120..=3000`)
+    pub target_tick_ms: u64,
+    /// Velocity lease TTL renewed only by fresh valid model output lines (`300..=3000`)
+    pub lease_ttl_ms: u64,
+    /// Smooth ramp-down duration when a lease expires or soft-pauses (`40..=1000`)
+    pub ramp_down_ms: u64,
+    /// Max normalized stick scale for streaming motion (`0.2..=1.0`)
+    pub speed_scale: f32,
+    /// Send previous + latest frame together for motion cues
+    pub dual_frame: bool,
+    /// Maximum acceptable frame age in milliseconds (`500..=10000`)
+    pub max_frame_age_ms: u64,
+}
+
+impl Default for StreamingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "deepseek-official".into(),
+            model: "deepseek-flash".into(),
+            reasoning_effort: "low".into(),
+            pipeline_depth: 2,
+            target_tick_ms: 440,
+            lease_ttl_ms: 1200,
+            ramp_down_ms: 250,
+            speed_scale: 0.65,
+            dual_frame: false,
+            max_frame_age_ms: 1500,
+        }
+    }
+}
+
+impl StreamingConfig {
+    pub fn sanitize(&mut self) {
+        self.provider = self.provider.trim().to_string();
+        if self.provider.is_empty() {
+            self.provider = "deepseek-official".into();
+        }
+        self.model = self.model.trim().to_string();
+        if self.model.is_empty() {
+            self.model = "deepseek-flash".into();
+        }
+        let eff = self.reasoning_effort.trim().to_ascii_lowercase();
+        self.reasoning_effort = match eff.as_str() {
+            "none" | "minimal" | "low" | "medium" => eff,
+            _ => "low".into(),
+        };
+        self.pipeline_depth = self.pipeline_depth.clamp(1, 3);
+        self.target_tick_ms = self.target_tick_ms.clamp(120, 3000);
+        self.lease_ttl_ms = self.lease_ttl_ms.clamp(300, 3000);
+        self.ramp_down_ms = self.ramp_down_ms.clamp(40, 1000);
+        self.speed_scale = if self.speed_scale.is_finite() {
+            self.speed_scale.clamp(0.2, 1.0)
+        } else {
+            0.65
+        };
+        self.max_frame_age_ms = self.max_frame_age_ms.clamp(500, 10_000);
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StreamingConfigPatch {
+    pub enabled: Option<bool>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub pipeline_depth: Option<u8>,
+    pub target_tick_ms: Option<u64>,
+    pub lease_ttl_ms: Option<u64>,
+    pub ramp_down_ms: Option<u64>,
+    pub speed_scale: Option<f32>,
+    pub dual_frame: Option<bool>,
+    pub max_frame_age_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamingStatusSnapshot {
+    pub config: StreamingConfig,
+    pub phase: StreamingPhase,
+    pub task_id: Option<String>,
+    pub task_epoch: u64,
+    pub goal: Option<String>,
+    pub mode: Option<StreamingMode>,
+    pub inflight: usize,
+    pub lease_active: bool,
+    pub last_command: Option<String>,
+    pub last_result: Option<String>,
+    pub last_error: Option<String>,
+    pub pending_question: Option<String>,
+    pub yield_source: Option<String>,
+    pub stats: StreamingStatsSnapshot,
+    pub messages: Vec<AgentCommEntry>,
+}
+
+pub(crate) struct StreamingInner {
+    pub config: StreamingConfig,
+    pub phase: StreamingPhase,
+    pub active_task_id: Option<String>,
+    pub task_epoch: u64,
+    pub goal: Option<String>,
+    pub mode: Option<StreamingMode>,
+    pub inflight: usize,
+    pub lease_active: bool,
+    pub last_command: Option<String>,
+    pub last_result: Option<String>,
+    pub last_error: Option<String>,
+    pub pending_question: Option<String>,
+    pub yield_source: Option<String>,
+    pub ctrl_tx: Option<mpsc::UnboundedSender<TaskControl>>,
+    pub task_handle: Option<JoinHandle<()>>,
+    pub telemetry: StreamingTelemetry,
+}
+
+impl StreamingInner {
+    pub(crate) fn snapshot_locked(&self, ts_ms: u64) -> StreamingStatusSnapshot {
+        StreamingStatusSnapshot {
+            config: self.config.clone(),
+            phase: self.phase,
+            task_id: self.active_task_id.clone(),
+            task_epoch: self.task_epoch,
+            goal: self.goal.clone(),
+            mode: self.mode,
+            inflight: self.inflight,
+            lease_active: self.lease_active,
+            last_command: self.last_command.clone(),
+            last_result: self.last_result.clone(),
+            last_error: self.last_error.clone(),
+            pending_question: self.pending_question.clone(),
+            yield_source: self.yield_source.clone(),
+            stats: self.telemetry.snapshot(ts_ms),
+            messages: self.telemetry.recent_messages(),
+        }
+    }
+}
+
+pub struct StreamingManager {
+    config_path: PathBuf,
+    core: Arc<BeniCore>,
+    omni: Arc<OmniRealtimeManager>,
+    dsh: Arc<DshManager>,
+    brain: Arc<dyn VisionStreamBrain>,
+    inner: Arc<Mutex<StreamingInner>>,
+}
+
+impl StreamingManager {
+    pub fn load(
+        config_path: impl AsRef<Path>,
+        core: Arc<BeniCore>,
+        omni: Arc<OmniRealtimeManager>,
+        dsh: Arc<DshManager>,
+    ) -> Arc<Self> {
+        let brain = Arc::new(LiveVisionStreamBrain::new(omni.clone(), dsh.clone()));
+        Self::with_brain(config_path, core, omni, dsh, brain)
+    }
+
+    pub fn with_brain(
+        config_path: impl AsRef<Path>,
+        core: Arc<BeniCore>,
+        omni: Arc<OmniRealtimeManager>,
+        dsh: Arc<DshManager>,
+        brain: Arc<dyn VisionStreamBrain>,
+    ) -> Arc<Self> {
+        let path = config_path.as_ref().to_path_buf();
+        let mut config = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<StreamingConfig>(&raw).ok())
+            .unwrap_or_default();
+        config.sanitize();
+
+        let inner = Arc::new(Mutex::new(StreamingInner {
+            config,
+            phase: StreamingPhase::Idle,
+            active_task_id: None,
+            task_epoch: 0,
+            goal: None,
+            mode: None,
+            inflight: 0,
+            lease_active: false,
+            last_command: None,
+            last_result: None,
+            last_error: None,
+            pending_question: None,
+            yield_source: None,
+            ctrl_tx: None,
+            task_handle: None,
+            telemetry: StreamingTelemetry::default(),
+        }));
+
+        let mgr = Arc::new(Self {
+            config_path: path,
+            core: core.clone(),
+            omni,
+            dsh,
+            brain,
+            inner,
+        });
+
+        // Bridge `BeniCore` stop & manual takeover signals directly into the active streaming task.
+        let mgr_sig = mgr.clone();
+        let mut sig_rx = core.subscribe_stream_signals();
+        tokio::spawn(async move {
+            loop {
+                match sig_rx.recv().await {
+                    Ok(StreamSignal::Stopped { by, reason }) => {
+                        let _ = mgr_sig
+                            .stop_task(&format!("{by}: {reason}"), false)
+                            .await;
+                    }
+                    Ok(StreamSignal::UserYield { source }) => {
+                        mgr_sig.on_user_yield(&source).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        mgr
+    }
+
+    fn persist_config(&self, cfg: &StreamingConfig) -> Result<()> {
+        if let Some(parent) = self.config_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_string_pretty(cfg)?;
+        std::fs::write(&self.config_path, body)?;
+        Ok(())
+    }
+
+    pub async fn status(&self) -> StreamingStatusSnapshot {
+        let mut g = self.inner.lock().await;
+        g.lease_active = self.core.has_active_stream_motion();
+        g.snapshot_locked(now_ms())
+    }
+
+    pub async fn config(&self) -> StreamingConfig {
+        self.inner.lock().await.config.clone()
+    }
+
+    pub async fn is_active(&self) -> bool {
+        let g = self.inner.lock().await;
+        g.active_task_id.is_some() && g.phase != StreamingPhase::Idle
+    }
+
+    pub async fn is_running_or_paused(&self) -> bool {
+        let g = self.inner.lock().await;
+        matches!(
+            g.phase,
+            StreamingPhase::Running | StreamingPhase::SoftPaused | StreamingPhase::Asking
+        )
+    }
+
+    pub async fn update_config(&self, patch: StreamingConfigPatch) -> Result<StreamingStatusSnapshot> {
+        let mut disable_now = false;
+        let cfg_clone = {
+            let mut g = self.inner.lock().await;
+            if let Some(v) = patch.enabled {
+                if !v && g.config.enabled {
+                    disable_now = true;
+                }
+                g.config.enabled = v;
+            }
+            if let Some(v) = patch.provider {
+                g.config.provider = v;
+            }
+            if let Some(v) = patch.model {
+                g.config.model = v;
+            }
+            if let Some(v) = patch.reasoning_effort {
+                g.config.reasoning_effort = v;
+            }
+            if let Some(v) = patch.pipeline_depth {
+                g.config.pipeline_depth = v;
+            }
+            if let Some(v) = patch.target_tick_ms {
+                g.config.target_tick_ms = v;
+            }
+            if let Some(v) = patch.lease_ttl_ms {
+                g.config.lease_ttl_ms = v;
+            }
+            if let Some(v) = patch.ramp_down_ms {
+                g.config.ramp_down_ms = v;
+            }
+            if let Some(v) = patch.speed_scale {
+                g.config.speed_scale = v;
+            }
+            if let Some(v) = patch.dual_frame {
+                g.config.dual_frame = v;
+            }
+            if let Some(v) = patch.max_frame_age_ms {
+                g.config.max_frame_age_ms = v;
+            }
+            g.config.sanitize();
+            g.config.clone()
+        };
+        let _ = self.persist_config(&cfg_clone);
+        if disable_now {
+            let _ = self.stop_task("流式模式开关已关闭", true).await;
+        }
+        let snap = self.status().await;
+        self.core
+            .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
+        Ok(snap)
+    }
+
+    pub async fn list_models(&self) -> Vec<StreamingModelOption> {
+        providers::list_streaming_models(&self.omni, &self.dsh).await
+    }
+
+    pub async fn start_task(
+        &self,
+        goal: String,
+        mode: StreamingMode,
+        context: Option<String>,
+        source: &str,
+    ) -> Result<StreamingStatusSnapshot> {
+        let clean_goal = goal.trim().to_string();
+        if clean_goal.is_empty() {
+            bail!("流式任务目标不能为空");
+        }
+        if !self.inner.lock().await.config.enabled {
+            bail!("流式处理模式尚未开启，请先打开顶栏或设置中的「流式」开关");
+        }
+
+        // Replace any previously active streaming task cleanly.
+        let _ = self.stop_task("被新流式任务替换", false).await;
+
+        let task_id = format!("st-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<TaskControl>();
+        let core_c = self.core.clone();
+        let brain_c = self.brain.clone();
+        let inner_c = self.inner.clone();
+        let tid_c = task_id.clone();
+        let goal_c = clean_goal.clone();
+        let ctx_c = context.clone();
+
+        let snap = {
+            let mut g = self.inner.lock().await;
+            g.phase = StreamingPhase::Running;
+            g.active_task_id = Some(task_id.clone());
+            g.task_epoch = 1;
+            g.goal = Some(clean_goal.clone());
+            g.mode = Some(mode);
+            g.inflight = 0;
+            g.last_error = None;
+            g.last_result = None;
+            g.pending_question = None;
+            g.yield_source = None;
+            g.ctrl_tx = Some(ctrl_tx);
+            g.telemetry.reset_task_counters();
+            g.telemetry.push_message(
+                now_ms(),
+                source,
+                "stream",
+                "start",
+                &clean_goal,
+            );
+            let handle = tokio::spawn(async move {
+                pipeline::run_streaming_task(
+                    core_c, brain_c, inner_c, tid_c, goal_c, mode, ctx_c, ctrl_rx,
+                )
+                .await;
+            });
+            g.task_handle = Some(handle);
+            g.snapshot_locked(now_ms())
+        };
+        self.core
+            .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
+        Ok(snap)
+    }
+
+    pub async fn tell_task(
+        &self,
+        message: String,
+        replace_goal: bool,
+    ) -> Result<StreamingStatusSnapshot> {
+        let clean = message.trim().to_string();
+        if clean.is_empty() {
+            bail!("消息内容不能为空");
+        }
+        let tx = self.inner.lock().await.ctrl_tx.clone();
+        let Some(tx) = tx else {
+            bail!("当前没有运行中的流式任务");
+        };
+        let _ = tx.send(TaskControl::Tell {
+            message: clean,
+            replace_goal,
+        });
+        tokio::task::yield_now().await;
+        Ok(self.status().await)
+    }
+
+    pub async fn stop_task(&self, reason: &str, emit_event: bool) -> StreamingStatusSnapshot {
+        let (tx, handle) = {
+            let mut g = self.inner.lock().await;
+            let tx = g.ctrl_tx.take();
+            let handle = g.task_handle.take();
+            if tx.is_none() {
+                g.phase = StreamingPhase::Idle;
+                g.active_task_id = None;
+                g.inflight = 0;
+                g.pending_question = None;
+                g.yield_source = None;
+            }
+            (tx, handle)
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(TaskControl::Stop {
+                reason: reason.to_string(),
+                emit_event,
+            });
+        }
+        if let Some(h) = handle {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(250), h).await;
+        }
+        self.core.clear_stream_lease(false).await;
+        self.core.set_stream_task_goal(None).await;
+        let snap = {
+            let mut g = self.inner.lock().await;
+            g.phase = StreamingPhase::Idle;
+            g.active_task_id = None;
+            g.ctrl_tx = None;
+            g.inflight = 0;
+            g.lease_active = self.core.has_active_stream_motion();
+            g.pending_question = None;
+            g.yield_source = None;
+            g.snapshot_locked(now_ms())
+        };
+        self.core
+            .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
+        snap
+    }
+
+    pub async fn on_speech_state(&self, speaking: bool) {
+        let tx = {
+            let g = self.inner.lock().await;
+            if g.active_task_id.is_none() {
+                None
+            } else if speaking && g.phase == StreamingPhase::Running {
+                g.ctrl_tx.clone()
+            } else if !speaking && g.phase == StreamingPhase::SoftPaused {
+                g.ctrl_tx.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(if speaking {
+                TaskControl::SoftPause
+            } else {
+                TaskControl::SoftResume
+            });
+        }
+    }
+
+    pub async fn on_user_yield(&self, source: &str) {
+        let tx = self.inner.lock().await.ctrl_tx.clone();
+        if let Some(tx) = tx {
+            let _ = tx.send(TaskControl::Yield {
+                source: source.to_string(),
+            });
+        }
+    }
+
+    pub async fn resume_task(&self) -> Result<StreamingStatusSnapshot> {
+        let tx = self.inner.lock().await.ctrl_tx.clone();
+        let Some(tx) = tx else {
+            bail!("当前没有可继续的流式任务");
+        };
+        let _ = tx.send(TaskControl::SoftResume);
+        tokio::task::yield_now().await;
+        Ok(self.status().await)
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.stop_task("daemon shutdown", false).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{DaemonConfig, StreamingGateState};
+    use crate::dsh::DshInitialConfig;
+    use beni_protocol::{BodyMode, ClientRole};
+    use beni_transport::VideoTrackKind;
+    use providers::{BoxStreamFuture, StreamDelta, VisionStreamRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptedBrain {
+        calls: AtomicUsize,
+        scripts: Mutex<Vec<Vec<(u64, String)>>>,
+    }
+
+    impl ScriptedBrain {
+        fn new(scripts: Vec<Vec<(u64, String)>>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                scripts: Mutex::new(scripts),
+            }
+        }
+    }
+
+    impl VisionStreamBrain for ScriptedBrain {
+        fn stream(&self, _req: VisionStreamRequest) -> BoxStreamFuture<'_> {
+            Box::pin(async move {
+                let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+                let plan = {
+                    let guard = self.scripts.lock().await;
+                    guard.get(idx).cloned().unwrap_or_default()
+                };
+                let (tx, rx) = mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    let _ = tx.send(Ok(StreamDelta::Connected));
+                    for (delay_ms, chunk) in plan {
+                        if delay_ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                        if tx.send(Ok(StreamDelta::Text(chunk))).is_err() {
+                            return;
+                        }
+                    }
+                });
+                Ok(rx)
+            })
+        }
+    }
+
+    fn make_fake_jpeg() -> Vec<u8> {
+        vec![0xFF, 0xD8, 0xFF, 0xD9]
+    }
+
+    fn make_test_mgr(
+        scripts: Vec<Vec<(u64, String)>>,
+    ) -> (Arc<BeniCore>, Arc<StreamingManager>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("omb-stream-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.companion_mode = true;
+        let core = BeniCore::new(cfg);
+        let omni = OmniRealtimeManager::load(dir.join("omni.json"));
+        let dsh = DshManager::new(DshInitialConfig {
+            dsh_bin: None,
+            profile: "test".into(),
+            port: 0,
+            external_url: None,
+            uds_path: dir.join("body.sock"),
+            daemon_http_url: "http://127.0.0.1:0".into(),
+            repo_root: dir.clone(),
+            omni_bridge_token: "test-token".into(),
+        });
+        let brain = Arc::new(ScriptedBrain::new(scripts));
+        let mgr = StreamingManager::with_brain(dir.join("streaming.json"), core.clone(), omni, dsh, brain);
+        (core, mgr, dir)
+    }
+
+    #[tokio::test]
+    async fn disabled_by_default_and_refuses_start() {
+        let (_core, mgr, _dir) = make_test_mgr(vec![]);
+        let st = mgr.status().await;
+        assert!(!st.config.enabled);
+        assert_eq!(st.config.provider, "deepseek-official");
+        assert!(mgr.start_task("find ball".into(), StreamingMode::Continuous, None, "test").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn newer_wins_and_stale_req_dropped() {
+        // Req 1 is slow (300ms) and tries to drive backward; Req 2 finishes fast and sends `ok`.
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(350, "d -0.9 0\n".into())],
+            vec![(20, "d 0.5 0.1\nok reached\n".into())],
+        ]);
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            pipeline_depth: Some(2),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        core.video_decoder.inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240)).await;
+        mgr.start_task("go forward".into(), StreamingMode::Continuous, None, "dsh").await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+        core.video_decoder.inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240)).await;
+
+        let mut ev_rx = core.subscribe_events();
+        let mut saw_done = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(ev)) = tokio::time::timeout(std::time::Duration::from_millis(100), ev_rx.recv()).await {
+                if ev.event_type == "stream.done" {
+                    saw_done = true;
+                    break;
+                }
+            }
+            if mgr.status().await.phase == StreamingPhase::Idle {
+                break;
+            }
+        }
+        assert!(saw_done || mgr.status().await.last_result.as_deref() == Some("reached"));
+        let st = mgr.status().await;
+        assert_eq!(st.phase, StreamingPhase::Idle);
+        assert_ne!(st.last_command.as_deref(), Some("d -0.90 0.00"));
+    }
+
+    #[tokio::test]
+    async fn ask_pauses_and_tell_resumes_then_completes() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "ask left or right?\n".into())],
+            vec![(10, "ok went left\n".into())],
+        ]);
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            pipeline_depth: Some(1),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        core.video_decoder.inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240)).await;
+        mgr.start_task("pick cup".into(), StreamingMode::Continuous, None, "dsh").await.unwrap();
+
+        for _ in 0..30 {
+            if mgr.status().await.phase == StreamingPhase::Asking {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Asking);
+        assert_eq!(mgr.status().await.pending_question.as_deref(), Some("left or right?"));
+
+        mgr.tell_task("go left".into(), false).await.unwrap();
+        core.video_decoder.inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240)).await;
+        for _ in 0..40 {
+            if mgr.status().await.phase == StreamingPhase::Idle {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Idle);
+        assert_eq!(mgr.status().await.last_result.as_deref(), Some("went left"));
+    }
+
+    #[tokio::test]
+    async fn stop_in_place_keeps_ready_and_stops_streaming() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "d 0.6 0\n".into()), (1000, "k\n".into())],
+        ]);
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            pipeline_depth: Some(1),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        core.video_decoder.inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240)).await;
+        mgr.start_task("patrol".into(), StreamingMode::Continuous, None, "dsh").await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        assert!(core.has_active_stream_motion());
+
+        let res = core.handle_voice_utterance("停下", "child", ClientRole::ChildSurface).await.unwrap();
+        assert_eq!(res["action"], "fast_stop");
+        assert_eq!(res["paused"], false);
+        assert_eq!(core.body_mode().await, BodyMode::Ready);
+        assert!(!core.has_active_stream_motion());
+
+        for _ in 0..30 {
+            if mgr.status().await.phase == StreamingPhase::Idle {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Idle);
+    }
+
+    #[tokio::test]
+    async fn manual_takeover_yields_streaming_and_soft_pause_resumes() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "d 0.5 0\n".into()), (500, "k\n".into())],
+            vec![(10, "k\n".into())],
+        ]);
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            pipeline_depth: Some(1),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        core.video_decoder.inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240)).await;
+        mgr.start_task("roam".into(), StreamingMode::Continuous, None, "dsh").await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        mgr.on_speech_state(true).await;
+        for _ in 0..20 {
+            if mgr.status().await.phase == StreamingPhase::SoftPaused {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(mgr.status().await.phase, StreamingPhase::SoftPaused);
+
+        mgr.on_speech_state(false).await;
+        for _ in 0..20 {
+            if mgr.status().await.phase == StreamingPhase::Running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Running);
+
+        // Manual joystick takeover clears lease and yields
+        core.set_manual_intent_fps(ClientRole::Debug, 0.4, 0.0, 0.0, 0.0, false, false, None)
+            .await
+            .unwrap();
+        assert!(!core.has_active_stream_motion());
+        for _ in 0..20 {
+            if mgr.status().await.phase == StreamingPhase::Yielded {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Yielded);
+
+        // Stale lease while yielded is rejected
+        let applied = core
+            .apply_stream_lease(crate::core::StreamMotionLease {
+                task_id: "old".into(),
+                body_epoch: core.body_epoch(),
+                task_epoch: 1,
+                forward: 0.9,
+                turn: 0.0,
+                gimbal_yaw: 0.0,
+                pitch: 0.0,
+                speed_scale: 0.65,
+                expires_at: std::time::Instant::now() + std::time::Duration::from_secs(1),
+                ramp_down_ms: 200,
+            })
+            .await;
+        assert!(!applied);
+        core.set_stream_gate(StreamingGateState::Open, true).await;
+        mgr.shutdown().await;
+    }
+
+    #[test]
+    fn audio_ducking_scales_without_mutating_volume_pct() {
+        let audio = crate::audio::AudioEngine::new(Default::default());
+        audio.set_volume_pct(80);
+        assert!((audio.duck_gain() - 1.0).abs() < 1e-4);
+        audio.set_ducked(true);
+        for _ in 0..4 {
+            audio.step_duck_gain();
+        }
+        assert!((audio.duck_gain() - 0.25).abs() < 1e-4);
+        assert_eq!(audio.volume_pct(), 80);
+        audio.set_ducked(false);
+        for _ in 0..4 {
+            audio.step_duck_gain();
+        }
+        assert!((audio.duck_gain() - 1.0).abs() < 1e-4);
+        assert_eq!(audio.volume_pct(), 80);
+    }
+}

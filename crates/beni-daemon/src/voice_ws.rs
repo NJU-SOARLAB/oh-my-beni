@@ -588,6 +588,7 @@ async fn recognize(
         if let Some(s) = u.stream.take() {
             s.abort();
         }
+        st.core.audio.set_ducked(false);
         return None;
     }
 
@@ -617,6 +618,8 @@ async fn recognize(
             let mut msg = speaker_blocked_response("", &vp);
             msg["type"] = json!("result");
             msg["utter_id"] = json!(u.id);
+            st.core.audio.set_ducked(false);
+            st.streaming.on_speech_state(false).await;
             return Some(msg);
         }
         Some(vp)
@@ -727,6 +730,11 @@ async fn recognize(
         }
     };
     let mut msg = result;
+    st.core.audio.set_ducked(false);
+    let action_str = msg.get("action").and_then(Value::as_str).unwrap_or("");
+    if action_str.starts_with("ignored_") || action_str.is_empty() {
+        st.streaming.on_speech_state(false).await;
+    }
     msg["type"] = json!("result");
     msg["utter_id"] = json!(u.id);
     Some(msg)
@@ -1340,9 +1348,15 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 if let Some(s) = dropped.stream {
                                     s.abort();
                                 }
+                                st.core.audio.set_ducked(false);
+                                st.streaming.on_speech_state(false).await;
                             }
-                        } else if let Some(s) = finished_stream.take() {
-                            s.abort();
+                        } else {
+                            if let Some(s) = finished_stream.take() {
+                                s.abort();
+                            }
+                            st.core.audio.set_ducked(false);
+                            st.streaming.on_speech_state(false).await;
                         }
                         if !l1 && mode != "shadow" {
                             a.rearm_barge();
@@ -1473,6 +1487,9 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                         let _ = out
                             .send(json!({"type":"vad","event":"speech_start","utter_id":cap.id}))
                             .await;
+                        if st.streaming.is_active().await {
+                            st.core.audio.set_ducked(true);
+                        }
 
                     } else if cap.active() {
                         // Bound memory under a stuck-open microphone. Oversized recordings are
@@ -1553,7 +1570,8 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                             stop_streak = 0;
                                             continue;
                                         };
-                                        let moving = robot_is_moving(&st_delta.core.body_state().await);
+                                        let moving = robot_is_moving(&st_delta.core.body_state().await)
+                                            || st_delta.core.has_active_stream_motion();
                                         if st_delta.voiceprint.allows_unverified_fast_stop()
                                             && is_mid_utterance_fast_stop(stop, moving, &mut stop_streak)
                                             && !fs_flag.swap(true, Ordering::SeqCst)
@@ -1612,6 +1630,9 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     }
                     if cap.active() {
                         cap.blocks += 1;
+                        if cap.blocks == 10 && st.streaming.is_active().await {
+                            st.streaming.on_speech_state(true).await;
+                        }
                         // While Beni keeps playing during semantic barge-in capture, AEC residual
                         // suppression attenuates near-end speech slightly; allow relaxed energy
                         // continuation when `near_active`, `neural_speech`, or `Dtd::Barge` is active.
@@ -1789,9 +1810,15 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                     if !standby_verify {
                                         let _=out.send(json!({"type":"result","ok":false,"error":"语音识别队列已满","utter_id":cap.id})).await;
                                     }
+                                    st.core.audio.set_ducked(false);
+                                    st.streaming.on_speech_state(false).await;
                                 }
-                            } else if let Some(s) = finished_stream {
-                                s.abort();
+                            } else {
+                                if let Some(s) = finished_stream {
+                                    s.abort();
+                                }
+                                st.core.audio.set_ducked(false);
+                                st.streaming.on_speech_state(false).await;
                             }
                             cap.clear();
                             if one_shot {
@@ -1814,6 +1841,8 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
         }
     };
     tokio::select! {_=read=>{},_=write=>{},_=asr=>{},_=dsp=>{}}
+    st.core.audio.set_ducked(false);
+    st.streaming.on_speech_state(false).await;
     let mut snapshot = st.core.audio.aec_status.lock().unwrap();
     if snapshot["session"].as_str() == Some(&session_id) {
         *snapshot = json!({"aec_mode":"inactive","delay_locked":false,"dtd_state":"Idle"});

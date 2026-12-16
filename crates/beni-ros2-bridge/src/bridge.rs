@@ -838,7 +838,8 @@ pub async fn start_bridge(cfg: BridgeConfig) -> Result<RunningRos2Bridge> {
                                 "turn": turn,
                                 "gimbal_yaw": 0.0,
                                 "pitch": 0.0,
-                                "boost": boost
+                                "boost": boost,
+                                "source": "ros2"
                             }),
                             &mon,
                             &topic,

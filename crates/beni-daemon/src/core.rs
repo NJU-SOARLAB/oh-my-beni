@@ -561,6 +561,38 @@ struct LedCueOverlay {
     duration: Duration,
 }
 
+/// Cross-component signal broadcast from `BeniCore` to `StreamingManager` on stop or manual takeover.
+#[derive(Debug, Clone)]
+pub enum StreamSignal {
+    Stopped { by: String, reason: String },
+    UserYield { source: String },
+}
+
+/// Gate controlling whether the 50 Hz joystick mixer may apply an active streaming motion lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamingGateState {
+    Open,
+    SoftPaused,
+    Yielded,
+}
+
+/// Short-lived velocity/head lease written by the Rust streaming sub-loop and renewed only by
+/// fresh valid model output lines.
+#[derive(Debug, Clone)]
+pub struct StreamMotionLease {
+    pub task_id: String,
+    pub body_epoch: u64,
+    pub task_epoch: u64,
+    pub forward: f32,
+    pub turn: f32,
+    pub gimbal_yaw: f32,
+    pub pitch: f32,
+    pub speed_scale: f32,
+    pub expires_at: Instant,
+    pub ramp_down_ms: u64,
+}
+
 #[derive(Debug, Clone)]
 struct JoystickControlState {
     tx_armed: bool,
@@ -572,6 +604,11 @@ struct JoystickControlState {
     target_height: u8,
     jump_until: Option<Instant>,
     manual_intent: Option<ManualIntent>,
+    stream_lease: Option<StreamMotionLease>,
+    stream_gate: StreamingGateState,
+    stream_last_axes: [f32; 4],
+    stream_ramp_start: Option<Instant>,
+    stream_ramp_ms: u64,
     motion_curve: Option<ActiveMotionCurve>,
     speech_sway_env: f32,
     speech_sway_phase: f32,
@@ -592,6 +629,11 @@ impl Default for JoystickControlState {
             target_height: 15, // Standard standing neutral height (0..=31; 3 = low crouch)
             jump_until: None,
             manual_intent: None,
+            stream_lease: None,
+            stream_gate: StreamingGateState::Open,
+            stream_last_axes: [0.0; 4],
+            stream_ramp_start: None,
+            stream_ramp_ms: 250,
             motion_curve: None,
             speech_sway_env: 0.0,
             speech_sway_phase: 0.0,
@@ -690,6 +732,9 @@ pub struct BeniCore {
     uds_clients: RwLock<HashMap<String, ClientRole>>,
     omni: RwLock<Option<Arc<OmniRealtimeManager>>>,
     last_auto_manual_ms: AtomicU64,
+    stream_signal_tx: broadcast::Sender<StreamSignal>,
+    stream_motion_active: AtomicBool,
+    stream_task_goal_id: tokio::sync::Mutex<Option<String>>,
 }
 
 impl BeniCore {
@@ -705,6 +750,7 @@ impl BeniCore {
         let kws = beni_kws::KwsEngine::load_auto(None);
         let (event_tx, _) = broadcast::channel::<BodyEvent>(512);
         let (ws_tx, _) = broadcast::channel::<Value>(512);
+        let (stream_signal_tx, _) = broadcast::channel::<StreamSignal>(64);
         let registry = TopicRegistry::default_global().clone();
         let mut odom_host = LocalizationHost::new();
         #[cfg(feature = "builtin-odom")]
@@ -773,6 +819,9 @@ impl BeniCore {
             uds_clients: RwLock::new(HashMap::new()),
             omni: RwLock::new(None),
             last_auto_manual_ms: AtomicU64::new(0),
+            stream_signal_tx,
+            stream_motion_active: AtomicBool::new(false),
+            stream_task_goal_id: tokio::sync::Mutex::new(None),
         });
 
         core.spawn_background_loops();
@@ -803,6 +852,210 @@ impl BeniCore {
 
     pub fn broadcast_ws(&self, payload: Value) {
         let _ = self.ws_tx.send(payload);
+    }
+
+    pub fn body_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    pub fn subscribe_stream_signals(&self) -> broadcast::Receiver<StreamSignal> {
+        self.stream_signal_tx.subscribe()
+    }
+
+    pub fn has_active_stream_motion(&self) -> bool {
+        self.stream_motion_active.load(Ordering::Relaxed)
+    }
+
+    pub async fn is_connected(&self) -> bool {
+        self.current_session().await.is_some()
+    }
+
+    pub async fn body_mode(&self) -> BodyMode {
+        *self.mode.read().await
+    }
+
+    /// Apply or renew a streaming motion lease if `body_epoch` matches and gate is open.
+    pub async fn apply_stream_lease(&self, lease: StreamMotionLease) -> bool {
+        if self.body_epoch() != lease.body_epoch || *self.mode.read().await != BodyMode::Ready {
+            return false;
+        }
+        let mut j = self.joystick.lock().await;
+        if j.stream_gate != StreamingGateState::Open {
+            return false;
+        }
+        j.tx_armed = true;
+        j.stream_ramp_ms = lease.ramp_down_ms.max(40);
+        j.stream_ramp_start = None;
+        j.stream_lease = Some(lease);
+        self.stream_motion_active.store(true, Ordering::Relaxed);
+        true
+    }
+
+    pub async fn set_stream_gate(&self, gate: StreamingGateState, clear_lease: bool) {
+        let mut j = self.joystick.lock().await;
+        j.stream_gate = gate;
+        if clear_lease {
+            j.stream_lease = None;
+        }
+        if gate == StreamingGateState::Yielded {
+            j.stream_last_axes = [0.0; 4];
+            j.stream_ramp_start = None;
+        } else if gate == StreamingGateState::SoftPaused {
+            if j.stream_last_axes.iter().any(|a| a.abs() > 0.005) {
+                j.stream_ramp_start.get_or_insert_with(Instant::now);
+            }
+        } else {
+            j.stream_ramp_start = None;
+        }
+        let active = j.stream_lease.is_some() || j.stream_ramp_start.is_some();
+        self.stream_motion_active.store(active, Ordering::Relaxed);
+    }
+
+    pub async fn clear_stream_lease(&self, immediate: bool) {
+        let mut j = self.joystick.lock().await;
+        j.stream_lease = None;
+        if immediate || j.stream_last_axes.iter().all(|a| a.abs() <= 0.005) {
+            j.stream_last_axes = [0.0; 4];
+            j.stream_ramp_start = None;
+        } else {
+            j.stream_ramp_start.get_or_insert_with(Instant::now);
+        }
+        let active = j.stream_ramp_start.is_some();
+        self.stream_motion_active.store(active, Ordering::Relaxed);
+    }
+
+    pub async fn trigger_stream_yield(&self, source: &str) {
+        let had_stream = {
+            let mut j = self.joystick.lock().await;
+            let had = j.stream_lease.is_some()
+                || j.stream_ramp_start.is_some()
+                || self.stream_motion_active.load(Ordering::Relaxed);
+            j.stream_lease = None;
+            j.stream_gate = StreamingGateState::Yielded;
+            j.stream_last_axes = [0.0; 4];
+            j.stream_ramp_start = None;
+            self.stream_motion_active.store(false, Ordering::Relaxed);
+            had
+        };
+        let has_goal = self.stream_task_goal_id.lock().await.is_some();
+        if had_stream || has_goal {
+            let _ = self.stream_signal_tx.send(StreamSignal::UserYield {
+                source: source.to_string(),
+            });
+        }
+    }
+
+    /// Register or clear a synthetic `stream_task` goal holding `["base", "gimbal"]` so
+    /// `body_state.active_goals`, `robot_is_moving()`, and resource preemption stay coherent.
+    pub async fn set_stream_task_goal(&self, task_id: Option<&str>) {
+        let mut slot = self.stream_task_goal_id.lock().await;
+        if let Some(prev_id) = slot.take() {
+            if let Some(rec) = self.goals.write().await.remove(&prev_id) {
+                let mut g = rec.lock().await;
+                g.cancelled.store(true, Ordering::Relaxed);
+                if matches!(g.goal.status, GoalStatus::Accepted | GoalStatus::Running) {
+                    g.goal.status = GoalStatus::Succeeded;
+                }
+                g.done_notify.notify_waiters();
+            }
+        }
+        if let Some(tid) = task_id {
+            let goal_id = format!("stream-{tid}");
+            let goal = BodyGoal {
+                id: goal_id.clone(),
+                skill: "stream_task".into(),
+                params: json!({ "task_id": tid }),
+                resources: vec!["base".into(), "gimbal".into()],
+                epoch: self.body_epoch(),
+                deadline_ms: None,
+                status: GoalStatus::Running,
+                result: None,
+                error: None,
+            };
+            let rec = Arc::new(tokio::sync::Mutex::new(GoalRecord {
+                goal,
+                owner_client: "beni-streaming".into(),
+                on_owner_disconnect: OnOwnerDisconnectPolicy::Hold,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                done_notify: Arc::new(Notify::new()),
+            }));
+            self.goals.write().await.insert(goal_id.clone(), rec);
+            *slot = Some(goal_id);
+        }
+    }
+
+    /// Play a non-blocking gesture curve on the 50 Hz joystick mixer (used by streaming `gesture`).
+    pub async fn trigger_gesture_curve(&self, kind: &str, duration_ms: u64) {
+        let mut j = self.joystick.lock().await;
+        j.tx_armed = true;
+        j.stream_lease = None;
+        j.stream_last_axes = [0.0; 4];
+        j.stream_ramp_start = None;
+        self.stream_motion_active.store(false, Ordering::Relaxed);
+        j.motion_curve = Some(ActiveMotionCurve {
+            kind: kind.to_string(),
+            started_at: Instant::now(),
+            duration: Duration::from_millis(duration_ms.clamp(300, 4000)),
+            forward: 0.0,
+            turn: 0.0,
+            gimbal_yaw: 0.0,
+            pitch: 0.0,
+        });
+    }
+
+    /// Ensure the main camera H.265 preview is requested using protocol v1 (beta firmware rejects v2).
+    pub async fn ensure_main_preview_v1(&self) -> Result<()> {
+        if self.current_session().await.is_none() {
+            return Ok(());
+        }
+        let _ = self.set_preview(1, true, 1).await?;
+        Ok(())
+    }
+
+    /// Compact telemetry snapshot for the streaming sub-loop prompt builder (no heavy payloads).
+    pub async fn streaming_telemetry_snapshot(&self) -> Value {
+        let topics = self.latest_topics.read().await;
+        let rstat = topics.get("device/status/robot/status").map(|s| &s.data);
+        let sched = topics.get("device/status/scheduler/status").map(|s| &s.data);
+        let pmu = topics.get("device/status/pmu/osd_status").map(|s| &s.data);
+        let targets = topics.get("device/status/tracking/target_info").map(|s| &s.data);
+        let track = topics.get("device/status/tracking/status").map(|s| &s.data);
+        let odom = self.odometry.lock().await.estimate();
+        let connected = self.current_session().await.is_some();
+        let mode = *self.mode.read().await;
+        let (islock_joy, lease_summary) = {
+            let j = self.joystick.lock().await;
+            let ls = j.stream_lease.as_ref().map(|l| {
+                json!({
+                    "f": (l.forward * 100.0).round() / 100.0,
+                    "t": (l.turn * 100.0).round() / 100.0,
+                    "g": (l.gimbal_yaw * 100.0).round() / 100.0,
+                    "p": (l.pitch * 100.0).round() / 100.0,
+                })
+            });
+            (j.islock, ls)
+        };
+        let is_locked = sched
+            .and_then(|d| d.get("is_locked"))
+            .and_then(Value::as_u64)
+            .unwrap_or(islock_joy as u64);
+        json!({
+            "connected": connected,
+            "mode": format!("{mode:?}").to_lowercase(),
+            "is_locked": is_locked,
+            "velocity_cms": rstat.and_then(|d| d.get("velocity")).and_then(Value::as_i64).unwrap_or(0),
+            "pitch_01deg": rstat.and_then(|d| d.get("pitch_angle")).and_then(Value::as_i64).unwrap_or(0),
+            "gimbal_01deg": rstat.and_then(|d| d.get("gimbal_angle")).and_then(Value::as_i64).unwrap_or(0),
+            "obstacle_cm": rstat.and_then(|d| d.get("obstacle_dis")).and_then(Value::as_u64),
+            "battery_soc": pmu.and_then(|d| d.get("soc")).and_then(Value::as_u64),
+            "odom_x": odom.x,
+            "odom_y": odom.y,
+            "odom_yaw_deg": odom.yaw.to_degrees(),
+            "odom_dist_m": odom.distance_traveled_m,
+            "tracking_status": track.and_then(|d| d.get("status")).and_then(Value::as_u64).unwrap_or(0),
+            "targets": targets.and_then(|d| d.get("targets").or_else(|| d.get("target_list"))).cloned().unwrap_or(json!([])),
+            "lease": lease_summary,
+        })
     }
 
     fn spawn_background_loops(self: &Arc<Self>) {
@@ -1730,6 +1983,9 @@ impl BeniCore {
                 // Explicit user Pet/Dock requests have request_source=0 and are NEVER overridden.
                 let cur_mode = dec.data.get("current_mode").and_then(Value::as_u64).unwrap_or(0);
                 let req_src = dec.data.get("request_source").and_then(Value::as_u64).unwrap_or(0);
+                if req_src == 1 {
+                    self.trigger_stream_yield("physical-rc").await;
+                }
                 if suppress_ego && cur_mode == 3 && req_src == 3 {
                     let now = now_ms();
                     let prev = self.last_auto_manual_ms.load(Ordering::Relaxed);
@@ -1756,6 +2012,15 @@ impl BeniCore {
                             });
                         }
                     }
+                }
+            }
+
+            // Physical RC joystick deflection yields any active streaming motion immediately.
+            if key == "device/status/rc/joystick_raw" {
+                let x = dec.data.get("x").and_then(Value::as_u64).unwrap_or(0) as u8 as i8;
+                let y = dec.data.get("y").and_then(Value::as_u64).unwrap_or(0) as u8 as i8;
+                if x.unsigned_abs() > 15 || y.unsigned_abs() > 15 {
+                    self.trigger_stream_yield("physical-rc-stick").await;
                 }
             }
 
@@ -1921,6 +2186,16 @@ impl BeniCore {
                     } else {
                         j.manual_intent = None;
                     }
+                } else if let Some(axes) = compute_stream_axes(&mut j, Instant::now()) {
+                    clear_speech_sway = true;
+                    f.nav_flag = 1; // Keep onboard obstacle avoidance active; no extra hard clamps.
+                    f.channel0 = ((CH_NEUTRAL as f32) + axes[0] * 1000.0).clamp(0.0, 2000.0) as u16;
+                    f.channel1 = ((CH_NEUTRAL as f32) + axes[1] * 1000.0).clamp(0.0, 2000.0) as u16;
+                    f.channel2 = ((CH_NEUTRAL as f32) + axes[2] * 1000.0).clamp(0.0, 2000.0) as u16;
+                    if axes[3].abs() > 0.001 {
+                        f.channel3 = ((PITCH_NEUTRAL as f32) + axes[3] * 20.0).clamp(0.0, 62.0) as u8;
+                    }
+                    active_motion = true;
                 } else if let Some(ref curve) = j.motion_curve {
                     let elapsed = curve.started_at.elapsed();
                     if elapsed < curve.duration {
@@ -2021,6 +2296,10 @@ impl BeniCore {
             let packed = f.pack();
             j.last_packed_u64 = packed;
             j.tx_count += 1;
+            self.stream_motion_active.store(
+                j.stream_lease.is_some() || j.stream_ramp_start.is_some(),
+                Ordering::Relaxed,
+            );
             (f, !active_motion || paused_or_fault, true)
         };
 
@@ -2206,7 +2485,12 @@ impl BeniCore {
             let mut j = self.joystick.lock().await;
             j.ispause = 1;
             j.manual_intent = None;
+            j.stream_lease = None;
+            j.stream_gate = StreamingGateState::Yielded;
+            j.stream_last_axes = [0.0; 4];
+            j.stream_ramp_start = None;
             j.motion_curve = None;
+            self.stream_motion_active.store(false, Ordering::Relaxed);
             let f = JoystickFrame::neutral(j.islock, 1, 1, 0, cfg.roll_neutral, cfg.height_neutral);
             j.last_packed_u64 = f.pack();
             j.tx_armed = true;
@@ -2240,8 +2524,13 @@ impl BeniCore {
             }
         }
 
+        self.set_stream_task_goal(None).await;
         self.push_transcript("system", &format!("急停已触发 ({by}): {reason}"), "fast_stop")
             .await;
+        let _ = self.stream_signal_tx.send(StreamSignal::Stopped {
+            by: by.to_string(),
+            reason: reason.to_string(),
+        });
 
         self.emit_event(
             "paused",
@@ -2254,6 +2543,99 @@ impl BeniCore {
                 "by": by,
                 "reason": reason,
                 "epoch": epoch,
+                "spokenText": prev_spoken,
+            }),
+            None,
+        )
+        .await;
+
+        self.body_state().await
+    }
+
+    /// Stop all active motion, tracking, goals, streaming leases, and speech in place WITHOUT
+    /// locking the robot into `BodyMode::Paused`. Keeps `BodyMode::Ready` (or preserves `Fault`)
+    /// so the very next voice or dashboard command runs immediately without guardian unlock.
+    pub async fn stop_in_place(&self, by: &str, reason: &str) -> BodyState {
+        let prev_spoken = self.audio.cancel(None).await;
+        self.audio.clear_recent_speaking();
+        if let Some(omni) = self.omni.read().await.clone() {
+            omni.clear_live().await;
+        }
+        {
+            let mut mode = self.mode.write().await;
+            if *mode != BodyMode::Fault {
+                *mode = BodyMode::Ready;
+                *self.pause_info.write().await = None;
+            }
+        }
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+
+        let packed_neutral = {
+            let cfg = self.config.read().await.clone();
+            let mut j = self.joystick.lock().await;
+            j.ispause = 0;
+            j.manual_intent = None;
+            j.stream_lease = None;
+            j.stream_gate = StreamingGateState::Yielded;
+            j.stream_last_axes = [0.0; 4];
+            j.stream_ramp_start = None;
+            j.motion_curve = None;
+            self.stream_motion_active.store(false, Ordering::Relaxed);
+            let f = JoystickFrame::neutral(j.islock, 0, 1, 0, cfg.roll_neutral, cfg.height_neutral);
+            j.last_packed_u64 = f.pack();
+            j.tx_armed = true;
+            f.pack()
+        };
+
+        if let Some(sess) = self.current_session().await {
+            let _ = sess
+                .publish_topic("/cmd/rc/joystick", &json!({ "joystick": packed_neutral }), None)
+                .await;
+            let _ = sess
+                .publish_topic(
+                    "/cmd/tracking/ctrl_cmd",
+                    &json!({ "selected_id": 255, "start_tracking": 0, "reserved": 0 }),
+                    None,
+                )
+                .await;
+        }
+
+        let goal_arcs: Vec<Arc<tokio::sync::Mutex<GoalRecord>>> =
+            self.goals.read().await.values().cloned().collect();
+        for g_arc in goal_arcs {
+            let mut g = g_arc.lock().await;
+            if matches!(g.goal.status, GoalStatus::Accepted | GoalStatus::Running) {
+                g.cancelled.store(true, Ordering::Relaxed);
+                g.goal.status = GoalStatus::Preempted;
+                g.goal.error = Some(format!("Stopped in place ({by}: {reason})"));
+                g.done_notify.notify_waiters();
+            }
+        }
+        self.set_stream_task_goal(None).await;
+
+        self.trigger_led_cue(LedCueKind::BargeIn).await;
+        self.set_led_auto_preset("idle_breath").await;
+
+        let _ = self.stream_signal_tx.send(StreamSignal::Stopped {
+            by: by.to_string(),
+            reason: reason.to_string(),
+        });
+
+        self.push_transcript("system", &format!("原地停止 ({by}): {reason}"), "fast_stop")
+            .await;
+
+        self.emit_event(
+            "stopped",
+            None,
+            EventLevel::Interrupt,
+            SupersededByRule::Never,
+            Some("stop".into()),
+            Some(by.to_string()),
+            json!({
+                "by": by,
+                "reason": reason,
+                "epoch": epoch,
+                "paused": false,
                 "spokenText": prev_spoken,
             }),
             None,
@@ -2358,10 +2740,10 @@ impl BeniCore {
         let is_fast_stop = Self::is_real_fast_stop_utterance(clean);
         if is_fast_stop {
             self.push_transcript(speaker, clean, "fast_stop").await;
-            let st = self.emergency_stop(speaker, &format!("语音快停: {clean}")).await;
+            let st = self.stop_in_place(speaker, &format!("语音原地停: {clean}")).await;
             return Ok(json!({
                 "action": "fast_stop",
-                "paused": true,
+                "paused": false,
                 "state": st,
             }));
         }
@@ -2836,6 +3218,25 @@ impl BeniCore {
         boost: bool,
         height: Option<u8>,
     ) -> Result<()> {
+        self.set_manual_intent_from(
+            "manual", role, forward, turn, gimbal_yaw, pitch, jump, boost, height,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_manual_intent_from(
+        &self,
+        source: &str,
+        role: ClientRole,
+        forward: f32,
+        turn: f32,
+        gimbal_yaw: f32,
+        pitch: f32,
+        jump: bool,
+        boost: bool,
+        height: Option<u8>,
+    ) -> Result<()> {
         if role != ClientRole::Debug {
             bail!("Manual joystick intent requires debug role");
         }
@@ -2846,23 +3247,57 @@ impl BeniCore {
         if jump && safety_locked {
             bail!("安全锁开启中，已限制跳跃（关闭顶栏「安全锁」后可跳跃）");
         }
-        let mut j = self.joystick.lock().await;
-        j.tx_armed = true;
-        if let Some(h) = height {
-            j.target_height = h.min(31);
+        let is_active_input = forward.abs() > 0.02
+            || turn.abs() > 0.02
+            || gimbal_yaw.abs() > 0.02
+            || pitch.abs() > 0.02
+            || jump;
+        let should_yield_stream = {
+            let mut j = self.joystick.lock().await;
+            j.tx_armed = true;
+            if let Some(h) = height {
+                j.target_height = h.min(31);
+            }
+            if jump {
+                j.jump_until = Some(Instant::now() + Duration::from_millis(220));
+            }
+            let had_stream = if is_active_input {
+                // Immediately clear any in-flight autonomous curve or streaming lease so old
+                // motion never resurrects once the 200 ms manual deadman expires.
+                j.motion_curve = None;
+                let had = j.stream_lease.is_some()
+                    || j.stream_ramp_start.is_some()
+                    || self.stream_motion_active.load(Ordering::Relaxed);
+                j.stream_lease = None;
+                j.stream_last_axes = [0.0; 4];
+                j.stream_ramp_start = None;
+                if had {
+                    j.stream_gate = StreamingGateState::Yielded;
+                }
+                self.stream_motion_active.store(false, Ordering::Relaxed);
+                had
+            } else {
+                false
+            };
+            j.manual_intent = Some(ManualIntent {
+                forward,
+                turn,
+                gimbal_yaw,
+                pitch,
+                jump,
+                boost: boost && !safety_locked,
+                updated_at: Instant::now(),
+            });
+            had_stream
+        };
+        if is_active_input {
+            let has_goal = self.stream_task_goal_id.lock().await.is_some();
+            if should_yield_stream || has_goal {
+                let _ = self.stream_signal_tx.send(StreamSignal::UserYield {
+                    source: source.to_string(),
+                });
+            }
         }
-        if jump {
-            j.jump_until = Some(Instant::now() + Duration::from_millis(220));
-        }
-        j.manual_intent = Some(ManualIntent {
-            forward,
-            turn,
-            gimbal_yaw,
-            pitch,
-            jump,
-            boost: boost && !safety_locked,
-            updated_at: Instant::now(),
-        });
         Ok(())
     }
 
@@ -3658,6 +4093,19 @@ impl BeniCore {
                     roles: Some(vec!["agent".into(), "guardian".into(), "debug".into()]),
                     on_owner_disconnect: Some(OnOwnerDisconnectPolicy::Continue),
                 },
+                SkillSpec {
+                    name: "stream_task".into(),
+                    description: "Continuous visual-motor streaming sub-loop holding base and gimbal.".into(),
+                    params: json!({ "task_id": "string" }),
+                    resources: vec!["base".into(), "gimbal".into()],
+                    default_wait_ms: 60_000,
+                    on_attention: OnAttentionPolicy::Slow,
+                    preemptible: PreemptiblePolicy::Anytime,
+                    stage: "prod".into(),
+                    tier: Some("T2".into()),
+                    roles: Some(vec!["agent".into(), "guardian".into(), "debug".into()]),
+                    on_owner_disconnect: Some(OnOwnerDisconnectPolicy::Hold),
+                },
             ],
             envelope: json!({
                 "maxSpeedCompanionMs": 0.4,
@@ -3882,6 +4330,12 @@ impl BeniCore {
                     g.goal.status = GoalStatus::Preempted;
                     g.goal.error = Some(format!("Preempted by new skill `{skill}`"));
                     g.done_notify.notify_waiters();
+                    if g.goal.skill == "stream_task" && skill != "stream_task" {
+                        let _ = self.stream_signal_tx.send(StreamSignal::Stopped {
+                            by: "goal-preempt".into(),
+                            reason: format!("Preempted by skill `{skill}`"),
+                        });
+                    }
                 }
             }
         }
@@ -4382,6 +4836,12 @@ impl BeniCore {
                 let enabled = params.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                 let mask = params.get("stream_mask").and_then(Value::as_u64).unwrap_or(1) as u8;
                 self.set_preview(2, enabled, mask).await
+            }
+            "stream_task" => {
+                while !cancelled.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Ok(json!({ "stopped": true }))
             }
             _ => bail!("Unimplemented skill: {skill}"),
         }
@@ -5114,6 +5574,70 @@ pub(crate) fn map_move_stick(raw: f32, deadzone_floor: f32, max_stick: f32) -> f
     sign * mapped.min(max_stick)
 }
 
+/// Evaluate the streaming lease / smooth ramp-down slot for the 50 Hz joystick mixer.
+/// Returns `Some([forward, turn, gimbal_yaw, pitch])` in scaled stick units when active,
+/// or `None` when idle/yielded/finished ramping.
+fn compute_stream_axes(j: &mut JoystickControlState, now: Instant) -> Option<[f32; 4]> {
+    if j.stream_gate == StreamingGateState::Yielded {
+        j.stream_lease = None;
+        j.stream_ramp_start = None;
+        j.stream_last_axes = [0.0; 4];
+        return None;
+    }
+    if j.stream_gate == StreamingGateState::Open {
+        if let Some(ref lease) = j.stream_lease {
+            if now <= lease.expires_at {
+                let scale = lease.speed_scale.clamp(0.15, 1.0);
+                let fwd = map_move_stick(lease.forward.clamp(-1.0, 1.0), 0.32f32.min(scale), scale);
+                let turn = map_move_stick(lease.turn.clamp(-1.0, 1.0), 0.28f32.min(scale), scale);
+                let gim = if lease.gimbal_yaw.is_finite() {
+                    lease.gimbal_yaw.clamp(-1.0, 1.0) * 0.65
+                } else {
+                    0.0
+                };
+                let pitch = if lease.pitch.is_finite() {
+                    lease.pitch.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let axes = [fwd, turn, gim, pitch];
+                j.stream_last_axes = axes;
+                j.stream_ramp_ms = lease.ramp_down_ms.max(40);
+                j.stream_ramp_start = None;
+                return Some(axes);
+            }
+        }
+        // Lease expired — drop it and transition smoothly to neutral over `stream_ramp_ms`.
+        if let Some(expired) = j.stream_lease.take() {
+            if j.stream_last_axes.iter().any(|a| a.abs() > 0.005) {
+                j.stream_ramp_start.get_or_insert(expired.expires_at.min(now));
+            }
+        }
+    } else if j.stream_gate == StreamingGateState::SoftPaused {
+        j.stream_lease = None;
+        if j.stream_last_axes.iter().any(|a| a.abs() > 0.005) {
+            j.stream_ramp_start.get_or_insert(now);
+        }
+    }
+
+    if let Some(ramp_start) = j.stream_ramp_start {
+        let ramp_ms = j.stream_ramp_ms.max(40) as f32;
+        let elapsed_ms = now.saturating_duration_since(ramp_start).as_secs_f32() * 1000.0;
+        let alpha = (1.0 - elapsed_ms / ramp_ms).clamp(0.0, 1.0);
+        if alpha > 0.01 && j.stream_last_axes.iter().any(|a| (a * alpha).abs() > 0.005) {
+            return Some([
+                j.stream_last_axes[0] * alpha,
+                j.stream_last_axes[1] * alpha,
+                j.stream_last_axes[2] * alpha,
+                j.stream_last_axes[3] * alpha,
+            ]);
+        }
+        j.stream_ramp_start = None;
+        j.stream_last_axes = [0.0; 4];
+    }
+    None
+}
+
 /// Velocity-proportional predictive braking lead (meters) to compensate for Beni's
 /// self-balancing deceleration coast (`param_id=17` LPF `alpha=0.025`, `tau=0.80s`).
 /// Empirically calibrated on real Beni hardware: ~5.5cm coast at 18cm/s, ~22cm coast at 55cm/s.
@@ -5526,5 +6050,72 @@ mod led_tests {
         assert!(!contains_hevc_irap(&[0, 0, 0, 1, 1 << 1, 1, 0xbb])); // TRAIL_R P-frame
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_lease_expires_with_smooth_ramp_and_never_renews_blindly() {
+        let mut j = JoystickControlState::default();
+        let t0 = Instant::now();
+        j.stream_lease = Some(StreamMotionLease {
+            task_id: "t1".into(),
+            body_epoch: 1,
+            task_epoch: 1,
+            forward: 0.8,
+            turn: 0.0,
+            gimbal_yaw: 0.0,
+            pitch: 0.0,
+            speed_scale: 0.6,
+            expires_at: t0 + Duration::from_millis(200),
+            ramp_down_ms: 200,
+        });
+        let active = compute_stream_axes(&mut j, t0 + Duration::from_millis(50)).unwrap();
+        assert!(active[0] > 0.4, "active forward={}", active[0]);
+
+        // Halfway through ramp-down after TTL expiry (no renewal received)
+        let mid = compute_stream_axes(&mut j, t0 + Duration::from_millis(300)).unwrap();
+        assert!(mid[0] > 0.05 && mid[0] < active[0], "mid={}", mid[0]);
+
+        // After ramp finishes, cleanly zero/None
+        assert!(compute_stream_axes(&mut j, t0 + Duration::from_millis(450)).is_none());
+        assert!(j.stream_lease.is_none());
+    }
+
+    #[tokio::test]
+    async fn manual_intent_clears_motion_curve_and_stream_lease() {
+        let core = BeniCore::new(DaemonConfig::default());
+        {
+            let mut j = core.joystick.lock().await;
+            j.motion_curve = Some(ActiveMotionCurve {
+                kind: "move_twist".into(),
+                started_at: Instant::now(),
+                duration: Duration::from_secs(5),
+                forward: 0.5,
+                turn: 0.0,
+                gimbal_yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        assert!(
+            core.apply_stream_lease(StreamMotionLease {
+                task_id: "t1".into(),
+                body_epoch: core.body_epoch(),
+                task_epoch: 1,
+                forward: 0.5,
+                turn: 0.0,
+                gimbal_yaw: 0.0,
+                pitch: 0.0,
+                speed_scale: 0.65,
+                expires_at: Instant::now() + Duration::from_secs(2),
+                ramp_down_ms: 200,
+            })
+            .await
+        );
+        core.set_manual_intent_fps(ClientRole::Debug, 0.3, 0.0, 0.0, 0.0, false, false, None)
+            .await
+            .unwrap();
+        let j = core.joystick.lock().await;
+        assert!(j.motion_curve.is_none(), "old motion_curve must not resurrect");
+        assert!(j.stream_lease.is_none(), "stream_lease must be cleared on manual takeover");
+        assert_eq!(j.stream_gate, StreamingGateState::Yielded);
     }
 }
