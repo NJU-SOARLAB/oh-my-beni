@@ -67,13 +67,22 @@ fn is_cgnat(ip: Ipv4Addr) -> bool {
 }
 
 fn is_physical_iface(iface: &str) -> bool {
+    let lower = iface.to_ascii_lowercase();
     iface.starts_with("en")
         || iface.starts_with("eth")
         || iface.starts_with("wl")
         || iface.starts_with("wlan")
+        || lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || lower.contains("wireless")
+        || lower.contains("wlan")
+        || (lower.contains("ethernet") && !lower.contains("vethernet"))
+        || iface.contains("无线局域网")
+        || iface.contains("以太网")
 }
 
 fn is_virtual_iface(iface: &str) -> bool {
+    let lower = iface.to_ascii_lowercase();
     iface.starts_with("utun")
         || iface.starts_with("tun")
         || iface.starts_with("tap")
@@ -84,6 +93,17 @@ fn is_virtual_iface(iface: &str) -> bool {
         || iface.starts_with("docker")
         || iface.starts_with("veth")
         || iface.starts_with("lo")
+        || lower.contains("vethernet")
+        || lower.contains("wsl")
+        || lower.contains("hyper-v")
+        || lower.contains("vmware")
+        || lower.contains("virtualbox")
+        || lower.contains("tailscale")
+        || lower.contains("clash")
+        || lower.contains("mihomo")
+        || lower.contains("meta")
+        || lower.contains("wintun")
+        || lower.contains("loopback")
 }
 
 /// Ask the OS routing table for our active outbound primary IPv4 address without sending packets.
@@ -105,7 +125,7 @@ fn probe_primary_ipv4() -> Option<Ipv4Addr> {
 }
 
 /// Extract `(iface_name, ipv4)` pairs from `ifconfig` (macOS/BSD) or `ip -4 addr` (Linux) output.
-#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
 fn parse_iface_ipv4s_from_output(output: &str) -> Vec<(String, Ipv4Addr)> {
     let mut found = Vec::new();
     let mut current_iface = String::new();
@@ -143,6 +163,38 @@ fn parse_iface_ipv4s_from_output(output: &str) -> Vec<(String, Ipv4Addr)> {
     found
 }
 
+#[cfg(any(test, target_os = "windows"))]
+fn parse_windows_ipconfig_output(output: &str) -> Vec<(String, Ipv4Addr)> {
+    let mut found = Vec::new();
+    let mut current_iface = String::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') && trimmed.ends_with(':') {
+            current_iface = trimmed.trim_end_matches(':').trim().to_string();
+            continue;
+        }
+        if trimmed.contains("IPv4") {
+            if let Some((_, rhs)) = trimmed.split_once(':') {
+                let candidate = rhs
+                    .trim()
+                    .split(|c: char| !c.is_ascii_digit() && c != '.')
+                    .next()
+                    .unwrap_or("");
+                if let Ok(ip) = candidate.parse::<Ipv4Addr>() {
+                    if is_usable_lan_ipv4(ip) {
+                        found.push((current_iface.clone(), ip));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 fn enumerate_interface_ipv4s() -> Vec<(String, Ipv4Addr)> {
     #[allow(unused_mut)]
     let mut ips = Vec::new();
@@ -166,23 +218,45 @@ fn enumerate_interface_ipv4s() -> Vec<(String, Ipv4Addr)> {
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("ipconfig");
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                ips.extend(parse_windows_ipconfig_output(&String::from_utf8_lossy(&out.stdout)));
+            }
+        }
+    }
     ips
 }
 
 fn detect_hostname() -> Option<String> {
+    if let Ok(env_host) = std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME")) {
+        let trimmed = env_host.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    if let Ok(out) = Command::new("hostname").output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(s);
+    {
+        let mut cmd = Command::new("hostname");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
             }
         }
     }
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
+    None
 }
 
 fn rank_lan_candidate(iface: &str, ip: Ipv4Addr, is_udp_primary: bool) -> (u8, u8, [u8; 4]) {

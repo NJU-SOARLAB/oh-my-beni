@@ -2,7 +2,15 @@
 //! 14-LED RGBW animation engine, BodyProtocol 2.1 goal scheduler, watch rules, and voice-first reflex.
 
 use crate::audio::{generate_sine_tone_pcm, AudioEngine, AudioLeaseStatus, TtsConfig};
+use crate::coverage_mapper::{
+    CoverageInputFrame, CoverageMapper, CoverageSummary, MappingConfig, MappingConfigPatch,
+    MappingStatePayload,
+};
 use crate::omni_realtime::{OmniRealtimeManager, SynthesizedTts};
+use crate::slam_recorder::{
+    is_slam_sensor_topic, SlamRecordStartRequest, SlamRecorder, SlamRecorderContextMeta,
+    SlamRecorderStatus, SlamRecordingEntry,
+};
 use crate::tx_scheduler::{TrafficClass, TxScheduler, TxSchedulerStats};
 use crate::video::{
     clamp_jpeg_quality, clamp_target_fps, contains_hevc_irap, DecodedJpegFrame, VideoDecoderHub,
@@ -292,6 +300,11 @@ impl DaemonConfig {
             .and_then(|v| v.get("robot_name").and_then(Value::as_str))
             .map(normalize_robot_name)
             .unwrap_or_else(|| DEFAULT_ROBOT_NAME.to_string());
+        let record_dir = std::env::var("BENI_RECORD_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("captures"));
         Self {
             companion_mode: true,
             enable_stereo,
@@ -302,7 +315,7 @@ impl DaemonConfig {
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
-            record_dir: data_dir.join("captures"),
+            record_dir,
             tts: TtsConfig::default(),
             asr_url: std::env::var("BENI_ASR_URL").ok(),
             asr_api_key: std::env::var("BENI_ASR_API_KEY")
@@ -379,6 +392,11 @@ impl Default for DaemonConfig {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("SOUL.md"));
+        let record_dir = std::env::var("BENI_RECORD_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("captures"));
         Self {
             companion_mode: true,
             enable_stereo,
@@ -389,7 +407,7 @@ impl Default for DaemonConfig {
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
-            record_dir: PathBuf::from("captures"),
+            record_dir,
             tts: TtsConfig::default(),
             asr_url: std::env::var("BENI_ASR_URL").ok(),
             asr_api_key: std::env::var("BENI_ASR_API_KEY")
@@ -644,6 +662,8 @@ pub struct DashboardSnapshot {
     pub transcript: Vec<VoiceTranscriptEntry>,
     pub recent_packets: Vec<PacketLogEntry>,
     pub capture_active: Option<String>,
+    pub slam_recorder: SlamRecorderStatus,
+    pub coverage_summary: CoverageSummary,
 }
 
 pub struct BeniCore {
@@ -657,6 +677,7 @@ pub struct BeniCore {
     timeline: RwLock<ConnectionTimeline>,
     tx_scheduler: tokio::sync::Mutex<TxScheduler>,
     odometry: tokio::sync::Mutex<LocalizationHost>,
+    pub body_imu_tx: broadcast::Sender<ImuSampleInput>,
     imu_diag: tokio::sync::Mutex<crate::imu_diag::ImuDiagnostics>,
     localization_kind: std::sync::RwLock<LocalizationKind>,
     hms: RwLock<HmsSyncState>,
@@ -681,6 +702,8 @@ pub struct BeniCore {
     undocumented_keys: RwLock<HashMap<String, (u64, usize)>>,
     packet_log: RwLock<VecDeque<PacketLogEntry>>,
     capture_file: tokio::sync::Mutex<Option<(String, tokio::fs::File)>>,
+    pub slam_recorder: Arc<SlamRecorder>,
+    pub coverage_mapper: Arc<CoverageMapper>,
     video_meta: RwLock<VideoMetaState>,
     pub video_decoder: Arc<VideoDecoderHub>,
     transcript: RwLock<VecDeque<VoiceTranscriptEntry>>,
@@ -690,6 +713,7 @@ pub struct BeniCore {
     uds_clients: RwLock<HashMap<String, ClientRole>>,
     omni: RwLock<Option<Arc<OmniRealtimeManager>>>,
     last_auto_manual_ms: AtomicU64,
+    calibration_gimbal_locked: AtomicBool,
 }
 
 impl BeniCore {
@@ -705,6 +729,7 @@ impl BeniCore {
         let kws = beni_kws::KwsEngine::load_auto(None);
         let (event_tx, _) = broadcast::channel::<BodyEvent>(512);
         let (ws_tx, _) = broadcast::channel::<Value>(512);
+        let (body_imu_tx, _) = broadcast::channel::<ImuSampleInput>(1024);
         let registry = TopicRegistry::default_global().clone();
         let mut odom_host = LocalizationHost::new();
         #[cfg(feature = "builtin-odom")]
@@ -723,6 +748,8 @@ impl BeniCore {
         let initial_video_q = config.video_jpeg_quality;
         let initial_video_fps = config.video_target_fps;
 
+        let slam_recorder = SlamRecorder::new(config.record_dir.clone());
+        let coverage_mapper = CoverageMapper::new();
         let core = Arc::new(Self {
             instance_id: format!("beni-{}", uuid::Uuid::new_v4().simple()),
             config: RwLock::new(config),
@@ -737,6 +764,7 @@ impl BeniCore {
             }),
             tx_scheduler: tokio::sync::Mutex::new(TxScheduler::default()),
             odometry: tokio::sync::Mutex::new(odom_host),
+            body_imu_tx,
             imu_diag: tokio::sync::Mutex::new(crate::imu_diag::ImuDiagnostics::new()),
             localization_kind: std::sync::RwLock::new(initial_kind),
             hms: RwLock::new(HmsSyncState::default()),
@@ -761,6 +789,8 @@ impl BeniCore {
             undocumented_keys: RwLock::new(HashMap::new()),
             packet_log: RwLock::new(VecDeque::with_capacity(300)),
             capture_file: tokio::sync::Mutex::new(None),
+            slam_recorder,
+            coverage_mapper,
             video_meta: RwLock::new(VideoMetaState::default()),
             video_decoder: Arc::new(VideoDecoderHub::with_params(
                 initial_video_q,
@@ -773,6 +803,7 @@ impl BeniCore {
             uds_clients: RwLock::new(HashMap::new()),
             omni: RwLock::new(None),
             last_auto_manual_ms: AtomicU64::new(0),
+            calibration_gimbal_locked: AtomicBool::new(false),
         });
 
         core.spawn_background_loops();
@@ -907,6 +938,75 @@ impl BeniCore {
                 // Broadcast lightweight dashboard tick over WS
                 let snap = core_hk.dashboard_snapshot().await;
                 let _ = core_hk.ws_tx.send(json!({ "type": "snapshot", "data": snap }));
+            }
+        });
+
+        // 4. 4 Hz Live Spatial Coverage, Frame Quality & 3D Stereo Voxel Mapping Loop
+        let core_map = self.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(Duration::from_millis(250));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let busy = Arc::new(AtomicBool::new(false));
+            loop {
+                iv.tick().await;
+                if core_map.session.read().await.is_none() {
+                    continue;
+                }
+                if busy.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                let odom = {
+                    let o = core_map.odometry.lock().await;
+                    o.estimate()
+                };
+                let (gimbal_yaw_rad, obstacle_m) = {
+                    let topics = core_map.latest_topics.read().await;
+                    let gimy = topics
+                        .get("device/data/robot/sdk_sensor_batch")
+                        .and_then(|t| t.data.get("joints"))
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.last())
+                        .and_then(|j| j.get("position"))
+                        .and_then(Value::as_array)
+                        .and_then(|p| p.get(6))
+                        .and_then(Value::as_f64)
+                        .map(|r| r as f32)
+                        .unwrap_or(0.0);
+                    let obs = topics
+                        .get("device/status/robot/status")
+                        .and_then(|t| t.data.get("obstacle_dis"))
+                        .and_then(Value::as_f64)
+                        .filter(|&cm| cm > 0.0 && cm < 2500.0)
+                        .map(|cm| (cm / 100.0) as f32);
+                    (gimy, obs)
+                };
+                let main_frame = core_map.video_decoder.latest_frame(VideoTrackKind::Main).await;
+                let stereo_frame = core_map.video_decoder.latest_frame(VideoTrackKind::Stereo).await;
+                let stereo_mono_ns = core_map
+                    .video_meta
+                    .read()
+                    .await
+                    .last_sei
+                    .map(|s| s.left_mono_ns);
+
+                let input = CoverageInputFrame {
+                    recv_unix_ms: now_ms(),
+                    stereo_mono_ns,
+                    odom,
+                    gimbal_yaw_rad,
+                    obstacle_m,
+                    main_jpeg: main_frame.as_ref().map(|f| f.bytes.clone()),
+                    stereo_jpeg: stereo_frame.as_ref().map(|f| f.bytes.clone()),
+                    main_seq: main_frame.as_ref().map(|f| f.seq).unwrap_or(0),
+                    stereo_seq: stereo_frame.as_ref().map(|f| f.seq).unwrap_or(0),
+                    recording_active: core_map.slam_recorder.is_active(),
+                };
+                let mapper = core_map.coverage_mapper.clone();
+                let busy_done = busy.clone();
+                tokio::task::spawn_blocking(move || {
+                    mapper.process_sample(input);
+                    busy_done.store(false, Ordering::Release);
+                });
             }
         });
     }
@@ -1511,6 +1611,7 @@ impl BeniCore {
                         };
                         let _ = (win, sum_bytes);
 
+                        let mut stereo_mono_ns: Option<u64> = None;
                         {
                             let mut vm = core_vid.video_meta.write().await;
                             match au.track {
@@ -1530,11 +1631,15 @@ impl BeniCore {
                                     vm.stereo_fps = (fps * 10.0).round() / 10.0;
                                     vm.active_stream_mask |= 2;
                                     if let Some(sei) = au.sei.or_else(|| parse_stereo_sei(&au.annexb_au)) {
+                                        if sei.left_mono_ns > 0 {
+                                            stereo_mono_ns = Some(sei.left_mono_ns);
+                                        }
                                         vm.last_sei = Some(sei);
                                     }
                                 }
                             }
                         }
+                        core_vid.slam_recorder.on_video_au(&au);
 
                         // Clean IRAP discontinuity gate: if str0m flagged an RTP gap (`!au.contiguous`)
                         // or broadcast lagged, drop orphaned inter-predicted P-frames until the next
@@ -1555,7 +1660,10 @@ impl BeniCore {
                             }
                         }
 
-                        core_vid.video_decoder.push_annexb(au.track, au.annexb_au).await;
+                        core_vid
+                            .video_decoder
+                            .push_annexb_with_ts(au.track, au.annexb_au, stereo_mono_ns)
+                            .await;
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         debug!(skipped, "Video AU subscriber lagged; gating decoder until next IRAP");
@@ -1611,6 +1719,8 @@ impl BeniCore {
     }
 
     pub async fn disconnect(&self) {
+        self.slam_recorder.request_flush();
+        self.slam_recorder.clear_param_caches();
         self.audio.reset_for_disconnect();
         self.video_decoder.reset().await;
         *self.video_meta.write().await = VideoMetaState::default();
@@ -1680,10 +1790,14 @@ impl BeniCore {
             // Feed 100 Hz Body IMU + 50 Hz 7-joint encoders into URDF wheel-legged odometry estimator,
             // strictly interleaved by device monotonic timestamp `sample_ts_ns` (IMU predict before joint update on tie),
             // and feed full lossless 100 Hz body + 50 Hz gimbal IMU streams into real-time FFT vibration diagnostics.
+            let mut batch_odom_snap: Option<OdomEstimate> = None;
             if key == "device/data/robot/sdk_sensor_batch" {
                 {
                     let mut odom = self.odometry.lock().await;
                     feed_sensor_batch_interleaved(&mut odom, &dec.data);
+                    if self.slam_recorder.is_active() {
+                        batch_odom_snap = Some(odom.estimate());
+                    }
                 }
                 {
                     let mut diag = self.imu_diag.lock().await;
@@ -1693,6 +1807,9 @@ impl BeniCore {
                     if let Some(imus) = dec.data.get("body_imu").and_then(Value::as_array) {
                         for s in imus {
                             if let Some(sample) = parse_imu_sample(s) {
+                                if sample.online {
+                                    let _ = self.body_imu_tx.send(sample);
+                                }
                                 diag.push_body(sample);
                             }
                         }
@@ -1705,6 +1822,16 @@ impl BeniCore {
                         }
                     }
                 }
+            }
+
+            if self.slam_recorder.is_active() && is_slam_sensor_topic(&key) {
+                self.slam_recorder.on_sensor_packet(
+                    pkt.recv_unix_ms,
+                    &key,
+                    dec.header_seq_num,
+                    &Value::Object(dec.data.clone()),
+                    batch_odom_snap,
+                );
             }
 
             // Sync joystick initial islock from first scheduler/status so we never flip stand/fold,
@@ -1740,8 +1867,9 @@ impl BeniCore {
                             .is_ok()
                     {
                         if let Some(sess) = self.current_session().await {
+                            let dm = if self.calibration_gimbal_locked.load(Ordering::Relaxed) { 0 } else { 1 };
                             tokio::spawn(async move {
-                                if let Ok(mp) = build_camera_manual_mode_params(1, 0, 2) {
+                                if let Ok(mp) = build_camera_manual_mode_params(dm, 0, 2) {
                                     let payload = json!({
                                         "version": 1,
                                         "mission_id": 1,
@@ -1945,7 +2073,7 @@ impl BeniCore {
                             "crouch_shy" => {
                                 f.height = (cfg.height_neutral.saturating_sub(4)).max(3);
                             }
-                            "move_twist" => {
+                            "move_twist" | "scan_sweep" | "scan_sweep_360" => {
                                 let mut fwd = curve.forward.clamp(-0.78, 0.78);
                                 if cfg.companion_mode && obstacle_cm > 0 && obstacle_cm < 50 && fwd > 0.0 {
                                     fwd = 0.0;
@@ -2016,6 +2144,13 @@ impl BeniCore {
                 }
             } else {
                 j.speech_sway_env = 0.0;
+            }
+
+            if self.calibration_gimbal_locked.load(Ordering::Relaxed) {
+                f.channel2 = CH_NEUTRAL;
+                f.channel3 = PITCH_NEUTRAL;
+                j.speech_sway_env = 0.0;
+                j.motion_curve = None;
             }
 
             let packed = f.pack();
@@ -2635,7 +2770,7 @@ impl BeniCore {
                     Some(r) => r,
                     None => {
                         let local_provider = match effective_provider.as_str() {
-                            "macos_say" | "http" | "tone" | "espeak" => Some(effective_provider.as_str()),
+                            "macos_say" | "windows_sapi" | "http" | "tone" | "espeak" => Some(effective_provider.as_str()),
                             "auto" => None,
                             _ => Some("system"),
                         };
@@ -3415,6 +3550,315 @@ impl BeniCore {
                 let _ = file.write_all(line.as_bytes()).await;
             }
         }
+    }
+
+    pub async fn start_slam_recording(
+        &self,
+        req: SlamRecordStartRequest,
+    ) -> Result<(SlamRecorderStatus, Option<Value>, Option<String>)> {
+        let (mode, include_stereo, include_main, _require_kf, stream_mask) =
+            SlamRecorder::resolve_options(&req);
+        let auto_preview = req.auto_preview.unwrap_or(true);
+        let lock_gimbal = req.lock_gimbal.unwrap_or(mode == "calibration");
+
+        let tl = self.timeline.read().await.clone();
+        let enable_stereo_negotiated = self.config.read().await.enable_stereo;
+        let topics = self.latest_topics.read().await;
+        let firmware_version = topics
+            .get("device/cmd/common/get_version_rsp")
+            .map(|t| t.data.clone());
+        let serial_number = topics
+            .get("device/cmd/robot/sn_rsp")
+            .map(|t| t.data.clone());
+        drop(topics);
+
+        let ctx_meta = SlamRecorderContextMeta {
+            robot_addr: (!tl.robot_addr.is_empty()).then_some(tl.robot_addr),
+            session_id_hex: tl.session_id_hex,
+            firmware_version,
+            serial_number,
+            enable_stereo_negotiated,
+        };
+
+        let keep_existing_map = req.keep_existing_map.unwrap_or(false);
+        let status = self.slam_recorder.start(req, ctx_meta).await?;
+        self.coverage_mapper.prepare_for_recording(keep_existing_map);
+
+        self.calibration_gimbal_locked.store(lock_gimbal, Ordering::SeqCst);
+        if lock_gimbal {
+            let mut j = self.joystick.lock().await;
+            j.manual_intent = None;
+            j.motion_curve = None;
+            j.speech_sway_env = 0.0;
+        }
+
+        let mut preview_result = None;
+        let mut preview_warning = None;
+
+        if let Some(sess) = self.current_session().await {
+            if lock_gimbal {
+                // Switch Beni to Camera/Manual standard mode (drive_mode=0) so gimbal stays locked centered
+                match self.set_mission_mode(1, 0, Some(0), Some(2)).await {
+                    Ok(_) => {
+                        self.last_auto_manual_ms.store(now_ms(), Ordering::Relaxed);
+                        info!("Locked Beni gimbal (Camera/Manual drive_mode=0) for calibration recording");
+                    }
+                    Err(e) => {
+                        preview_warning = Some(format!("云台自动锁定失败（已屏蔽上位机云台指令，请手动确认云台居中）：{e}"));
+                    }
+                }
+            }
+            if auto_preview && stream_mask > 0 {
+                let preview_ver = if include_stereo { 2 } else { 1 };
+                match self.set_preview(preview_ver, true, stream_mask).await {
+                    Ok(rsp) => {
+                        let active_mask = rsp.get("stream_mask").and_then(Value::as_u64);
+                        if include_stereo && active_mask.map(|m| (m & 2) == 0).unwrap_or(false) {
+                            preview_warning = Some(
+                                "固件未返回双目流（可能为旧版固件或建连时未开启 enable_stereo），已回退主摄"
+                                    .into(),
+                            );
+                        }
+                        preview_result = Some(rsp);
+                    }
+                    Err(e) => {
+                        preview_warning = Some(format!("自动开启视频预览失败（传感器仍在录制）：{e}"));
+                    }
+                }
+            }
+
+            // Fire staggered PLI keyframes so H.265 IDR lands cleanly right at the start of capture
+            let sess_pli = sess.clone();
+            tokio::spawn(async move {
+                for delay_ms in [0u64, 250, 650] {
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    if include_stereo {
+                        sess_pli.request_keyframe(VideoTrackKind::Stereo).await;
+                    }
+                    if include_main {
+                        sess_pli.request_keyframe(VideoTrackKind::Main).await;
+                    }
+                }
+            });
+        }
+
+        Ok((status, preview_result, preview_warning))
+    }
+
+    pub async fn stop_slam_recording(&self) -> Result<SlamRecorderStatus> {
+        let was_locked = self.calibration_gimbal_locked.swap(false, Ordering::SeqCst);
+        let status = self.slam_recorder.stop().await?;
+        if was_locked && self.current_session().await.is_some() {
+            // Restore independent gimbal Camera/Manual (drive_mode=1) after calibration capture finishes
+            if let Err(e) = self.set_mission_mode(1, 0, Some(1), Some(2)).await {
+                tracing::debug!("Restore drive_mode=1 after calibration stop skipped: {e:#}");
+            }
+        }
+        if let Some(ref dir_str) = status.dir_path {
+            let dir = PathBuf::from(dir_str);
+            if let Err(e) = self.coverage_mapper.export_to_recording_dir(&dir).await {
+                tracing::warn!("Failed exporting coverage report on SLAM stop: {e:#}");
+            }
+        }
+        Ok(status)
+    }
+
+    pub fn mapping_state(&self, max_cells: usize, max_voxels: usize) -> MappingStatePayload {
+        self.coverage_mapper.snapshot_state(max_cells, max_voxels)
+    }
+
+    pub fn update_mapping_config(&self, patch: MappingConfigPatch) -> MappingConfig {
+        self.coverage_mapper.update_config(patch)
+    }
+
+    pub fn reset_mapping(&self) -> CoverageSummary {
+        self.coverage_mapper.reset()
+    }
+
+    pub async fn load_mapping_from_recording(&self, id: &str) -> Result<CoverageSummary> {
+        let dir = self.slam_recorder.resolve_recording_dir(id)?;
+        self.coverage_mapper.load_from_recording_dir(id, &dir).await
+    }
+
+    /// Execute a low-blur stationary multi-angle visual scan sweep for active mapping:
+    /// - `"gimbal"` (default, ~4.5s): pauses chassis, smoothly pans gimbal left -> right -> center with dwell frames.
+    /// - `"body_360"` (~9s): pauses chassis, performs 4 smooth ~90° stationary yaw steps with dwell pauses between views.
+    /// Immediately aborts if PAUSED / FAULT / disconnected.
+    pub async fn run_scan_sweep(&self, mode: &str) -> Result<Value> {
+        if self.session.read().await.is_none() {
+            bail!("机器人未连接，无法执行扫描动作");
+        }
+        let cur_mode = *self.mode.read().await;
+        if cur_mode != BodyMode::Ready {
+            bail!("机器人当前处于 {:?} 状态，请先恢复 READY 后再扫描", cur_mode);
+        }
+        let is_locked = self.joystick.lock().await.islock != 0;
+        let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+            "body_360" | "360" | "panorama" => "body_360",
+            _ => "gimbal",
+        };
+        if normalized == "body_360" && is_locked {
+            bail!("当前处于坐下/收纳状态（islock=1），360° 机身扫视前请先调用 stand_up 站立");
+        }
+
+        let before = self.coverage_mapper.summary();
+        let started = Instant::now();
+        let mut steps_completed = 0u32;
+        let mut interrupted: Option<&'static str> = None;
+
+        // Clear any residual wheel motion and dwell briefly so ESKF ZUPT settles before scanning
+        self.joystick.lock().await.motion_curve = None;
+        tokio::time::sleep(Duration::from_millis(320)).await;
+
+        let check_ok = || async {
+            if self.session.read().await.is_none() {
+                return Err("disconnected");
+            }
+            if *self.mode.read().await != BodyMode::Ready {
+                return Err("paused_or_fault");
+            }
+            Ok(())
+        };
+
+        if normalized == "gimbal" {
+            // Smooth gimbal pan: Left -> Dwell -> Right -> Dwell -> Center -> Dwell
+            let phases: &[(f32, u64, u64)] = &[
+                (-0.48, 850, 480),
+                (0.48, 1700, 480),
+                (-0.48, 850, 380),
+            ];
+            for &(gy, move_ms, dwell_ms) in phases {
+                if let Err(reason) = check_ok().await {
+                    interrupted = Some(reason);
+                    break;
+                }
+                {
+                    let mut j = self.joystick.lock().await;
+                    j.tx_armed = true;
+                    j.motion_curve = Some(ActiveMotionCurve {
+                        kind: "scan_sweep".into(),
+                        started_at: Instant::now(),
+                        duration: Duration::from_millis(move_ms),
+                        forward: 0.0,
+                        turn: 0.0,
+                        gimbal_yaw: gy,
+                        pitch: 0.0,
+                    });
+                }
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_millis(move_ms) {
+                    if let Err(reason) = check_ok().await {
+                        interrupted = Some(reason);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                self.joystick.lock().await.motion_curve = None;
+                if interrupted.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(dwell_ms)).await;
+                steps_completed += 1;
+            }
+        } else {
+            // 4 x 90 deg smooth yaw turns with stationary capture dwells.
+            // Track both ESKF odom yaw and robot_status.gimbal_angle (0.1 deg IMU heading) so
+            // closed-loop 90 deg stops stay crisp even on smooth floors.
+            let read_gimbal_heading = || async {
+                self.latest_topics
+                    .read()
+                    .await
+                    .get("device/status/robot/status")
+                    .and_then(|s| s.data.get("gimbal_angle"))
+                    .and_then(Value::as_i64)
+            };
+            for _step in 0..4 {
+                if let Err(reason) = check_ok().await {
+                    interrupted = Some(reason);
+                    break;
+                }
+                let yaw_start = self.odometry.lock().await.estimate().yaw;
+                let mut prev_gimbal = read_gimbal_heading().await;
+                let mut gimbal_turned_deg = 0.0_f64;
+                let max_turn_ms = 2600u64;
+                {
+                    let mut j = self.joystick.lock().await;
+                    j.tx_armed = true;
+                    j.motion_curve = Some(ActiveMotionCurve {
+                        kind: "scan_sweep_360".into(),
+                        started_at: Instant::now(),
+                        duration: Duration::from_millis(max_turn_ms),
+                        forward: 0.0,
+                        turn: 0.48, // steady right turn clearing wheel stiction (~48-58 deg/s -> sharp frames)
+                        gimbal_yaw: 0.0,
+                        pitch: 0.0,
+                    });
+                }
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_millis(max_turn_ms) {
+                    if let Err(reason) = check_ok().await {
+                        interrupted = Some(reason);
+                        break;
+                    }
+                    let yaw_now = self.odometry.lock().await.estimate().yaw;
+                    let mut dyaw = yaw_now - yaw_start;
+                    while dyaw > std::f64::consts::PI {
+                        dyaw -= std::f64::consts::TAU;
+                    }
+                    while dyaw < -std::f64::consts::PI {
+                        dyaw += std::f64::consts::TAU;
+                    }
+                    let odom_deg = dyaw.abs().to_degrees();
+                    if let (Some(pg), Some(cg)) = (prev_gimbal, read_gimbal_heading().await) {
+                        gimbal_turned_deg += (-wrap_delta_01deg(pg, cg)).abs();
+                        prev_gimbal = Some(cg);
+                    }
+                    let turned_deg = if prev_gimbal.is_some() {
+                        gimbal_turned_deg.max(odom_deg)
+                    } else {
+                        odom_deg
+                    };
+                    if turned_deg >= 82.0 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(45)).await;
+                }
+                self.joystick.lock().await.motion_curve = None;
+                if interrupted.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(620)).await;
+                steps_completed += 1;
+            }
+        }
+
+        self.joystick.lock().await.motion_curve = None;
+        let state_after = self.coverage_mapper.snapshot_state(100, 100);
+        let after = state_after.summary;
+
+        Ok(json!({
+            "mode": normalized,
+            "steps_completed": steps_completed,
+            "interrupted": interrupted,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "delta_cells": after.total_cells as isize - before.total_cells as isize,
+            "delta_voxels": after.total_voxels as isize - before.total_voxels as isize,
+            "modeled_area_m2": (after.modeled_area_m2 * 100.0).round() / 100.0,
+            "partial_area_m2": (after.partial_area_m2 * 100.0).round() / 100.0,
+            "modeled_coverage_pct": (after.modeled_coverage_pct * 10.0).round() / 10.0,
+            "redundant_ratio": (after.redundant_ratio * 100.0).round() / 100.0,
+            "frontiers": state_after.frontiers,
+        }))
+    }
+
+    pub fn slam_recorder_status(&self) -> SlamRecorderStatus {
+        self.slam_recorder.status()
+    }
+
+    pub async fn list_slam_recordings(&self) -> Result<Vec<SlamRecordingEntry>> {
+        self.slam_recorder.list_recordings().await
     }
 
     pub async fn reset_odometry(&self) -> OdomEstimate {
@@ -4890,6 +5334,8 @@ impl BeniCore {
             transcript: self.transcript.read().await.iter().cloned().collect(),
             recent_packets: self.packet_log.read().await.iter().rev().take(60).cloned().collect(),
             capture_active: self.capture_file.lock().await.as_ref().map(|(p, _)| p.clone()),
+            slam_recorder: self.slam_recorder.status(),
+            coverage_summary: self.coverage_mapper.summary(),
         }
     }
 }

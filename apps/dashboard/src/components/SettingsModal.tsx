@@ -1187,8 +1187,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     notify(t("已清空全部本地声学唤醒样本", "All local wake-word samples cleared"));
   };
 
-  const systemPlatformLabel = runtimePlatform === "macos" ? "macOS" : "iOS";
-  const secretStoreLabel = runtimePlatform === "macos" ? t("本机安全存储（0600）", "Local secure storage (0600)") : fmt("{0} 钥匙串", "{0} Keychain", systemPlatformLabel);
+  const systemPlatformLabel =
+    runtimePlatform === "macos"
+      ? "macOS"
+      : runtimePlatform === "windows"
+        ? "Windows"
+        : "iOS";
+  const secretStoreLabel =
+    runtimePlatform === "macos" || runtimePlatform === "windows"
+      ? t("本机安全存储（0600）", "Local secure storage (0600)")
+      : fmt("{0} 钥匙串", "{0} Keychain", systemPlatformLabel);
   const hasSystemVoice = Boolean(
     systemVoice?.system_tts_available ||
       systemVoice?.system_asr_available ||
@@ -4755,9 +4763,11 @@ ros2 topic pub --once ${ros2Namespace.trim() || "/beni"}/cmd_posture std_msgs/ms
                             ? t("iOS 原生 App", "Native iOS app")
                             : runtimePlatform === "macos"
                               ? t("macOS 原生 App", "Native macOS app")
-                              : runtimePlatform === "android"
-                                ? t("Android 原生 App", "Native Android app")
-                                : t("Web 浏览器", "Web browser")}
+                              : runtimePlatform === "windows"
+                                ? t("Windows 原生桌面 App (WebView2)", "Native Windows desktop app (WebView2)")
+                                : runtimePlatform === "android"
+                                  ? t("Android 原生 App", "Native Android app")
+                                  : t("Web 浏览器", "Web browser")}
                         </div>
                       </div>
                     </div>

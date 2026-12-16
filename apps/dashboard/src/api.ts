@@ -109,6 +109,193 @@ export interface ImuDiagnosticsReport {
   gimbal: ImuChannelReport;
 }
 
+export interface SlamRecorderStatus {
+  active: boolean;
+  recording_id?: string | null;
+  dir_path?: string | null;
+  record_root: string;
+  mode?: string | null;
+  label?: string | null;
+  notes?: string | null;
+  started_at_ms?: number | null;
+  stopped_at_ms?: number | null;
+  elapsed_ms: number;
+  include_stereo: boolean;
+  include_main: boolean;
+  require_keyframe: boolean;
+  gimbal_locked?: boolean;
+  stereo_waiting_keyframe: boolean;
+  main_waiting_keyframe: boolean;
+  stereo_frames: number;
+  stereo_sei_frames: number;
+  stereo_skipped_pre_idr: number;
+  stereo_seq_drops: number;
+  stereo_last_left_seq?: number | null;
+  stereo_last_right_seq?: number | null;
+  stereo_last_lr_skew_us?: number | null;
+  main_frames: number;
+  main_skipped_pre_idr: number;
+  sensor_batches: number;
+  sensor_batch_drops: number;
+  body_imu_samples: number;
+  gimbal_imu_samples: number;
+  joint_samples: number;
+  other_sensor_events: number;
+  dropped_queue_events: number;
+  bytes_written: number;
+}
+
+export interface SlamRecordingFileInfo {
+  name: string;
+  bytes: number;
+}
+
+export interface SlamRecordingEntry {
+  id: string;
+  dir_path: string;
+  active: boolean;
+  total_bytes: number;
+  files: SlamRecordingFileInfo[];
+  meta?: Record<string, unknown> | null;
+}
+
+export type SceneProfile = "indoor" | "outdoor";
+
+export type FrameVerdict =
+  | "keep_keyframe"
+  | "keep_support"
+  | "redundant"
+  | "blurry"
+  | "bad_exposure"
+  | "slip_or_shock";
+
+export interface MappingConfig {
+  profile: SceneProfile;
+  cell_size_m: number;
+  voxel_size_m: number;
+  max_frustum_range_m: number;
+  stereo_max_depth_m: number;
+  keyframe_trans_m: number;
+  keyframe_rot_deg: number;
+  modeled_min_sectors: number;
+  modeled_min_views: number;
+  redundant_hits_threshold: number;
+  enable_stereo_depth: boolean;
+  record_only: boolean;
+  geofence_radius_m?: number;
+  geofence_origin_x?: number;
+  geofence_origin_y?: number;
+}
+
+export interface FrameQualityMetrics {
+  source: string;
+  width: number;
+  height: number;
+  sharpness: number;
+  overexposed_pct: number;
+  underexposed_pct: number;
+  luma_mean: number;
+  contrast: number;
+  visual_novelty: number;
+  from_real_image: boolean;
+}
+
+export interface KeyframeMarker {
+  id: number;
+  ts_ms: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  cam_yaw: number;
+  verdict: FrameVerdict;
+  sharpness: number;
+  new_cells: number;
+  new_voxels: number;
+}
+
+export interface FrontierSuggestion {
+  x: number;
+  y: number;
+  dist_m: number;
+  rel_bearing_deg: number;
+  recommended_turn_deg?: number;
+  recommended_step_m?: number;
+  sector_count: number;
+  cluster_cells: number;
+  hint: string;
+}
+
+export interface LivePoseInfo {
+  x: number;
+  y: number;
+  z: number;
+  roll: number;
+  pitch: number;
+  yaw: number;
+  gimbal_yaw: number;
+  cam_yaw: number;
+  obstacle_m?: number | null;
+  speed_ms: number;
+  yaw_rate_rads: number;
+  slip_detected: boolean;
+  pos_sigma_m: number;
+  distance_traveled_m: number;
+}
+
+export interface CoverageSummary {
+  profile: SceneProfile;
+  cell_size_m: number;
+  voxel_size_m: number;
+  record_only: boolean;
+  stereo_depth_ready: boolean;
+  stereo_calib_source: string;
+  rgb_calib_source?: string;
+  stereo_depth_frames: number;
+  total_eval_frames: number;
+  useful_frames: number;
+  keyframe_count: number;
+  redundant_frames: number;
+  rejected_frames: number;
+  useful_ratio: number;
+  redundant_ratio: number;
+  rejected_ratio: number;
+  total_cells: number;
+  partial_cells: number;
+  modeled_cells: number;
+  redundant_cells: number;
+  explored_area_m2: number;
+  modeled_area_m2: number;
+  partial_area_m2: number;
+  redundant_area_m2: number;
+  modeled_coverage_pct: number;
+  total_voxels: number;
+  modeled_voxels: number;
+  drift_risk: "low" | "medium" | "high" | string;
+  geofence_radius_m?: number;
+  geofence_origin?: [number, number];
+  dist_from_geofence_origin_m?: number;
+  outside_geofence?: boolean;
+  last_verdict?: FrameVerdict | null;
+  last_quality: FrameQualityMetrics;
+  coach_tone: string;
+  coach_message: string;
+  loaded_base_recording?: string | null;
+  updated_at_ms: number;
+}
+
+export interface MappingStatePayload {
+  config: MappingConfig;
+  summary: CoverageSummary;
+  pose: LivePoseInfo;
+  /** `[ix, iy, status(1=partial,2=modeled,3=redundant), dir_mask, good_views, redundant_hits, r, g, b]` */
+  cells: Array<[number, number, number, number, number, number, number, number, number]>;
+  /** `[vx, vy, vz, status(1=partial,2=modeled,3=redundant), dir_mask, r, g, b]` */
+  voxels: Array<[number, number, number, number, number, number, number, number]>;
+  keyframes: KeyframeMarker[];
+  frontiers: FrontierSuggestion[];
+}
+
 export interface DashboardSnapshot {
   instance_id: string;
   companion_mode: boolean;
@@ -227,6 +414,8 @@ export interface DashboardSnapshot {
     error?: string | null;
   }>;
   capture_active?: string | null;
+  slam_recorder?: SlamRecorderStatus;
+  coverage_summary?: CoverageSummary;
 }
 
 export interface RegistryTopicSpec {
@@ -1209,6 +1398,110 @@ export async function clearVoiceGatekeeperLog(role: UiRole = "debug"): Promise<G
     body: {},
   });
   return res.data;
+}
+
+export interface FmragConfig {
+  agx_url: string;
+  profile: string;
+  vlm_lifecycle: "online" | "deferred" | string;
+  stream_hz: number;
+  include_stereo: boolean;
+  sync_optimized_pose: boolean;
+}
+
+export interface FmragStreamStats {
+  streaming: boolean;
+  frames_sent: number;
+  frames_failed: number;
+  frames_skipped_stale: number;
+  poses_synced_back: number;
+  last_rtt_ms?: number | null;
+  last_sent_ms?: number | null;
+  last_error?: string | null;
+}
+
+export interface FmragRemoteHealth {
+  ok?: boolean;
+  host?: string;
+  device?: string;
+  memory?: { total_gb: number; available_gb: number; used_gb: number };
+  disk_data_avail_gb?: number;
+  vlm?: { running: boolean; provider?: string; model?: string; endpoint?: string };
+  clip_service?: { running: boolean; port?: number; model?: string; frontend?: string };
+  mapping_stack?: {
+    running: boolean;
+    mode?: string;
+    profile?: string;
+    output_dir?: string;
+    frames_ingested?: number;
+    last_frame_ms?: number | null;
+    ros_connected?: boolean;
+  };
+  rag_db?: {
+    path?: string | null;
+    exists?: boolean;
+    counts?: { floors: number; rooms: number; entities: number; events: number };
+  };
+}
+
+export interface FmragStatusSnapshot {
+  config: FmragConfig;
+  reachable: boolean;
+  probe_rtt_ms?: number | null;
+  probe_error?: string | null;
+  remote_health?: FmragRemoteHealth | null;
+  stream: FmragStreamStats;
+}
+
+export interface FmragSceneGraphPayload {
+  ok?: boolean;
+  db_path?: string | null;
+  revision?: number | null;
+  counts?: { floors: number; rooms: number; entities: number; events: number };
+  floors?: Array<{
+    floor_uid: string;
+    floor_index?: number;
+    display_floor?: number;
+    z_min?: number;
+    z_max?: number;
+  }>;
+  rooms?: Array<{
+    room_uid: string;
+    floor_uid?: string;
+    room_type?: string;
+    functions?: string[];
+    description?: string;
+    entity_count?: number;
+    centroid?: [number, number, number];
+  }>;
+  entities?: Array<{
+    entity_uid: string;
+    label: string;
+    room_uid?: string | null;
+    floor_uid?: string | null;
+    centroid?: [number, number, number];
+    visual_caption?: string | null;
+    temporal_state?: string | null;
+  }>;
+}
+
+export interface FmragQueryResponse {
+  ok?: boolean;
+  question?: string;
+  answer?: string;
+  latency_ms?: number;
+  db_path?: string;
+  grounded_targets?: Array<{
+    uid?: string;
+    label?: string;
+    floor?: string | number | null;
+    room?: string | null;
+    centroid?: [number, number, number] | null;
+    visual_caption?: string | null;
+    score?: number | null;
+  }>;
+  evidence_count?: number;
+  error?: string;
 }
 
 export async function apiRequest<T = unknown>(

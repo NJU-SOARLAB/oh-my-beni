@@ -677,8 +677,9 @@ export function buildBeniAgentTools(
         const cam = String(args.camera ?? "main");
         const purpose = args.purpose === "user_query" ? "user_query" : "navigation_check";
         const look = await body.look({ camera: cam });
-        const user = process.env.USER || os.userInfo().username || "user";
-        const outDir = path.join("/tmp", `ohmybeni-${user}`);
+        const user = process.env.USER || process.env.USERNAME || os.userInfo().username || "user";
+        const safeUser = user.replace(/[^A-Za-z0-9._-]/g, "_");
+        const outDir = path.join(os.tmpdir(), `ohmybeni-${safeUser}`);
         const attachments = runtime.getAttachments?.();
         let primaryAttachment: Record<string, unknown> | undefined;
 
@@ -1098,6 +1099,76 @@ export function buildBeniAgentTools(
           return await daemonFetchJson(daemonUrl, "/api/odom/reset", { method: "POST", body: {} });
         }
         return await daemonFetchJson(daemonUrl, "/api/odom");
+      },
+    },
+    {
+      name: "beni_spatial_query",
+      group: "sensing",
+      description:
+        "Query the AGX Orin FM-RAG-Fusion hierarchical 3D spatial memory (Floor -> Room -> Entity) with a natural-language question such as 'Where is the chair?', 'Which room is the table in?', or 'Where can I rest?'. Returns grounded room/floor names, 3D metric coordinates, and visual descriptions from mapped history.",
+      parameters: {
+        type: "object",
+        properties: {
+          question: {
+            type: "string",
+            description: "Natural-language spatial question (English or Chinese; English works best with indoor labels).",
+          },
+          floor: {
+            type: "number",
+            description: "Optional 1-based floor number constraint (e.g. 1 or 2).",
+          },
+          top_k: {
+            type: "number",
+            description: "Optional number of candidate targets to retrieve (default 5).",
+          },
+        },
+        required: ["question"],
+        additionalProperties: false,
+      },
+      timeoutMs: 95_000,
+      concurrencySafe: true,
+      async execute(args) {
+        const body: Record<string, unknown> = { question: String(args.question ?? "").trim() };
+        if (typeof args.floor === "number") body.floor = args.floor;
+        if (typeof args.top_k === "number") body.top_k = args.top_k;
+        return await daemonFetchJson(daemonUrl, "/api/fmrag/query", {
+          method: "POST",
+          body,
+          timeoutMs: 90_000,
+        });
+      },
+    },
+    {
+      name: "beni_spatial_memory",
+      group: "sensing",
+      description:
+        "Inspect the AGX Orin FM-RAG-Fusion spatial memory status and current Floor -> Room -> Entity hierarchy summary.",
+      parameters: {
+        type: "object",
+        properties: {
+          include_scene_graph: {
+            type: "boolean",
+            description: "When true (default), also fetch the current mapped floors, rooms, and entities.",
+          },
+        },
+        additionalProperties: false,
+      },
+      timeoutMs: 15_000,
+      concurrencySafe: true,
+      async execute(args) {
+        const status = await daemonFetchJson(daemonUrl, "/api/fmrag/status", { timeoutMs: 8_000 });
+        if (args.include_scene_graph === false) {
+          return status;
+        }
+        try {
+          const graph = await daemonFetchJson(daemonUrl, "/api/fmrag/scene_graph", { timeoutMs: 10_000 });
+          return { status, scene_graph: graph };
+        } catch (err) {
+          return {
+            status,
+            scene_graph_error: err instanceof Error ? err.message : String(err),
+          };
+        }
       },
     },
     {

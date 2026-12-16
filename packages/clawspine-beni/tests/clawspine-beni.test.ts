@@ -29,7 +29,11 @@ import {
 import type { BodyEvent, BodyManifest, BodyState } from "@ohmybeni/protocol-ts";
 
 function makeTempSock(): string {
-  return path.join(os.tmpdir(), `ohmybeni-ts-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}.sock`);
+  const name = `ohmybeni-ts-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\${name}`;
+  }
+  return path.join(os.tmpdir(), `${name}.sock`);
 }
 
 function startMockUdsServer(sockPath: string, opts?: { rejectHello?: boolean }) {
@@ -144,10 +148,12 @@ function startMockUdsServer(sockPath: string, opts?: { rejectHello?: boolean }) 
           new Promise<void>((res) => {
             for (const s of sockets) s.destroy();
             server.close(() => {
-              try {
-                fs.unlinkSync(sockPath);
-              } catch {
-                // ignore
+              if (!sockPath.startsWith("\\\\.\\pipe\\")) {
+                try {
+                  fs.unlinkSync(sockPath);
+                } catch {
+                  // ignore
+                }
               }
               res();
             });

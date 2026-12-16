@@ -5,6 +5,7 @@ import React, { useMemo, useState } from "react";
 import { apiRequest, type DashboardSnapshot, type Ros2StatusSnapshot, type UiRole } from "../api";
 import { Icon, Segmented, Sheet, StatusDot, toneForLevel } from "./ui";
 import { ImuFftCard } from "./ImuFftCard";
+import { SlamRecorderCard } from "./SlamRecorderCard";
 
 interface TelemetryHmsTabProps {
   snap: DashboardSnapshot;
@@ -15,6 +16,7 @@ interface TelemetryHmsTabProps {
   notify: (msg: string) => void;
   onOpenSettings?: () => void;
   onOpenRos2Settings?: () => void;
+  onOpenMapping?: () => void;
 }
 
 const DEFAULT_STAGES = ["TLS 1.3 PSK", t("信令 Zenoh", "Zenoh signaling"), t("SDP 交换", "SDP exchange"), t("WebRTC 建连", "WebRTC connection"), t("17B 会话 ID", "17-byte session ID")];
@@ -40,6 +42,7 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
   notify,
   onOpenSettings,
   onOpenRos2Settings,
+  onOpenMapping,
 }) => {
   const [connecting, setConnecting] = useState(false);
   const [ros2Busy, setRos2Busy] = useState(false);
@@ -247,6 +250,9 @@ export const TelemetryHmsTab: React.FC<TelemetryHmsTabProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Lossless SLAM & Stereo Calibration Recorder */}
+      <SlamRecorderCard snap={snap} role={role} notify={notify} onOpenMapping={onOpenMapping} />
 
       {/* Pluggable Odometry & Raw Sensors */}
       <Sheet

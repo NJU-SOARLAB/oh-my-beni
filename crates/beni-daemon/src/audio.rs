@@ -251,6 +251,18 @@ pub async fn synthesize_text_to_pcm(text: &str, cfg: &TtsConfig) -> Result<(Vec<
         }
     }
 
+    // 3b. Windows offline SAPI (`System.Speech`) -> pure-Rust WAV 48kHz mono s16le
+    #[cfg(all(target_os = "windows", feature = "desktop-tts"))]
+    if provider == "windows_sapi" || provider == "system" || provider == "auto" {
+        match synthesize_windows_sapi(clean, &cfg.macos_voice).await {
+            Ok(pcm) => return Ok((pcm, "windows-sapi".into())),
+            Err(e) if provider == "auto" || provider == "system" => {
+                warn!("Windows SAPI TTS failed, falling back: {e}")
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
     // 4. Last-resort deterministic chime tone proportional to text length (never crashes headless tests!)
     let dur = (clean.chars().count() as u32 * 90).clamp(300, 1800);
     Ok((generate_sine_tone_pcm(660.0, dur, 0.35), "tone-fallback".into()))
@@ -312,6 +324,40 @@ async fn synthesize_espeak(text: &str, language: ConversationLanguage) -> Result
         bail!("espeak-ng failed");
     }
     transcode_bytes_to_pcm48k(&output.stdout).await
+}
+
+#[cfg(all(target_os = "windows", feature = "desktop-tts"))]
+async fn synthesize_windows_sapi(text: &str, voice: &str) -> Result<Vec<i16>> {
+    let tmp = std::env::temp_dir().join(format!("ohmybeni-sapi-{}.wav", uuid::Uuid::new_v4()));
+    let script = concat!(
+        "Add-Type -AssemblyName System.Speech; ",
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
+        "$v = $env:OHMYBENI_TTS_VOICE; ",
+        "if ($v) { try { $s.SelectVoice($v) } catch {} } ",
+        "$s.SetOutputToWaveFile($env:OHMYBENI_TTS_OUT); ",
+        "$s.Speak($env:OHMYBENI_TTS_TEXT); ",
+        "$s.Dispose()"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: never flash a PowerShell console from GUI app
+    let status = cmd
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+        .env("OHMYBENI_TTS_TEXT", text)
+        .env("OHMYBENI_TTS_VOICE", voice)
+        .env("OHMYBENI_TTS_OUT", &tmp)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .context("Failed to execute Windows SAPI TTS via powershell.exe")?;
+    if !status.success() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        bail!("Windows SAPI TTS exited with failure");
+    }
+    let bytes = tokio::fs::read(&tmp).await?;
+    let _ = tokio::fs::remove_file(&tmp).await;
+    transcode_bytes_to_pcm48k(&bytes).await
 }
 
 /// Pure-Rust zero-dependency RIFF/WAVE PCM16 decoder with linear resampling (used on iOS/Android
@@ -398,7 +444,10 @@ async fn transcode_bytes_to_pcm(input: &[u8], sample_rate: u32) -> Result<Vec<u8
     #[cfg(feature = "ffmpeg-video")]
     {
         use tokio::io::AsyncWriteExt;
-        let mut child = Command::new("ffmpeg")
+        let mut cmd = Command::new("ffmpeg");
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = cmd
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -1549,7 +1598,11 @@ impl AudioEngine {
         {
             cfg.provider = "espeak".into();
         }
-        #[cfg(not(all(feature = "desktop-tts", any(target_os = "macos", target_os = "linux"))))]
+        #[cfg(all(target_os = "windows", feature = "desktop-tts"))]
+        {
+            cfg.provider = "windows_sapi".into();
+        }
+        #[cfg(not(all(feature = "desktop-tts", any(target_os = "macos", target_os = "linux", target_os = "windows"))))]
         {
             cfg.provider = "tone".into();
         }

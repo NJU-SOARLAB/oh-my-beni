@@ -8,6 +8,7 @@ use beni_daemon::{
     audio::{generate_sine_tone_pcm, AudioEngine, TtsConfig},
     core::{BeniCore, DaemonConfig},
     dsh::{DshInitialConfig, DshManager},
+    fmrag::FmragManager,
     http_api::{build_router, AppState},
     mock_robot::RunningMockRobot,
     network::{build_server_network_info, format_startup_banner},
@@ -115,8 +116,27 @@ enum Commands {
 }
 
 fn default_uds_path() -> PathBuf {
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    PathBuf::from(format!("/tmp/ohmybeni-{user}/beni.sock"))
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "user".into());
+    #[cfg(windows)]
+    {
+        let safe_user: String = user
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        PathBuf::from(format!(r"\\.\pipe\ohmybeni-{safe_user}-beni"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(format!("/tmp/ohmybeni-{user}/beni.sock"))
+    }
 }
 
 #[tokio::main]
@@ -170,6 +190,7 @@ async fn main() -> Result<()> {
             #[cfg(has_macos_cli_asr)]
             macos_cli_asr::attach(&core, omni_manager.clone()).await;
             let voiceprint_manager = VoiceprintManager::load(repo_root.join("secrets/voiceprints.json"));
+            let fmrag_manager = FmragManager::load(repo_root.join("secrets/fmrag_config.json"));
 
             let ros2_manager = Ros2Manager::load(
                 repo_root.join("secrets/ros2_config.json"),
@@ -241,6 +262,7 @@ async fn main() -> Result<()> {
                 omni: omni_manager,
                 ros2: ros2_manager,
                 voiceprint: voiceprint_manager,
+                fmrag: fmrag_manager,
             });
             let addr: SocketAddr = format!("{host}:{port}").parse()?;
             let listener = tokio::net::TcpListener::bind(addr).await?;

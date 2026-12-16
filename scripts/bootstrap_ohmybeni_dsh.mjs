@@ -50,29 +50,67 @@ export function detectDshBinary(explicit = "") {
   const candidates = [];
   if (explicit) candidates.push(explicit);
   if (process.env.OHMYBENI_DSH_BIN) candidates.push(process.env.OHMYBENI_DSH_BIN);
-  try {
-    const found = execFileSync("which", ["dsh"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (found) candidates.push(found);
-  } catch {
-    // not in PATH
-  }
-  if (process.platform === "darwin") {
+  if (process.platform === "win32") {
+    try {
+      const found = execFileSync("where", ["dsh"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      const lines = found
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      // Prefer .cmd / .exe over extensionless Unix shell shim
+      lines.sort((a, b) => {
+        const rank = (p) => (/\.(exe|cmd|bat)$/i.test(p) ? 0 : /\.ps1$/i.test(p) ? 2 : 1);
+        return rank(a) - rank(b);
+      });
+      candidates.push(...lines);
+    } catch {
+      // not in PATH
+    }
+    if (process.env.APPDATA) {
+      candidates.push(path.join(process.env.APPDATA, "npm", "dsh.cmd"));
+      candidates.push(path.join(process.env.APPDATA, "npm", "dsh.exe"));
+    }
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(
+        path.join(process.env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd"),
+        path.join(process.env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.exe"),
+      );
+    }
+  } else {
+    try {
+      const found = execFileSync("which", ["dsh"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (found) candidates.push(found);
+    } catch {
+      // not in PATH
+    }
+    if (process.platform === "darwin") {
+      candidates.push(
+        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+        path.join(os.homedir(), "Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"),
+      );
+    }
     candidates.push(
-      "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-      path.join(os.homedir(), "Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"),
+      path.join(os.homedir(), ".local/bin/dsh"),
+      "/usr/local/bin/dsh",
+      "/opt/homebrew/bin/dsh",
     );
   }
-  candidates.push(
-    path.join(os.homedir(), ".local/bin/dsh"),
-    "/usr/local/bin/dsh",
-    "/opt/homebrew/bin/dsh",
-  );
 
   for (const c of candidates) {
     if (c && fs.existsSync(c)) {
+      if (process.platform === "win32") {
+        if (!/\.ps1$/i.test(c) && fs.statSync(c).isFile()) {
+          return c;
+        }
+        continue;
+      }
       try {
         fs.accessSync(c, fs.constants.X_OK);
         return c;
@@ -84,8 +122,36 @@ export function detectDshBinary(explicit = "") {
   return null;
 }
 
+function execDshSync(dshBin, args, options = {}) {
+  const opts = { windowsHide: true, ...options };
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(dshBin)) {
+    return execFileSync("cmd.exe", ["/d", "/s", "/c", dshBin, ...args], opts);
+  }
+  return execFileSync(dshBin, args, opts);
+}
+
+function ensureWindowsWorkspaceJunctions(profileDir, pkgMap) {
+  if (process.platform !== "win32") return;
+  for (const [pkgName, expectedDir] of pkgMap) {
+    const installedDir = path.join(profileDir, "node_modules", ...pkgName.split("/"));
+    let valid = false;
+    try {
+      valid =
+        fs.existsSync(path.join(installedDir, "package.json")) &&
+        fs.realpathSync(installedDir).toLowerCase() === fs.realpathSync(expectedDir).toLowerCase();
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      fs.mkdirSync(path.dirname(installedDir), { recursive: true });
+      fs.rmSync(installedDir, { recursive: true, force: true });
+      fs.symlinkSync(expectedDir, installedDir, "junction");
+    }
+  }
+}
+
 function getDshVersion(dshBin) {
-  return execFileSync(dshBin, ["--version"], {
+  return execDshSync(dshBin, ["--version"], {
     encoding: "utf8",
     timeout: 15_000,
     stdio: ["ignore", "pipe", "pipe"],
@@ -130,7 +196,11 @@ function profileAlreadyLinked(manifestPath, pkgMap) {
     for (const [pkgName, expectedDir] of pkgMap) {
       const installedDir = path.join(profileDir, "node_modules", ...pkgName.split("/"));
       if (!fs.existsSync(path.join(installedDir, "package.json"))) return false;
-      if (fs.realpathSync(installedDir) !== fs.realpathSync(expectedDir)) return false;
+      const a = fs.realpathSync(installedDir);
+      const b = fs.realpathSync(expectedDir);
+      if (process.platform === "win32" ? a.toLowerCase() !== b.toLowerCase() : a !== b) {
+        return false;
+      }
     }
     return true;
   } catch {
@@ -265,7 +335,7 @@ function main() {
 
   // Step 1: Initialize profile from shipped `web` template if missing
   if (!fs.existsSync(manifestPath)) {
-    execFileSync(dshBin, ["--profile", opts.profile, "--from-default-profile", "web", "--dump-config"], {
+    execDshSync(dshBin, ["--profile", opts.profile, "--from-default-profile", "web", "--dump-config"], {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 30_000,
@@ -274,23 +344,44 @@ function main() {
 
   // Step 2: Install / link workspace packages if needed
   if (opts.force || !profileAlreadyLinked(manifestPath, pkgMap)) {
-    execFileSync(
-      dshBin,
-      ["plugin", "--profile", opts.profile, "add", protocolDir, pluginDir, themeDir],
-      {
-        cwd: repoRoot,
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 90_000,
-      },
-    );
+    try {
+      execDshSync(
+        dshBin,
+        ["plugin", "--profile", opts.profile, "add", protocolDir, pluginDir, themeDir],
+        {
+          cwd: repoRoot,
+          stdio: ["ignore", "pipe", "pipe"],
+          timeout: 90_000,
+        },
+      );
+    } catch (err) {
+      if (process.platform !== "win32") throw err;
+      // On Windows across drives (e.g. C:\Users\...\.dsh -> D:\...), pnpm inside `dsh plugin add`
+      // can emit broken relative symlinks before reconcile(). Repair them with directory junctions
+      // and ensure manifest entries exist, then let Step 4's `--dump-config` validate strictly.
+      if (fs.existsSync(manifestPath)) {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        manifest.dependencies = manifest.dependencies || {};
+        for (const [pkgName, expectedDir] of pkgMap) {
+          manifest.dependencies[pkgName] = `link:${expectedDir.replaceAll("\\", "/")}`;
+        }
+        const tmp = `${manifestPath}.ohmybeni-${process.pid}.tmp`;
+        fs.writeFileSync(tmp, `${JSON.stringify(manifest, null, 2)}\n`);
+        fs.renameSync(tmp, manifestPath);
+      }
+      ensureWindowsWorkspaceJunctions(profileDir, pkgMap);
+    }
   }
+
+  // Step 2b: Repair cross-drive Windows symlinks (e.g. C:\Users\...\.dsh -> D:\workspace\...) via junctions
+  ensureWindowsWorkspaceJunctions(profileDir, pkgMap);
 
   // Step 3: Ensure bundle ordering & default Beni preset + Qwen Omni first model in dedicated profile
   ensureWebSurfaceAndBundleOrder(manifestPath);
   ensureOhmybeniProfilePatch(profileDir, opts.profile);
 
   // Step 4: Validate composed config via `dsh --profile <profile> --dump-config`
-  const dumped = execFileSync(dshBin, ["--profile", opts.profile, "--dump-config"], {
+  const dumped = execDshSync(dshBin, ["--profile", opts.profile, "--dump-config"], {
     cwd: repoRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],

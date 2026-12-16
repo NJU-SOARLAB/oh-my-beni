@@ -8,7 +8,9 @@ use crate::audio::{
     encode_pcm16_wav, encode_pcm24k_le_wav, transcode_bytes_to_pcm16k, SystemTtsVoiceInfo,
 };
 use crate::core::BeniCore;
+use crate::coverage_mapper::MappingConfigPatch;
 use crate::dsh::{DshConfigPatch, DshManager, StartDshRequest};
+use crate::fmrag::{FmragConfigPatch, FmragManager};
 use crate::gatekeeper::{
     is_robot_directed, voice_reply_language, GatekeeperAction, GatekeeperDecision, GatekeeperDecisionRecord,
     GatekeeperEvalInput, GatekeeperMainTurn,
@@ -18,6 +20,7 @@ use crate::omni_realtime::{
     match_wake_word, OmniConfigPatch, OmniRealtimeManager, SynthesizedTts, WakeMatch,
 };
 use crate::ros2::{Ros2ConfigPatch, Ros2Manager};
+use crate::slam_recorder::SlamRecordStartRequest;
 use crate::voiceprint::{
     SpeakerMatchInfo, VoiceprintConfigPatch, VoiceprintManager,
 };
@@ -26,9 +29,10 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State,
+        ConnectInfo, DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, Request as AxumRequest, State,
     },
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
@@ -52,6 +56,7 @@ pub struct AppState {
     pub omni: Arc<OmniRealtimeManager>,
     pub ros2: Arc<Ros2Manager>,
     pub voiceprint: Arc<VoiceprintManager>,
+    pub fmrag: Arc<FmragManager>,
 }
 
 /// Loopback LLM proxy routes carry multimodal chat histories (inline base64 `beni_look` JPEGs),
@@ -140,6 +145,22 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/g7/calibrate", post(post_g7_calibrate))
         .route("/api/g9/led-walk", post(post_g9_led_walk))
         .route("/api/capture/toggle", post(post_capture_toggle))
+        .route("/api/slam/status", get(get_slam_status))
+        .route("/api/slam/start", post(post_slam_start))
+        .route("/api/slam/stop", post(post_slam_stop))
+        .route("/api/slam/recordings", get(get_slam_recordings))
+        .route(
+            "/api/slam/recordings/{id}/file/{filename}",
+            get(get_slam_recording_file),
+        )
+        .route("/api/mapping/state", get(get_mapping_state))
+        .route("/api/mapping/config", post(post_mapping_config))
+        .route("/api/mapping/reset", post(post_mapping_reset))
+        .route(
+            "/api/mapping/load-recording",
+            post(post_mapping_load_recording),
+        )
+        .route("/api/mapping/scan-sweep", post(post_mapping_scan_sweep))
         .route("/api/odom", get(get_odom))
         .route("/api/odom/reset", post(post_odom_reset))
         .route("/api/odom/config", post(post_odom_config))
@@ -179,12 +200,27 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/ros2/config", post(post_ros2_config))
         .route("/api/ros2/start", post(post_ros2_start))
         .route("/api/ros2/stop", post(post_ros2_stop))
+        .route("/api/fmrag/status", get(get_fmrag_status))
+        .route("/api/fmrag/config", post(post_fmrag_config))
+        .route("/api/fmrag/stack/start", post(post_fmrag_stack_start))
+        .route("/api/fmrag/stack/stop", post(post_fmrag_stack_stop))
+        .route("/api/fmrag/stream/start", post(post_fmrag_stream_start))
+        .route("/api/fmrag/stream/stop", post(post_fmrag_stream_stop))
+        .route("/api/fmrag/scene_graph", get(get_fmrag_scene_graph))
+        .route("/api/fmrag/snapshot", get(get_fmrag_snapshot))
+        .route("/api/fmrag/query", post(post_fmrag_query))
+        .route("/api/fmrag/replay", post(post_fmrag_replay))
+        .route("/api/fmrag/replay/datasets", get(get_fmrag_replay_datasets))
+        .route("/api/fmrag/replay/control", post(post_fmrag_replay_control))
+        .route("/api/fmrag/live_frame.jpg", get(get_fmrag_live_frame_jpg))
+        .route("/api/fmrag/live_video.mjpeg", get(get_fmrag_live_video_mjpeg))
         .route("/ws", get(ws_handler))
         .with_state(state);
 
     let router = if let Some(dir) = static_dir.filter(|d| d.exists()) {
         let index = dir.join("index.html");
         api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+            .layer(middleware::from_fn(no_cache_html))
     } else {
         api
     };
@@ -2734,6 +2770,162 @@ async fn post_capture_toggle(
     Ok(Json(json!({ "ok": true, "path": path })))
 }
 
+async fn get_slam_status(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "ok": true, "data": st.core.slam_recorder_status() }))
+}
+
+async fn post_slam_start(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<SlamRecordStartRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (status, preview_result, preview_warning) = st
+        .core
+        .start_slam_recording(body)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": status,
+        "preview_result": preview_result,
+        "preview_warning": preview_warning,
+    })))
+}
+
+async fn post_slam_stop(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let status = st
+        .core
+        .stop_slam_recording()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "ok": true, "data": status })))
+}
+
+async fn get_slam_recordings(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let items = st
+        .core
+        .list_slam_recordings()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "ok": true,
+        "record_root": st.core.slam_recorder.record_root().to_string_lossy(),
+        "data": items,
+    })))
+}
+
+async fn get_slam_recording_file(
+    State(st): State<Arc<AppState>>,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let path = st
+        .core
+        .slam_recorder
+        .resolve_recording_file(&id, &filename)
+        .map_err(|e| api_err(StatusCode::NOT_FOUND, e))?;
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| api_err(StatusCode::NOT_FOUND, e))?;
+    let stream = futures_util::stream::try_unfold(file, |mut f| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            Ok::<_, std::io::Error>(None)
+        } else {
+            buf.truncate(n);
+            Ok(Some((Bytes::from(buf), f)))
+        }
+    });
+    let content_type = if filename.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if filename.ends_with(".jsonl") {
+        "application/x-ndjson; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    let disp = format!("attachment; filename=\"{filename}\"");
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_DISPOSITION, disp)
+        .body(Body::from_stream(stream))
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct MappingStateQuery {
+    max_cells: Option<usize>,
+    max_voxels: Option<usize>,
+}
+
+async fn get_mapping_state(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<MappingStateQuery>,
+) -> Json<Value> {
+    let max_cells = q.max_cells.unwrap_or(6_000).clamp(256, 30_000);
+    let max_voxels = q.max_voxels.unwrap_or(10_000).clamp(256, 40_000);
+    let state = st.core.mapping_state(max_cells, max_voxels);
+    Json(json!({ "ok": true, "data": state }))
+}
+
+async fn post_mapping_config(
+    State(st): State<Arc<AppState>>,
+    Json(patch): Json<MappingConfigPatch>,
+) -> Json<Value> {
+    let cfg = st.core.update_mapping_config(patch);
+    Json(json!({
+        "ok": true,
+        "data": cfg,
+        "summary": st.core.coverage_mapper.summary(),
+    }))
+}
+
+async fn post_mapping_reset(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let summary = st.core.reset_mapping();
+    Json(json!({ "ok": true, "data": summary }))
+}
+
+#[derive(Deserialize)]
+struct MappingLoadRecordingReq {
+    id: String,
+}
+
+async fn post_mapping_load_recording(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<MappingLoadRecordingReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let summary = st
+        .core
+        .load_mapping_from_recording(body.id.trim())
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": summary })))
+}
+
+#[derive(Deserialize, Default)]
+struct MappingScanSweepReq {
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn post_mapping_scan_sweep(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<MappingScanSweepReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mode = body.mode.as_deref().unwrap_or("gimbal");
+    let res = st
+        .core
+        .run_scan_sweep(mode)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
 #[derive(Deserialize)]
 struct SnapshotQuery {
     camera: Option<String>,
@@ -3709,6 +3901,211 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
                 }
             }
         }
+    }
+}
+
+async fn get_fmrag_status(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let status = st.fmrag.status().await;
+    Json(json!({ "ok": true, "data": status }))
+}
+
+async fn post_fmrag_config(
+    State(st): State<Arc<AppState>>,
+    Json(patch): Json<FmragConfigPatch>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let cfg = st
+        .fmrag
+        .update_config(patch)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let status = st.fmrag.status().await;
+    Ok(Json(json!({ "ok": true, "data": cfg, "status": status })))
+}
+
+async fn post_fmrag_stack_start(
+    State(st): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let cfg = st.fmrag.get_config().await;
+    let mut req_body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    if let Some(obj) = req_body.as_object_mut() {
+        obj.entry("profile".to_string())
+            .or_insert_with(|| json!(cfg.profile));
+        obj.entry("vlm_lifecycle".to_string())
+            .or_insert_with(|| json!(cfg.vlm_lifecycle));
+    }
+    let res = st
+        .fmrag
+        .proxy_post("/api/stack/start", req_body, 120)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn post_fmrag_stack_stop(
+    State(st): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _ = st.fmrag.stop_streaming().await;
+    let req_body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let res = st
+        .fmrag
+        .proxy_post("/api/stack/stop", req_body, 240)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn post_fmrag_stream_start(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let stats = st
+        .fmrag
+        .start_streaming(st.core.clone())
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": stats })))
+}
+
+async fn post_fmrag_stream_stop(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let stats = st.fmrag.stop_streaming().await;
+    Json(json!({ "ok": true, "data": stats }))
+}
+
+async fn get_fmrag_scene_graph(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let res = st
+        .fmrag
+        .proxy_get("/api/scene_graph", 15)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn post_fmrag_query(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let res = st
+        .fmrag
+        .proxy_post("/api/query", body, 120)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn post_fmrag_replay(
+    State(st): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let req_body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let res = st
+        .fmrag
+        .proxy_post("/api/ingest/replay_dataset", req_body, 120)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn get_fmrag_replay_datasets(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let res = st
+        .fmrag
+        .proxy_get("/api/replay/datasets", 10)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn post_fmrag_replay_control(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let res = st
+        .fmrag
+        .proxy_post("/api/replay/control", body, 15)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn no_cache_html(req: AxumRequest, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let is_html = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.contains("text/html"))
+        .unwrap_or(false);
+    if is_html {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        );
+        resp.headers_mut()
+            .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
+    resp
+}
+
+async fn get_fmrag_snapshot(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let inc = q
+        .get("include_surfels")
+        .map(String::as_str)
+        .unwrap_or("true");
+    let path = format!("/api/live/snapshot?include_surfels={inc}");
+    let res = st
+        .fmrag
+        .proxy_get(&path, 20)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
+}
+
+async fn get_fmrag_live_frame_jpg(State(st): State<Arc<AppState>>) -> Response {
+    match st.fmrag.proxy_get_bytes("/api/live/frame.jpg", 4).await {
+        Ok((bytes, ct)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, ct),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn get_fmrag_live_video_mjpeg(State(st): State<Arc<AppState>>) -> Response {
+    match st.fmrag.proxy_get_stream("/api/live/video.mjpeg").await {
+        Ok(resp) => {
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("multipart/x-mixed-replace; boundary=fmragframe")
+                .to_string();
+            let stream = futures_util::stream::unfold(resp, |mut r| async move {
+                match r.chunk().await {
+                    Ok(Some(chunk)) => Some((Ok::<Bytes, std::io::Error>(chunk), r)),
+                    _ => None,
+                }
+            });
+            let body = Body::from_stream(stream);
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, ct)
+                .header(header::CACHE_CONTROL, "no-store, no-cache")
+                .body(body)
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

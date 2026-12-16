@@ -465,9 +465,144 @@ pub fn topic_catalog(namespace: &str, publish_camera: bool, publish_stereo_camer
     rows
 }
 
+/// Create a ROS 2 DDS `Context` that works reliably even on Windows hosts with
+/// disconnected/virtual/Fake-IP TUN adapters where default `rustdds` multicast
+/// binding hits `WSAEADDRNOTAVAIL` (Os error 10049).
+pub fn create_ros2_context(domain_id: u16) -> Result<Context> {
+    match Context::with_options(ContextOptions::new().domain_id(domain_id)) {
+        Ok(ctx) => Ok(ctx),
+        Err(initial_err) => {
+            let bindable = discover_bindable_dds_ipv4s();
+            warn!(
+                domain_id,
+                ?bindable,
+                err = ?initial_err,
+                "Default ROS 2 DDS context failed; retrying with filtered bindable IPv4 interfaces"
+            );
+            if !bindable.is_empty() {
+                if let Ok(dp) = rustdds::DomainParticipantBuilder::new(domain_id)
+                    .with_only_networks(bindable.iter().copied())
+                    .build()
+                {
+                    if let Ok(ctx) = Context::from_domain_participant(dp) {
+                        return Ok(ctx);
+                    }
+                }
+            }
+            let dp = rustdds::DomainParticipantBuilder::new(domain_id)
+                .with_only_networks([std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+                .build()
+                .map_err(|e| {
+                    anyhow!(
+                        "Failed to create ROS 2 DDS context (domain={domain_id}): initial={initial_err:?}, loopback_fallback={e:?}"
+                    )
+                })?;
+            Context::from_domain_participant(dp).map_err(|e| {
+                anyhow!("Failed to wrap ROS 2 DDS participant (domain={domain_id}): {e:?}")
+            })
+        }
+    }
+}
+
+fn is_bindable_multicast_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let Ok(sock) = std::net::UdpSocket::bind((ip, 0)) else {
+        return false;
+    };
+    sock.set_multicast_loop_v4(true).is_ok()
+}
+
+fn discover_bindable_dds_ipv4s() -> Vec<std::net::IpAddr> {
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+
+    let mut candidates: Vec<Ipv4Addr> = Vec::new();
+    let is_rfc1918 = |ip: Ipv4Addr| {
+        let [a, b, _, _] = ip.octets();
+        a == 10 || (a == 192 && b == 168) || (a == 172 && (16..=31).contains(&b))
+    };
+    let mut push_unique = |ip: Ipv4Addr, allow_non_rfc1918: bool| {
+        let [a, b, _, _] = ip.octets();
+        let is_proxy_fake_ip = a == 198 && (b == 18 || b == 19);
+        let is_cgnat = a == 100 && (64..=127).contains(&b);
+        if ip.is_unspecified()
+            || ip.is_link_local()
+            || ip.is_multicast()
+            || ip.is_broadcast()
+            || is_proxy_fake_ip
+            || is_cgnat
+        {
+            return;
+        }
+        if !allow_non_rfc1918 && !ip.is_loopback() && !is_rfc1918(ip) {
+            return;
+        }
+        if !candidates.contains(&ip) && is_bindable_multicast_ipv4(ip) {
+            candidates.push(ip);
+        }
+    };
+
+    for target in ["192.168.1.1:80", "10.0.0.1:80", "1.1.1.1:80"] {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(target).is_ok() {
+                if let Ok(addr) = sock.local_addr() {
+                    if let IpAddr::V4(ip) = addr.ip() {
+                        push_unique(ip, false);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("ipconfig");
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let mut current_virtual = false;
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if !line.starts_with(' ') && !line.starts_with('\t') && trimmed.ends_with(':') {
+                        let lower = trimmed.to_ascii_lowercase();
+                        current_virtual = lower.contains("vpn")
+                            || lower.contains("radmin")
+                            || lower.contains("tailscale")
+                            || lower.contains("mihomo")
+                            || lower.contains("clash")
+                            || lower.contains("vethernet")
+                            || lower.contains("wsl")
+                            || lower.contains("hyper-v")
+                            || lower.contains("vmware")
+                            || lower.contains("virtualbox")
+                            || lower.contains("wintun");
+                        continue;
+                    }
+                    if !current_virtual && trimmed.contains("IPv4") {
+                        if let Some((_, rhs)) = trimmed.split_once(':') {
+                            let token = rhs
+                                .trim()
+                                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                                .next()
+                                .unwrap_or("");
+                            if let Ok(ip) = token.parse::<Ipv4Addr>() {
+                                push_unique(ip, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    push_unique(Ipv4Addr::LOCALHOST, true);
+    candidates.into_iter().map(IpAddr::V4).collect()
+}
+
 pub async fn start_bridge(cfg: BridgeConfig) -> Result<RunningRos2Bridge> {
-    let context = Context::with_options(ContextOptions::new().domain_id(cfg.domain_id))
-        .map_err(|e| anyhow!("Failed to create ROS 2 DDS context (domain={}): {e:?}", cfg.domain_id))?;
+    let context = create_ros2_context(cfg.domain_id)?;
 
     let topic_ns_str = normalize_namespace(&cfg.namespace);
     let topic_ns = topic_ns_str.as_str();
