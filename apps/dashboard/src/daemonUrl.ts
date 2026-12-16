@@ -7,10 +7,15 @@ export function getDaemonBaseUrl(): string {
     if (q !== null) {
       return q.replace(/\/+$/, "");
     }
-    // Native iOS/macOS/Android shells always serve Dashboard directly from their own embedded daemon.
+    // Native iOS/macOS/Android/Windows shells always serve Dashboard directly from their own embedded daemon.
     // Ignoring stale localStorage URLs prevents accidental cross-port failures or demoMode fallback.
     const nativePlatform = window.__OHMYBENI_NATIVE__?.platform;
-    if (nativePlatform === "ios" || nativePlatform === "macos" || nativePlatform === "android") {
+    if (
+      nativePlatform === "ios" ||
+      nativePlatform === "macos" ||
+      nativePlatform === "android" ||
+      nativePlatform === "windows"
+    ) {
       return "";
     }
     const saved = window.localStorage.getItem(DAEMON_STORAGE_KEY);

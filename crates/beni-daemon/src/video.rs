@@ -199,7 +199,10 @@ impl TrackDecoder {
     #[cfg(feature = "ffmpeg-video")]
     fn spawn_ffmpeg(&self, qv: u8) -> std::io::Result<mpsc::Sender<Vec<u8>>> {
         let qv_str = qv.clamp(2, 10).to_string();
-        let mut child = Command::new("ffmpeg")
+        let mut cmd = Command::new("ffmpeg");
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = cmd
             .args([
                 "-hide_banner",
                 "-loglevel",

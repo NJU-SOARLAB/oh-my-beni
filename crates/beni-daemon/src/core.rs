@@ -292,6 +292,11 @@ impl DaemonConfig {
             .and_then(|v| v.get("robot_name").and_then(Value::as_str))
             .map(normalize_robot_name)
             .unwrap_or_else(|| DEFAULT_ROBOT_NAME.to_string());
+        let record_dir = std::env::var("BENI_RECORD_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("captures"));
         Self {
             companion_mode: true,
             enable_stereo,
@@ -302,7 +307,7 @@ impl DaemonConfig {
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
-            record_dir: data_dir.join("captures"),
+            record_dir,
             tts: TtsConfig::default(),
             asr_url: std::env::var("BENI_ASR_URL").ok(),
             asr_api_key: std::env::var("BENI_ASR_API_KEY")
@@ -379,6 +384,11 @@ impl Default for DaemonConfig {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("SOUL.md"));
+        let record_dir = std::env::var("BENI_RECORD_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("captures"));
         Self {
             companion_mode: true,
             enable_stereo,
@@ -389,7 +399,7 @@ impl Default for DaemonConfig {
             roll_neutral: DEFAULT_ROLL_NEUTRAL,
             height_neutral: DEFAULT_HEIGHT_NEUTRAL,
             zigzag_robot_status: true,
-            record_dir: PathBuf::from("captures"),
+            record_dir,
             tts: TtsConfig::default(),
             asr_url: std::env::var("BENI_ASR_URL").ok(),
             asr_api_key: std::env::var("BENI_ASR_API_KEY")
@@ -2635,7 +2645,7 @@ impl BeniCore {
                     Some(r) => r,
                     None => {
                         let local_provider = match effective_provider.as_str() {
-                            "macos_say" | "http" | "tone" | "espeak" => Some(effective_provider.as_str()),
+                            "macos_say" | "windows_sapi" | "http" | "tone" | "espeak" => Some(effective_provider.as_str()),
                             "auto" => None,
                             _ => Some("system"),
                         };

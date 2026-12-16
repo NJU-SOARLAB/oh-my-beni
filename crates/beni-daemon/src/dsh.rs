@@ -453,6 +453,10 @@ impl DshManager {
             if let Some(pid) = pgid {
                 signal_process_group(pid, "-TERM").await;
             }
+            #[cfg(windows)]
+            if let Some(pid) = c.id() {
+                kill_windows_process_tree(pid).await;
+            }
             if tokio::time::timeout(Duration::from_secs(2), c.wait())
                 .await
                 .is_err()
@@ -471,7 +475,12 @@ impl DshManager {
     async fn stop_child_only(&self) {}
 
     #[cfg(feature = "desktop-dsh")]
-    async fn reclaim_stale_dsh_on_port(&self, profile: &str, port: u16, generation: u64) -> Result<()> {
+    async fn reclaim_stale_dsh_on_port(
+        &self,
+        #[cfg_attr(not(unix), allow(unused_variables))] profile: &str,
+        port: u16,
+        #[cfg_attr(not(unix), allow(unused_variables))] generation: u64,
+    ) -> Result<()> {
         if !is_loopback_port_in_use(port).await {
             return Ok(());
         }
@@ -670,7 +679,10 @@ impl DshManager {
         let should_bootstrap = req.bootstrap.unwrap_or_else(|| profile.starts_with("ohmybeni"));
         let bootstrap_script = repo_root.join("scripts/bootstrap_ohmybeni_dsh.mjs");
         if should_bootstrap && bootstrap_script.exists() {
-            let output = Command::new("node")
+            let mut boot_cmd = Command::new("node");
+            #[cfg(windows)]
+            boot_cmd.creation_flags(0x0800_0000);
+            let output = boot_cmd
                 .arg(&bootstrap_script)
                 .arg("--profile")
                 .arg(&profile)
@@ -719,9 +731,11 @@ impl DshManager {
 
         // Spawn managed `dsh --profile <profile> --no-open --port <port>` in its own process group
         // so shutdown/restart cleanly terminates both the CLI wrapper and DeepSeek Harness child.
-        let mut cmd = Command::new(&dsh_bin);
+        let mut cmd = build_dsh_tokio_command(&dsh_bin);
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: never pop a black console window from GUI app
         cmd.arg("--profile")
             .arg(&profile)
             .arg("--no-open")
@@ -876,8 +890,9 @@ impl DshManager {
             });
         }
 
-        // Wait up to 20s for DSH to emit its authenticated Web URL (or fail fast)
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // Wait up to 35s on Windows (20s elsewhere) for DSH to emit its authenticated Web URL
+        let wait_secs = if cfg!(windows) { 35 } else { 20 };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
         loop {
             {
                 let st = self.inner.read().await;
@@ -926,7 +941,7 @@ async fn is_loopback_port_in_use(port: u16) -> bool {
     )
 }
 
-#[cfg(feature = "desktop-dsh")]
+#[cfg(all(unix, feature = "desktop-dsh"))]
 async fn wait_loopback_port_free(port: u16, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
@@ -1023,6 +1038,88 @@ async fn read_process_cmdline(pid: u32) -> Option<String> {
     }
 }
 
+#[cfg(all(windows, feature = "desktop-dsh"))]
+async fn kill_windows_process_tree(pid: u32) {
+    let mut cmd = Command::new("taskkill");
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let _ = cmd
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+#[cfg(feature = "desktop-dsh")]
+fn is_windows_batch_script(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+#[cfg(all(windows, feature = "desktop-dsh"))]
+fn resolve_npm_dsh_js_entry(bin: &Path) -> Option<PathBuf> {
+    if !is_windows_batch_script(bin) {
+        return None;
+    }
+    let dir = bin.parent()?;
+    let entry = dir.join("node_modules\\@deepseek-ai\\dsh\\lib\\bin.js");
+    if entry.is_file() {
+        Some(entry)
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "desktop-dsh")]
+fn build_dsh_tokio_command(bin: &Path) -> Command {
+    #[cfg(windows)]
+    if let Some(js_entry) = resolve_npm_dsh_js_entry(bin) {
+        let mut cmd = Command::new("node");
+        cmd.creation_flags(0x0800_0000);
+        cmd.arg(js_entry);
+        return cmd;
+    }
+    #[cfg(windows)]
+    if is_windows_batch_script(bin) {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.creation_flags(0x0800_0000);
+        cmd.args(["/d", "/s", "/c"]).arg(bin);
+        return cmd;
+    }
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+#[cfg(feature = "desktop-dsh")]
+fn build_dsh_std_command(bin: &Path) -> std::process::Command {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+    #[cfg(windows)]
+    if let Some(js_entry) = resolve_npm_dsh_js_entry(bin) {
+        let mut cmd = std::process::Command::new("node");
+        cmd.creation_flags(0x0800_0000);
+        cmd.arg(js_entry);
+        return cmd;
+    }
+    #[cfg(windows)]
+    if is_windows_batch_script(bin) {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.creation_flags(0x0800_0000);
+        cmd.args(["/d", "/s", "/c"]).arg(bin);
+        return cmd;
+    }
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
 pub fn is_matching_managed_dsh_cmdline(cmdline: &str, profile: &str, port: u16) -> bool {
     let trimmed = cmdline.trim();
     if trimmed.is_empty() || profile.is_empty() || port == 0 {
@@ -1030,7 +1127,11 @@ pub fn is_matching_managed_dsh_cmdline(cmdline: &str, profile: &str, port: u16) 
     }
     let looks_like_dsh = trimmed.contains("DeepSeek Harness")
         || trimmed.contains("dsh-desktop-host")
+        || trimmed.contains("@deepseek-ai\\dsh")
+        || trimmed.contains("@deepseek-ai/dsh")
         || trimmed.contains("/dsh ")
+        || trimmed.contains("\\dsh ")
+        || trimmed.contains("\\dsh.cmd")
         || trimmed.starts_with("dsh ");
     if !looks_like_dsh {
         return false;
@@ -1084,6 +1185,16 @@ fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
+    #[cfg(windows)]
+    {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
+        {
+            return false;
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1103,43 +1214,99 @@ pub fn detect_dsh_binary() -> Option<PathBuf> {
         }
     }
 
-    if let Ok(out) = std::process::Command::new("which")
-        .arg("dsh")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
+    #[cfg(windows)]
     {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                let p = PathBuf::from(s);
-                if is_executable(&p) {
-                    return Some(p);
+        use std::os::windows::process::CommandExt;
+        let mut where_cmd = std::process::Command::new("where");
+        where_cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Ok(out) = where_cmd
+            .arg("dsh")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let mut found: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| PathBuf::from(l.trim()))
+                    .filter(|p| is_executable(p))
+                    .collect();
+                found.sort_by_key(|p| {
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    match ext.as_str() {
+                        "exe" => 0,
+                        "cmd" | "bat" => 1,
+                        _ => 2,
+                    }
+                });
+                if let Some(best) = found.into_iter().next() {
+                    return Some(best);
                 }
             }
         }
-    }
-
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        candidates.push(PathBuf::from(
-            "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-        ));
-        if let Ok(home) = std::env::var("HOME") {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(&appdata).join("npm\\dsh.cmd"));
+            candidates.push(PathBuf::from(&appdata).join("npm\\dsh.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(
-                PathBuf::from(&home)
-                    .join("Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"),
+                PathBuf::from(&local)
+                    .join("Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd"),
+            );
+            candidates.push(
+                PathBuf::from(&local)
+                    .join("Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.exe"),
             );
         }
+        return candidates.into_iter().find(|p| is_executable(p));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(&home).join(".local/bin/dsh"));
-    }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/dsh"));
-    candidates.push(PathBuf::from("/usr/local/bin/dsh"));
 
-    candidates.into_iter().find(|p| is_executable(p))
+    #[cfg(not(windows))]
+    {
+        if let Ok(out) = std::process::Command::new("which")
+            .arg("dsh")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    let p = PathBuf::from(s);
+                    if is_executable(&p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            candidates.push(PathBuf::from(
+                "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+            ));
+            if let Ok(home) = std::env::var("HOME") {
+                candidates.push(
+                    PathBuf::from(&home)
+                        .join("Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"),
+                );
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(PathBuf::from(&home).join(".local/bin/dsh"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin/dsh"));
+        candidates.push(PathBuf::from("/usr/local/bin/dsh"));
+
+        candidates.into_iter().find(|p| is_executable(p))
+    }
 }
 
 #[cfg(not(feature = "desktop-dsh"))]
@@ -1149,7 +1316,7 @@ pub fn detect_dsh_binary() -> Option<PathBuf> {
 
 #[cfg(feature = "desktop-dsh")]
 fn probe_dsh_version(bin: &Path) -> Option<String> {
-    let out = std::process::Command::new(bin)
+    let out = build_dsh_std_command(bin)
         .arg("--version")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

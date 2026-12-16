@@ -14,11 +14,89 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
+
+/// Deterministically map any path into a valid Windows Named Pipe path (`\\.\pipe\...`).
+/// Matches TypeScript `normalizeIpcPath()` in `@ohmybeni/clawspine-beni`.
+pub fn normalize_windows_pipe_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(r"\\.\pipe\")
+        || lower.starts_with("//./pipe/")
+        || lower.starts_with(r"\\.\pipe/")
+        || lower.starts_with(r"//./pipe\")
+    {
+        let rest = trimmed[9..].replace('/', "\\");
+        return format!(r"\\.\pipe\{rest}");
+    }
+    let without_drive = if trimmed.len() >= 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+    {
+        &trimmed[2..]
+    } else {
+        trimmed
+    };
+    let stripped = without_drive.trim_start_matches(['/', '\\']);
+    let mut slug: String = stripped
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.len() > 120 {
+        slug.truncate(120);
+    }
+    if slug.is_empty() {
+        slug.push_str("beni");
+    }
+    format!(r"\\.\pipe\{slug}")
+}
+
+#[cfg(unix)]
+pub type IpcClientStream = UnixStream;
+
+#[cfg(windows)]
+pub type IpcClientStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Connect an IPC client stream (Unix Domain Socket on Unix, Named Pipe on Windows).
+pub async fn connect_ipc_client(path: &Path) -> std::io::Result<IpcClientStream> {
+    #[cfg(unix)]
+    {
+        UnixStream::connect(path).await
+    }
+    #[cfg(windows)]
+    {
+        use std::time::{Duration, Instant};
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        let pipe_name = normalize_windows_pipe_path(path);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match ClientOptions::new().open(&pipe_name) {
+                Ok(client) => return Ok(client),
+                Err(e) if e.raw_os_error() == Some(231) && Instant::now() < deadline => {
+                    // ERROR_PIPE_BUSY: server is spinning up the next pipe instance
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct RpcRequest {
@@ -36,47 +114,102 @@ pub struct RunningUdsServer {
 impl RunningUdsServer {
     pub async fn start(core: Arc<BeniCore>, socket_path: impl AsRef<Path>) -> Result<Self> {
         let path = socket_path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .with_context(|| format!("Failed to create UDS dir {}", parent.display()))?;
-        }
-        let _ = tokio::fs::remove_file(&path).await;
-        let listener = UnixListener::bind(&path)
-            .with_context(|| format!("Failed to bind BodyProtocol 2.1 UDS at {}", path.display()))?;
-        info!("ClawSpine BodyProtocol 2.1 UDS listening at {}", path.display());
 
-        let task = tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    Ok((stream, _)) => {
-                        let c = core.clone();
-                        tokio::spawn(async move {
-                            handle_uds_client(c, stream).await;
-                        });
-                    }
-                    Err(e) => {
-                        warn!("UDS accept error: {e}");
-                        break;
+        #[cfg(unix)]
+        {
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .with_context(|| format!("Failed to create UDS dir {}", parent.display()))?;
+            }
+            let _ = tokio::fs::remove_file(&path).await;
+            let listener = UnixListener::bind(&path)
+                .with_context(|| format!("Failed to bind BodyProtocol 2.1 UDS at {}", path.display()))?;
+            info!("ClawSpine BodyProtocol 2.1 UDS listening at {}", path.display());
+
+            let task = tokio::spawn(async move {
+                loop {
+                    match listener.accept().await {
+                        Ok((stream, _)) => {
+                            let c = core.clone();
+                            tokio::spawn(async move {
+                                handle_ipc_client(c, stream).await;
+                            });
+                        }
+                        Err(e) => {
+                            warn!("UDS accept error: {e}");
+                            break;
+                        }
                     }
                 }
-            }
-        });
+            });
 
-        Ok(Self {
-            socket_path: path,
-            task,
-        })
+            Ok(Self {
+                socket_path: path,
+                task,
+            })
+        }
+
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+
+            let pipe_name = normalize_windows_pipe_path(&path);
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&pipe_name)
+                .with_context(|| {
+                    format!("Failed to bind BodyProtocol 2.1 Named Pipe at {pipe_name}")
+                })?;
+            info!("ClawSpine BodyProtocol 2.1 Named Pipe listening at {pipe_name}");
+
+            let pipe_for_loop = pipe_name.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    match server.connect().await {
+                        Ok(()) => {
+                            let connected = server;
+                            let c = core.clone();
+                            tokio::spawn(async move {
+                                handle_ipc_client(c, connected).await;
+                            });
+                            match ServerOptions::new().create(&pipe_for_loop) {
+                                Ok(next) => server = next,
+                                Err(e) => {
+                                    warn!("Named Pipe create next instance error: {e}");
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!("Named Pipe accept error: {e}");
+                            break;
+                        }
+                    }
+                }
+            });
+
+            Ok(Self {
+                socket_path: PathBuf::from(pipe_name),
+                task,
+            })
+        }
     }
 
     pub fn stop(self) {
         self.task.abort();
-        let _ = std::fs::remove_file(&self.socket_path);
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&self.socket_path);
+        }
     }
 }
 
-async fn handle_uds_client(core: Arc<BeniCore>, stream: UnixStream) {
-    let (rd, mut wr) = stream.into_split();
+async fn handle_ipc_client<S>(core: Arc<BeniCore>, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (rd, mut wr) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::channel::<String>(256);
 
     // Writer task
