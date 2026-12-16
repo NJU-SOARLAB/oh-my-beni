@@ -1,5 +1,28 @@
 import net from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
+
+/**
+ * Normalize an IPC endpoint path across platforms:
+ * - Unix: returns the filesystem UDS socket path unchanged.
+ * - Windows: preserves `\\.\pipe\...` named pipe paths and deterministically maps
+ *   legacy `.sock` paths into `\\.\pipe\...` (matching Rust `normalize_windows_pipe_path`).
+ */
+export function normalizeIpcPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (process.platform !== "win32") {
+    return trimmed;
+  }
+  if (/^[\\/]{2}\.[\\/]pipe[\\/]/i.test(trimmed)) {
+    const rest = trimmed.slice(9).replaceAll("/", "\\");
+    return `\\\\.\\pipe\\${rest}`;
+  }
+  const stripped = trimmed.replace(/^([A-Za-z]:)?[\\/]+/, "");
+  const slug = stripped
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/-+$/, "")
+    .slice(0, 120);
+  return `\\\\.\\pipe\\${slug || "beni"}`;
+}
 import type {
   BodyClient,
   BodyEvent,
@@ -129,6 +152,7 @@ export class UdsBodyClient implements BodyClient {
       this.child = spawn(cmd, args, {
         cwd: this.opts.spawnCwd,
         stdio: "ignore",
+        windowsHide: true,
       });
     }
 
@@ -149,7 +173,7 @@ export class UdsBodyClient implements BodyClient {
 
   private openSocket(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const sock = net.createConnection({ path: this.opts.udsPath });
+      const sock = net.createConnection({ path: normalizeIpcPath(this.opts.udsPath) });
       const onErr = (err: Error) => {
         sock.destroy();
         reject(err);
@@ -488,7 +512,11 @@ export class UdsBodyClient implements BodyClient {
     this.socket = null;
     this.connected = false;
     if (this.child) {
-      this.child.kill("SIGTERM");
+      if (process.platform === "win32") {
+        this.child.kill();
+      } else {
+        this.child.kill("SIGTERM");
+      }
       this.child = null;
     }
   }

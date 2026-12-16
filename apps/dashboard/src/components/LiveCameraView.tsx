@@ -11,6 +11,8 @@ interface LiveCameraViewProps {
   fit: "cover" | "contain";
   onFrameSize?: (size: { w: number; h: number }) => void;
   onMeasuredFps?: (fps: number | null) => void;
+  /** Optional ref populated with a compact letterbox-free offscreen canvas mirror of the latest video frame (used for 3D frustum billboard texture). */
+  mirrorCanvasRef?: React.MutableRefObject<HTMLCanvasElement | null>;
 }
 
 /** Find sequence `needle` inside `haystack` starting at `fromIndex`. */
@@ -48,6 +50,7 @@ export const LiveCameraView: React.FC<LiveCameraViewProps> = ({
   fit,
   onFrameSize,
   onMeasuredFps,
+  mirrorCanvasRef,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fitRef = useRef(fit);
@@ -56,6 +59,10 @@ export const LiveCameraView: React.FC<LiveCameraViewProps> = ({
   onFrameSizeRef.current = onFrameSize;
   const onMeasuredFpsRef = useRef(onMeasuredFps);
   onMeasuredFpsRef.current = onMeasuredFps;
+  const mirrorRef = useRef(mirrorCanvasRef);
+  mirrorRef.current = mirrorCanvasRef;
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
   const redrawRef = useRef<(() => void) | null>(null);
   const [hasCanvasFrame, setHasCanvasFrame] = useState(false);
 
@@ -106,6 +113,28 @@ export const LiveCameraView: React.FC<LiveCameraViewProps> = ({
         ctx.fillRect(0, 0, cw, ch);
       }
       ctx.drawImage(item.source, dx, dy, dw, dh);
+
+      // Update compact letterbox-free offscreen mirror canvas for 3D frustum billboard texture
+      const extRef = mirrorRef.current;
+      if (extRef) {
+        let mc = extRef.current;
+        if (!mc) {
+          mc = document.createElement("canvas");
+          mc.width = 480;
+          mc.height = 360;
+          extRef.current = mc;
+        }
+        const mctx = mc.getContext("2d", { alpha: false });
+        if (mctx) {
+          const isStackedStereo = cameraRef.current === "stereo" && bh >= 900 && bh > bw;
+          if (isStackedStereo) {
+            // Crop top left-eye half cleanly for 3D camera frustum display
+            mctx.drawImage(item.source, 0, 0, bw, bh / 2, 0, 0, mc.width, mc.height);
+          } else {
+            mctx.drawImage(item.source, 0, 0, bw, bh, 0, 0, mc.width, mc.height);
+          }
+        }
+      }
     };
 
     redrawRef.current = () => {

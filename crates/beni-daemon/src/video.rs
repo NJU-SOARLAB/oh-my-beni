@@ -11,9 +11,10 @@
 //! `beni_look` cache/broadcast channels.
 
 use beni_transport::VideoTrackKind;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, Mutex, RwLock};
 use tracing::info;
 
 pub const DEFAULT_VIDEO_JPEG_QUALITY: u8 = 90;
@@ -80,7 +81,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[cfg(feature = "ffmpeg-video")]
 use tokio::process::Command;
 #[cfg(feature = "ffmpeg-video")]
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 #[cfg(feature = "ffmpeg-video")]
 use tracing::{debug, warn};
 
@@ -101,6 +102,7 @@ pub struct DecodedJpegFrame {
     pub height: Option<u32>,
     pub decoded_ms: u64,
     pub seq: u64,
+    pub mono_ns: Option<u64>,
 }
 
 struct TrackDecoder {
@@ -109,6 +111,7 @@ struct TrackDecoder {
     frame_tx: broadcast::Sender<DecodedJpegFrame>,
     decoded_count: Arc<AtomicU64>,
     last_decoded_ms: Arc<AtomicU64>,
+    pending_mono_ns: Arc<Mutex<VecDeque<Option<u64>>>>,
     #[cfg(feature = "ffmpeg-video")]
     input_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
 }
@@ -122,6 +125,7 @@ impl TrackDecoder {
             frame_tx,
             decoded_count: Arc::new(AtomicU64::new(0)),
             last_decoded_ms: Arc::new(AtomicU64::new(0)),
+            pending_mono_ns: Arc::new(Mutex::new(VecDeque::with_capacity(64))),
             #[cfg(feature = "ffmpeg-video")]
             input_tx: Arc::new(Mutex::new(None)),
         }
@@ -156,13 +160,14 @@ impl TrackDecoder {
             height,
             decoded_ms,
             seq,
+            mono_ns: None,
         };
         *self.latest.write().await = Some(frame.clone());
         let _ = self.frame_tx.send(frame);
     }
 
     #[cfg(feature = "ffmpeg-video")]
-    async fn push_annexb_ffmpeg(&self, annexb: Vec<u8>, qv: u8) {
+    async fn push_annexb_ffmpeg(&self, annexb: Vec<u8>, qv: u8, mono_ns: Option<u64>) {
         let tx_opt = {
             let mut guard = self.input_tx.lock().await;
             let need_spawn = match guard.as_ref() {
@@ -170,6 +175,7 @@ impl TrackDecoder {
                 None => true,
             };
             if need_spawn {
+                self.pending_mono_ns.lock().await.clear();
                 match self.spawn_ffmpeg(qv) {
                     Ok(tx) => {
                         *guard = Some(tx.clone());
@@ -186,7 +192,13 @@ impl TrackDecoder {
         };
 
         if let Some(tx) = tx_opt {
-            let _ = tx.try_send(annexb);
+            if tx.try_send(annexb).is_ok() {
+                let mut q = self.pending_mono_ns.lock().await;
+                if q.len() >= 64 {
+                    q.pop_front();
+                }
+                q.push_back(mono_ns);
+            }
         }
     }
 
@@ -194,22 +206,24 @@ impl TrackDecoder {
     async fn restart_ffmpeg(&self) {
         let mut guard = self.input_tx.lock().await;
         *guard = None;
+        self.pending_mono_ns.lock().await.clear();
     }
 
     #[cfg(feature = "ffmpeg-video")]
     fn spawn_ffmpeg(&self, qv: u8) -> std::io::Result<mpsc::Sender<Vec<u8>>> {
         let qv_str = qv.clamp(2, 10).to_string();
-        let mut child = Command::new("ffmpeg")
+        let mut cmd = Command::new("ffmpeg");
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = cmd
             .args([
                 "-hide_banner",
                 "-loglevel",
                 "error",
                 "-probesize",
-                "65536",
+                "131072",
                 "-analyzeduration",
-                "100000",
-                "-fflags",
-                "nobuffer",
+                "200000",
                 "-flags",
                 "low_delay",
                 "-f",
@@ -251,6 +265,7 @@ impl TrackDecoder {
         let frame_tx = self.frame_tx.clone();
         let decoded_count = self.decoded_count.clone();
         let last_decoded_ms = self.last_decoded_ms.clone();
+        let pending_mono_ns = self.pending_mono_ns.clone();
         let input_slot = self.input_tx.clone();
 
         info!("Spawned ffmpeg H.265->MJPEG decoder for `{label}` camera");
@@ -316,12 +331,14 @@ impl TrackDecoder {
                                     height
                                 );
                             }
+                            let mono_ns = pending_mono_ns.lock().await.pop_front().flatten();
                             let frame = DecodedJpegFrame {
                                 bytes: Arc::new(buf),
                                 width,
                                 height,
                                 decoded_ms,
                                 seq,
+                                mono_ns,
                             };
                             *latest.write().await = Some(frame.clone());
                             let _ = frame_tx.send(frame);
@@ -357,6 +374,7 @@ impl TrackDecoder {
             let mut guard = self.input_tx.lock().await;
             *guard = None;
         }
+        self.pending_mono_ns.lock().await.clear();
         *self.latest.write().await = None;
         self.decoded_count.store(0, Ordering::Relaxed);
         self.last_decoded_ms.store(0, Ordering::Relaxed);
@@ -451,7 +469,16 @@ impl VideoDecoderHub {
         self.track(kind).publish_jpeg(jpeg, width, height).await;
     }
 
-    pub async fn push_annexb(&self, kind: VideoTrackKind, mut annexb: Vec<u8>) {
+    pub async fn push_annexb(&self, kind: VideoTrackKind, annexb: Vec<u8>) {
+        self.push_annexb_with_ts(kind, annexb, None).await;
+    }
+
+    pub async fn push_annexb_with_ts(
+        &self,
+        kind: VideoTrackKind,
+        mut annexb: Vec<u8>,
+        mono_ns: Option<u64>,
+    ) {
         if annexb.is_empty() {
             return;
         }
@@ -470,8 +497,10 @@ impl VideoDecoderHub {
         #[cfg(feature = "ffmpeg-video")]
         {
             let qv = map_jpeg_quality_to_ffmpeg_qv(self.jpeg_quality.load(Ordering::Relaxed));
-            self.track(kind).push_annexb_ffmpeg(annexb, qv).await;
+            self.track(kind).push_annexb_ffmpeg(annexb, qv, mono_ns).await;
         }
+        #[cfg(not(feature = "ffmpeg-video"))]
+        let _ = mono_ns;
     }
 
     pub async fn latest_frame(&self, kind: VideoTrackKind) -> Option<DecodedJpegFrame> {

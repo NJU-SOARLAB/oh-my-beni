@@ -5545,7 +5545,18 @@ fn extract_beni_look_snapshot_images(tool_text: &str) -> Vec<String> {
         let Some(p) = img.get("snapshotPath").and_then(Value::as_str) else {
             continue;
         };
-        if !is_real || !p.starts_with("/tmp/ohmybeni-") || p.contains("..") {
+        let in_allowed_tmp = p.starts_with("/tmp/ohmybeni-") || {
+            let candidate = std::path::Path::new(p);
+            let tmp_root = std::env::temp_dir();
+            candidate.starts_with(&tmp_root)
+                && candidate
+                    .strip_prefix(&tmp_root)
+                    .ok()
+                    .and_then(|rel| rel.components().next())
+                    .and_then(|c| c.as_os_str().to_str())
+                    .is_some_and(|name| name.starts_with("ohmybeni-"))
+        };
+        if !is_real || !in_allowed_tmp || p.contains("..") {
             continue;
         }
         if let Ok(bytes) = std::fs::read(p) {

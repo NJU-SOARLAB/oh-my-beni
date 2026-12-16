@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import type { BodyClient, BodyManifest, BodyState, ClientRole } from "@ohmybeni/protocol-ts";
-import { UdsBodyClient } from "./uds-body-client.js";
+import { normalizeIpcPath, UdsBodyClient } from "./uds-body-client.js";
 import { BeniEventBridge } from "./event-bridge.js";
 
 export interface BeniHostConfig {
@@ -66,13 +66,17 @@ export interface BeniHostService {
 export function resolveDefaultUdsPath(raw?: string): string {
   const envOverride = process.env.OHMYBENI_UDS_PATH?.trim();
   if (envOverride) {
-    return envOverride;
+    return normalizeIpcPath(envOverride);
   }
-  const user = process.env.USER || os.userInfo().username || "user";
+  const user = process.env.USER || process.env.USERNAME || os.userInfo().username || "user";
+  const safeUser = user.replace(/[^A-Za-z0-9._-]/g, "_");
   if (!raw) {
+    if (process.platform === "win32") {
+      return `\\\\.\\pipe\\ohmybeni-${safeUser}-beni`;
+    }
     return path.join("/tmp", `ohmybeni-${user}`, "beni.sock");
   }
-  return raw.replaceAll("${USER}", user);
+  return normalizeIpcPath(raw.replaceAll("${USER}", safeUser));
 }
 
 function resolveLogger(ctx: CordisLikeContext, scope: string) {

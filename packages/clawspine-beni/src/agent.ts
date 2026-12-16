@@ -677,8 +677,9 @@ export function buildBeniAgentTools(
         const cam = String(args.camera ?? "main");
         const purpose = args.purpose === "user_query" ? "user_query" : "navigation_check";
         const look = await body.look({ camera: cam });
-        const user = process.env.USER || os.userInfo().username || "user";
-        const outDir = path.join("/tmp", `ohmybeni-${user}`);
+        const user = process.env.USER || process.env.USERNAME || os.userInfo().username || "user";
+        const safeUser = user.replace(/[^A-Za-z0-9._-]/g, "_");
+        const outDir = path.join(os.tmpdir(), `ohmybeni-${safeUser}`);
         const attachments = runtime.getAttachments?.();
         let primaryAttachment: Record<string, unknown> | undefined;
 

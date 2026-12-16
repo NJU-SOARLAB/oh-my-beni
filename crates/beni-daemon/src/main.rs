@@ -115,8 +115,27 @@ enum Commands {
 }
 
 fn default_uds_path() -> PathBuf {
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    PathBuf::from(format!("/tmp/ohmybeni-{user}/beni.sock"))
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "user".into());
+    #[cfg(windows)]
+    {
+        let safe_user: String = user
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        PathBuf::from(format!(r"\\.\pipe\ohmybeni-{safe_user}-beni"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(format!("/tmp/ohmybeni-{user}/beni.sock"))
+    }
 }
 
 #[tokio::main]

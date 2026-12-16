@@ -19,8 +19,12 @@ import { BeniEventBridge, BeniVoiceBridge, UdsBodyClient } from "../packages/cla
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
-const binPath = path.join(repoRoot, "target/debug/beni-daemon");
-const udsPath = path.join(os.tmpdir(), `ohmybeni-e2e-${process.pid}.sock`);
+const binName = process.platform === "win32" ? "beni-daemon.exe" : "beni-daemon";
+const binPath = path.join(repoRoot, "target", "debug", binName);
+const udsPath =
+  process.platform === "win32"
+    ? `\\\\.\\pipe\\ohmybeni-e2e-${process.pid}`
+    : path.join(os.tmpdir(), `ohmybeni-e2e-${process.pid}.sock`);
 const port = 18765;
 const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -310,11 +314,17 @@ try {
   await agentClient.dispose();
   await guardianClient.dispose();
 } finally {
-  daemon.kill("SIGINT");
+  if (process.platform === "win32") {
+    daemon.kill();
+  } else {
+    daemon.kill("SIGINT");
+  }
   await new Promise((r) => setTimeout(r, 200));
-  try {
-    fs.unlinkSync(udsPath);
-  } catch {
-    // ignore
+  if (!udsPath.startsWith("\\\\.\\pipe\\")) {
+    try {
+      fs.unlinkSync(udsPath);
+    } catch {
+      // ignore
+    }
   }
 }

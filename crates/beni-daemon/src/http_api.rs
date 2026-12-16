@@ -8,6 +8,7 @@ use crate::audio::{
     encode_pcm16_wav, encode_pcm24k_le_wav, transcode_bytes_to_pcm16k, SystemTtsVoiceInfo,
 };
 use crate::core::BeniCore;
+use crate::coverage_mapper::MappingConfigPatch;
 use crate::dsh::{DshConfigPatch, DshManager, StartDshRequest};
 use crate::gatekeeper::{
     is_robot_directed, voice_reply_language, GatekeeperAction, GatekeeperDecision, GatekeeperDecisionRecord,
@@ -18,6 +19,7 @@ use crate::omni_realtime::{
     match_wake_word, OmniConfigPatch, OmniRealtimeManager, SynthesizedTts, WakeMatch,
 };
 use crate::ros2::{Ros2ConfigPatch, Ros2Manager};
+use crate::slam_recorder::SlamRecordStartRequest;
 use crate::voiceprint::{
     SpeakerMatchInfo, VoiceprintConfigPatch, VoiceprintManager,
 };
@@ -140,6 +142,22 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/g7/calibrate", post(post_g7_calibrate))
         .route("/api/g9/led-walk", post(post_g9_led_walk))
         .route("/api/capture/toggle", post(post_capture_toggle))
+        .route("/api/slam/status", get(get_slam_status))
+        .route("/api/slam/start", post(post_slam_start))
+        .route("/api/slam/stop", post(post_slam_stop))
+        .route("/api/slam/recordings", get(get_slam_recordings))
+        .route(
+            "/api/slam/recordings/{id}/file/{filename}",
+            get(get_slam_recording_file),
+        )
+        .route("/api/mapping/state", get(get_mapping_state))
+        .route("/api/mapping/config", post(post_mapping_config))
+        .route("/api/mapping/reset", post(post_mapping_reset))
+        .route(
+            "/api/mapping/load-recording",
+            post(post_mapping_load_recording),
+        )
+        .route("/api/mapping/scan-sweep", post(post_mapping_scan_sweep))
         .route("/api/odom", get(get_odom))
         .route("/api/odom/reset", post(post_odom_reset))
         .route("/api/odom/config", post(post_odom_config))
@@ -2732,6 +2750,162 @@ async fn post_capture_toggle(
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "ok": true, "path": path })))
+}
+
+async fn get_slam_status(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "ok": true, "data": st.core.slam_recorder_status() }))
+}
+
+async fn post_slam_start(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<SlamRecordStartRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (status, preview_result, preview_warning) = st
+        .core
+        .start_slam_recording(body)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": status,
+        "preview_result": preview_result,
+        "preview_warning": preview_warning,
+    })))
+}
+
+async fn post_slam_stop(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let status = st
+        .core
+        .stop_slam_recording()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "ok": true, "data": status })))
+}
+
+async fn get_slam_recordings(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let items = st
+        .core
+        .list_slam_recordings()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "ok": true,
+        "record_root": st.core.slam_recorder.record_root().to_string_lossy(),
+        "data": items,
+    })))
+}
+
+async fn get_slam_recording_file(
+    State(st): State<Arc<AppState>>,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let path = st
+        .core
+        .slam_recorder
+        .resolve_recording_file(&id, &filename)
+        .map_err(|e| api_err(StatusCode::NOT_FOUND, e))?;
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| api_err(StatusCode::NOT_FOUND, e))?;
+    let stream = futures_util::stream::try_unfold(file, |mut f| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            Ok::<_, std::io::Error>(None)
+        } else {
+            buf.truncate(n);
+            Ok(Some((Bytes::from(buf), f)))
+        }
+    });
+    let content_type = if filename.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if filename.ends_with(".jsonl") {
+        "application/x-ndjson; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    let disp = format!("attachment; filename=\"{filename}\"");
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_DISPOSITION, disp)
+        .body(Body::from_stream(stream))
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct MappingStateQuery {
+    max_cells: Option<usize>,
+    max_voxels: Option<usize>,
+}
+
+async fn get_mapping_state(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<MappingStateQuery>,
+) -> Json<Value> {
+    let max_cells = q.max_cells.unwrap_or(6_000).clamp(256, 30_000);
+    let max_voxels = q.max_voxels.unwrap_or(10_000).clamp(256, 40_000);
+    let state = st.core.mapping_state(max_cells, max_voxels);
+    Json(json!({ "ok": true, "data": state }))
+}
+
+async fn post_mapping_config(
+    State(st): State<Arc<AppState>>,
+    Json(patch): Json<MappingConfigPatch>,
+) -> Json<Value> {
+    let cfg = st.core.update_mapping_config(patch);
+    Json(json!({
+        "ok": true,
+        "data": cfg,
+        "summary": st.core.coverage_mapper.summary(),
+    }))
+}
+
+async fn post_mapping_reset(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let summary = st.core.reset_mapping();
+    Json(json!({ "ok": true, "data": summary }))
+}
+
+#[derive(Deserialize)]
+struct MappingLoadRecordingReq {
+    id: String,
+}
+
+async fn post_mapping_load_recording(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<MappingLoadRecordingReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let summary = st
+        .core
+        .load_mapping_from_recording(body.id.trim())
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": summary })))
+}
+
+#[derive(Deserialize, Default)]
+struct MappingScanSweepReq {
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn post_mapping_scan_sweep(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<MappingScanSweepReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mode = body.mode.as_deref().unwrap_or("gimbal");
+    let res = st
+        .core
+        .run_scan_sweep(mode)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": res })))
 }
 
 #[derive(Deserialize)]
