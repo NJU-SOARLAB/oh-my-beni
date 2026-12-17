@@ -37,6 +37,7 @@ import { TelemetryHmsTab } from "./components/TelemetryHmsTab";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { StreamingBar } from "./components/StreamingBar";
+import { StreamingTab } from "./components/StreamingTab";
 import { MicPickerPopoverButton } from "./components/MicDevicePicker";
 import { OnboardingWizard, shouldShowOnboarding } from "./components/OnboardingWizard";
 import {
@@ -49,12 +50,13 @@ import {
   type Tone,
 } from "./components/ui";
 
-type TabId = "voice" | "telemetry" | "dsh" | "explorer";
+type TabId = "voice" | "telemetry" | "dsh" | "streaming" | "explorer";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; mobileLabel: string; icon: IconName }> = [
   { id: "voice", label: t("互动与驾驶", "Drive & voice"), mobileLabel: t("互动驾驶", "Drive & voice"), icon: "joystick" },
   { id: "telemetry", label: t("遥测与健康", "Telemetry & health"), mobileLabel: t("遥测", "Telemetry"), icon: "activity" },
   { id: "dsh", label: "Agent", mobileLabel: "Agent", icon: "sparkle" },
+  { id: "streaming", label: t("流式", "Stream"), mobileLabel: t("流式", "Stream"), icon: "waveform" },
   { id: "explorer", label: t("协议实验室", "Protocol lab"), mobileLabel: t("协议", "Protocol"), icon: "compass" },
 ];
 
@@ -521,7 +523,7 @@ export const App: React.FC = () => {
   const isPhoneLockedView = viewport.layoutClass === "phone" && tab === "voice";
   const isTabletLockedView = viewport.layoutClass === "tablet" && tab === "voice";
   const isDesktopLockedView =
-    isMacNative || (viewport.layoutClass === "desktop" && (tab === "voice" || tab === "dsh"));
+    isMacNative || (viewport.layoutClass === "desktop" && (tab === "voice" || tab === "dsh" || tab === "streaming"));
   // Pause page-level touch scroll lock while SettingsModal is open so Settings scrolls freely on iPhone/iPad,
   // while keeping `.app-root-phone-cockpit` / `.app-root-tablet-cockpit` fixed underneath.
   const isTouchCockpitLocked = (isPhoneLockedView || isTabletLockedView) && !settingsOpen && !onboardingOpen;
@@ -598,7 +600,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`app-root ${tab === "dsh" ? "app-root-dsh" : ""} ${
+      className={`app-root ${tab === "dsh" || tab === "streaming" ? "app-root-dsh" : ""} ${
         isDesktopLockedView ? "app-root-desktop-locked" : ""
       } ${isPhoneLockedView ? "app-root-phone-cockpit" : ""} ${
         isTabletLockedView ? "app-root-tablet-cockpit" : ""
@@ -645,6 +647,20 @@ export const App: React.FC = () => {
                           : "warn"
                     }
                   />
+                )}
+                {item.id === "streaming" && streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
+                  <StatusDot
+                    tone={
+                      streaming.phase === "running"
+                        ? "ok"
+                        : streaming.phase === "idle"
+                          ? "neutral"
+                          : "warn"
+                    }
+                  />
+                )}
+                {item.id === "streaming" && streaming?.phase === "running" && streaming.stats.live_hz > 0 && (
+                  <span className="nav-meta">{streaming.stats.live_hz.toFixed(1)}Hz</span>
                 )}
                 {item.id === "explorer" && snap && (
                   <span className="nav-meta">
@@ -796,10 +812,10 @@ export const App: React.FC = () => {
               </button>
             )}
 
-            {/* Agent view quick layout controls (sidecar toggle + popout) */}
-            {tab === "dsh" && (
+            {/* Agent / Streaming view quick layout controls (sidecar toggle + popout) */}
+            {(tab === "dsh" || tab === "streaming") && (
               <div className="tb-group">
-                {dshPopoutUrl && (
+                {tab === "dsh" && dshPopoutUrl && (
                   <a
                     href={dshPopoutUrl}
                     target="_blank"
@@ -893,7 +909,7 @@ export const App: React.FC = () => {
               className="tb-icon-btn"
               onClick={() =>
                 openSettings(
-                  tab === "dsh"
+                  tab === "dsh" || tab === "streaming"
                     ? "dsh"
                     : tab === "telemetry"
                       ? getNativeCapabilities().localRos2
@@ -936,7 +952,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Live workspace */}
-      <main className={`workspace ${tab === "dsh" ? "workspace-dsh" : tab === "voice" ? "workspace-cockpit" : ""}`}>
+      <main className={`workspace ${tab === "dsh" || tab === "streaming" ? "workspace-dsh" : tab === "voice" ? "workspace-cockpit" : ""}`}>
         {!snap ? (
           <div className="loading-state">
             <div>
@@ -947,12 +963,13 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <>
-            {streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
+            {tab !== "streaming" && streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
               <StreamingBar
                 status={streaming}
                 role={role}
                 onStatusChange={setStreaming}
                 onOpenSettings={() => openSettings("dsh")}
+                onOpenMonitor={() => setTab("streaming")}
                 notify={notify}
               />
             )}
@@ -1015,6 +1032,25 @@ export const App: React.FC = () => {
                 onOpenSettings={() => openSettings("robot")}
                 onOpenRos2Settings={() => openSettings("ros2")}
               />
+            ) : tab === "streaming" ? (
+              streaming ? (
+                <StreamingTab
+                  snap={snap}
+                  streaming={streaming}
+                  role={role}
+                  colorMode={theme}
+                  demoMode={demoMode}
+                  sidecarOpen={dshSidecarOpen}
+                  onStreamingChange={setStreaming}
+                  onOpenSettings={() => openSettings("dsh")}
+                  onOpenAgent={() => setTab("dsh")}
+                  notify={notify}
+                />
+              ) : (
+                <div className="loading-state">
+                  <div className="spinner" />
+                </div>
+              )
             ) : tab === "explorer" ? (
               <ExplorerTab snap={snap} registry={registry} role={role} notify={notify} />
             ) : null}

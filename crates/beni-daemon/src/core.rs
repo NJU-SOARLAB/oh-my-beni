@@ -593,6 +593,19 @@ pub struct StreamMotionLease {
     pub ramp_down_ms: u64,
 }
 
+/// Public snapshot of the active streaming lease for live Dashboard monitoring.
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamLeaseSnapshot {
+    pub forward: f32,
+    pub turn: f32,
+    pub gimbal_yaw: f32,
+    pub pitch: f32,
+    pub speed_scale: f32,
+    pub remaining_ms: u64,
+    pub ramp_down_ms: u64,
+    pub gate: StreamingGateState,
+}
+
 #[derive(Debug, Clone)]
 struct JoystickControlState {
     tx_armed: bool,
@@ -864,6 +877,25 @@ impl BeniCore {
 
     pub fn has_active_stream_motion(&self) -> bool {
         self.stream_motion_active.load(Ordering::Relaxed)
+    }
+
+    pub async fn stream_lease_snapshot(&self) -> Option<StreamLeaseSnapshot> {
+        let j = self.joystick.lock().await;
+        let now = Instant::now();
+        if let Some(ref l) = j.stream_lease {
+            let remaining_ms = l.expires_at.saturating_duration_since(now).as_millis() as u64;
+            return Some(StreamLeaseSnapshot {
+                forward: l.forward,
+                turn: l.turn,
+                gimbal_yaw: l.gimbal_yaw,
+                pitch: l.pitch,
+                speed_scale: l.speed_scale,
+                remaining_ms,
+                ramp_down_ms: l.ramp_down_ms,
+                gate: j.stream_gate,
+            });
+        }
+        None
     }
 
     pub async fn is_connected(&self) -> bool {

@@ -10,7 +10,7 @@ pub mod prompt;
 pub mod providers;
 pub mod telemetry;
 
-use crate::core::{BeniCore, StreamSignal};
+use crate::core::{BeniCore, StreamLeaseSnapshot, StreamSignal};
 use crate::dsh::DshManager;
 use crate::omni_realtime::OmniRealtimeManager;
 use anyhow::{bail, Result};
@@ -21,7 +21,9 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use telemetry::{AgentCommEntry, StreamingStatsSnapshot, StreamingTelemetry};
+use telemetry::{
+    AgentCommEntry, LatencyPoint, StreamingStatsSnapshot, StreamingTelemetry, StreamingTickRecord,
+};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
@@ -138,6 +140,7 @@ pub struct StreamingConfigPatch {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamingStatusSnapshot {
+    pub server_now_ms: u64,
     pub config: StreamingConfig,
     pub phase: StreamingPhase,
     pub task_id: Option<String>,
@@ -146,6 +149,7 @@ pub struct StreamingStatusSnapshot {
     pub mode: Option<StreamingMode>,
     pub inflight: usize,
     pub lease_active: bool,
+    pub lease: Option<StreamLeaseSnapshot>,
     pub last_command: Option<String>,
     pub last_result: Option<String>,
     pub last_error: Option<String>,
@@ -153,6 +157,8 @@ pub struct StreamingStatusSnapshot {
     pub yield_source: Option<String>,
     pub stats: StreamingStatsSnapshot,
     pub messages: Vec<AgentCommEntry>,
+    pub ticks: Vec<StreamingTickRecord>,
+    pub latency_history: Vec<LatencyPoint>,
 }
 
 pub(crate) struct StreamingInner {
@@ -164,6 +170,7 @@ pub(crate) struct StreamingInner {
     pub mode: Option<StreamingMode>,
     pub inflight: usize,
     pub lease_active: bool,
+    pub lease: Option<StreamLeaseSnapshot>,
     pub last_command: Option<String>,
     pub last_result: Option<String>,
     pub last_error: Option<String>,
@@ -177,6 +184,7 @@ pub(crate) struct StreamingInner {
 impl StreamingInner {
     pub(crate) fn snapshot_locked(&self, ts_ms: u64) -> StreamingStatusSnapshot {
         StreamingStatusSnapshot {
+            server_now_ms: ts_ms,
             config: self.config.clone(),
             phase: self.phase,
             task_id: self.active_task_id.clone(),
@@ -185,6 +193,7 @@ impl StreamingInner {
             mode: self.mode,
             inflight: self.inflight,
             lease_active: self.lease_active,
+            lease: self.lease.clone(),
             last_command: self.last_command.clone(),
             last_result: self.last_result.clone(),
             last_error: self.last_error.clone(),
@@ -192,6 +201,8 @@ impl StreamingInner {
             yield_source: self.yield_source.clone(),
             stats: self.telemetry.snapshot(ts_ms),
             messages: self.telemetry.recent_messages(),
+            ticks: self.telemetry.recent_ticks(),
+            latency_history: self.telemetry.recent_latency(),
         }
     }
 }
@@ -239,6 +250,7 @@ impl StreamingManager {
             mode: None,
             inflight: 0,
             lease_active: false,
+            lease: None,
             last_command: None,
             last_result: None,
             last_error: None,
@@ -291,9 +303,29 @@ impl StreamingManager {
     }
 
     pub async fn status(&self) -> StreamingStatusSnapshot {
+        let lease = self.core.stream_lease_snapshot().await;
         let mut g = self.inner.lock().await;
         g.lease_active = self.core.has_active_stream_motion();
+        g.lease = lease;
         g.snapshot_locked(now_ms())
+    }
+
+    pub async fn get_frame(&self, tick_id: u64) -> Option<Arc<Vec<u8>>> {
+        self.inner.lock().await.telemetry.get_frame(tick_id)
+    }
+
+    pub async fn clear_history(&self) -> StreamingStatusSnapshot {
+        let snap = {
+            let mut g = self.inner.lock().await;
+            g.telemetry.clear_history();
+            g.last_command = None;
+            g.last_error = None;
+            g.last_result = None;
+            g.snapshot_locked(now_ms())
+        };
+        self.core
+            .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
+        snap
     }
 
     pub async fn config(&self) -> StreamingConfig {
@@ -485,6 +517,7 @@ impl StreamingManager {
             g.ctrl_tx = None;
             g.inflight = 0;
             g.lease_active = self.core.has_active_stream_motion();
+            g.lease = None;
             g.pending_question = None;
             g.yield_source = None;
             g.snapshot_locked(now_ms())

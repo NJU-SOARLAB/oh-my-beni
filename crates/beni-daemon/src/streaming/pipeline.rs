@@ -9,7 +9,7 @@
 use super::commands::{ParseOutcome, StreamCommand, StreamCommandParser};
 use super::prompt::{build_user_prompt, format_telemetry_line, load_system_prompt};
 use super::providers::{StreamDelta, VisionStreamBrain, VisionStreamRequest};
-use super::telemetry::StageTimingSample;
+use super::telemetry::{StageTimingSample, StreamingTickRecord, StreamingTickStatus};
 use super::{now_ms, StreamingConfig, StreamingInner, StreamingMode, StreamingPhase};
 use crate::core::{BeniCore, StreamMotionLease, StreamingGateState};
 use beni_protocol::{BodyMode, EventLevel, SupersededByRule};
@@ -50,6 +50,7 @@ struct InFlightReq {
 
 struct RequestEvent {
     req_id: u64,
+    tick_id: u64,
     body_epoch: u64,
     task_epoch: u64,
     started_at: Instant,
@@ -211,19 +212,22 @@ pub(crate) async fn run_streaming_task(
                                 once_dispatched = false;
                             }
                             let snap = {
+                                let now_t = now_ms();
                                 let mut g = inner.lock().await;
                                 g.phase = phase;
                                 g.goal = Some(goal.clone());
                                 g.task_epoch = task_epoch;
+                                g.inflight = 0;
                                 g.pending_question = None;
+                                g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
                                 g.telemetry.push_message(
-                                    now_ms(),
+                                    now_t,
                                     "dsh",
                                     "stream",
                                     if replace_goal { "replace_goal" } else { "tell" },
                                     msg,
                                 );
-                                g.snapshot_locked(now_ms())
+                                g.snapshot_locked(now_t)
                             };
                             core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                         }
@@ -236,11 +240,15 @@ pub(crate) async fn run_streaming_task(
                             core.set_stream_gate(StreamingGateState::SoftPaused, true).await;
                             current_axes = ActiveAxes::default();
                             let snap = {
+                                let now_t = now_ms();
                                 let mut g = inner.lock().await;
                                 g.phase = phase;
                                 g.task_epoch = task_epoch;
                                 g.inflight = 0;
-                                g.snapshot_locked(now_ms())
+                                g.lease_active = false;
+                                g.lease = None;
+                                g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
+                                g.snapshot_locked(now_t)
                             };
                             core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                         }
@@ -270,19 +278,23 @@ pub(crate) async fn run_streaming_task(
                             core.set_stream_gate(StreamingGateState::Yielded, true).await;
                             current_axes = ActiveAxes::default();
                             let snap = {
+                                let now_t = now_ms();
                                 let mut g = inner.lock().await;
                                 g.phase = phase;
                                 g.task_epoch = task_epoch;
                                 g.inflight = 0;
+                                g.lease_active = false;
+                                g.lease = None;
                                 g.yield_source = Some(source.clone());
+                                g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
                                 g.telemetry.push_message(
-                                    now_ms(),
+                                    now_t,
                                     "body",
                                     "dsh",
                                     "stream.yielded",
                                     format!("已让权给 {source}"),
                                 );
-                                g.snapshot_locked(now_ms())
+                                g.snapshot_locked(now_t)
                             };
                             core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                             core.emit_event(
@@ -342,16 +354,34 @@ pub(crate) async fn run_streaming_task(
 
                 match ev.kind {
                     RequestEventKind::Connected => {
-                        state.transport_ms = ev.started_at.elapsed().as_millis() as u64;
+                        let t_ms = ev.started_at.elapsed().as_millis() as u64;
+                        state.transport_ms = t_ms;
+                        inner.lock().await.telemetry.update_tick(ev.tick_id, |t| {
+                            t.timing.transport_ms = t_ms;
+                        });
                     }
                     RequestEventKind::Chunk(text) => {
-                        if state.ttft_ms == 0 {
+                        let is_first = state.ttft_ms == 0;
+                        if is_first {
                             state.ttft_ms = ev.started_at.elapsed().as_millis() as u64;
+                        }
+                        let ttft = state.ttft_ms;
+                        {
+                            let mut g = inner.lock().await;
+                            g.telemetry.append_tick_raw(ev.tick_id, &text);
+                            if is_first {
+                                g.telemetry.update_tick(ev.tick_id, |t| {
+                                    t.timing.ttft_ms = ttft;
+                                });
+                            }
                         }
                         outcomes = state.parser.push(&text);
                     }
                     RequestEventKind::FinishReason(reason) => {
-                        state.finish_reason = Some(reason);
+                        state.finish_reason = Some(reason.clone());
+                        inner.lock().await.telemetry.update_tick(ev.tick_id, |t| {
+                            t.finish_reason = Some(reason);
+                        });
                     }
                     RequestEventKind::Error(err) => {
                         req_err = Some(err);
@@ -367,12 +397,19 @@ pub(crate) async fn run_streaming_task(
                     consecutive_errors += 1;
                     last_err_str = Some(err.clone());
                     warn!(task_id = %task_id, req_id = ev.req_id, error = %err, "Streaming provider error");
+                    let now_t = now_ms();
                     let snap = {
                         let mut g = inner.lock().await;
                         g.telemetry.provider_errors += 1;
+                        g.telemetry.update_tick(ev.tick_id, |t| {
+                            t.status = StreamingTickStatus::Error;
+                            t.finished_ms = Some(now_t);
+                            t.error = Some(err.clone());
+                            t.timing.tick_ms = ev.started_at.elapsed().as_millis() as u64;
+                        });
                         g.last_error = Some(err.clone());
                         g.inflight = inflight.len().saturating_sub(1);
-                        g.snapshot_locked(now_ms())
+                        g.snapshot_locked(now_t)
                     };
                     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                     inflight.retain(|r| r.req_id != ev.req_id);
@@ -413,7 +450,13 @@ pub(crate) async fn run_streaming_task(
                     match outcome {
                         ParseOutcome::Invalid { line, reason } => {
                             debug!(line = %line, reason = %reason, "Ignored invalid streaming line");
-                            inner.lock().await.telemetry.dropped_invalid += 1;
+                            let mut g = inner.lock().await;
+                            g.telemetry.dropped_invalid += 1;
+                            g.telemetry.update_tick(ev.tick_id, |t| {
+                                if t.invalid_lines.len() < 4 {
+                                    t.invalid_lines.push(format!("{line} ({reason})"));
+                                }
+                            });
                         }
                         ParseOutcome::Command(cmd) => {
                             // Re-check epoch and newer-wins before every single command write.
@@ -433,6 +476,11 @@ pub(crate) async fn run_streaming_task(
                             if ev.req_id > latest_executed_req_id {
                                 latest_executed_req_id = ev.req_id;
                                 abort_older(&mut inflight, &mut req_states, ev.req_id);
+                                inner
+                                    .lock()
+                                    .await
+                                    .telemetry
+                                    .mark_inflight_superseded_before(&task_id, ev.req_id, now_ms());
                             }
 
                             // Discrete command deduplication window
@@ -729,13 +777,27 @@ pub(crate) async fn run_streaming_task(
                                 None
                             };
 
+                            let lease_snap = core.stream_lease_snapshot().await;
+                            let now_t = now_ms();
                             {
                                 let mut g = inner.lock().await;
                                 g.telemetry.commands_executed += 1;
                                 g.last_command = last_cmd_str.clone();
                                 g.last_error = None;
+                                g.lease = lease_snap;
+                                if let Some(ref lbl) = last_cmd_str {
+                                    let lbl_c = lbl.clone();
+                                    let samp_c = sample_opt.clone();
+                                    g.telemetry.update_tick(ev.tick_id, |t| {
+                                        t.status = StreamingTickStatus::Executed;
+                                        t.commands.push(lbl_c);
+                                        if let Some(s) = samp_c {
+                                            t.timing = s;
+                                        }
+                                    });
+                                }
                                 if let Some(sample) = sample_opt {
-                                    g.telemetry.record_sample(sample, now_ms());
+                                    g.telemetry.record_sample(ev.req_id, sample, now_t);
                                 }
                             }
 
@@ -752,21 +814,50 @@ pub(crate) async fn run_streaming_task(
                 if flush_others {
                     flush_inflight(&mut inflight, &mut req_states);
                     last_dispatched_seq = None;
+                    let now_t = now_ms();
+                    let mut g = inner.lock().await;
+                    g.telemetry.update_tick(ev.tick_id, |t| {
+                        if t.finished_ms.is_none() {
+                            t.finished_ms = Some(now_t);
+                            t.timing.tick_ms = ev.started_at.elapsed().as_millis() as u64;
+                        }
+                    });
+                    g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
                 } else if finished {
                     inflight.retain(|r| r.req_id != ev.req_id);
+                    let now_t = now_ms();
+                    let total_ms = ev.started_at.elapsed().as_millis() as u64;
                     if let Some(done_st) = req_states.remove(&ev.req_id) {
                         if !done_st.saw_any_command && ev.req_id >= latest_executed_req_id {
                             consecutive_empty += 1;
-                            if done_st.finish_reason.as_deref() == Some("length") || consecutive_empty >= 2 {
-                                let msg = if done_st.finish_reason.as_deref() == Some("length") {
-                                    "模型返回空内容（思考耗尽 max_tokens），建议将思考深度设为 none".to_string()
-                                } else {
-                                    "模型连续返回空内容，请检查模型或将思考深度设为 none".to_string()
-                                };
+                            let warn_msg = if done_st.finish_reason.as_deref() == Some("length") {
+                                Some("模型返回空内容（思考耗尽 max_tokens），建议将思考深度设为 none".to_string())
+                            } else if consecutive_empty >= 2 {
+                                Some("模型连续返回空内容，请检查模型或将思考深度设为 none".to_string())
+                            } else {
+                                None
+                            };
+                            let mut g = inner.lock().await;
+                            g.telemetry.update_tick(ev.tick_id, |t| {
+                                t.status = StreamingTickStatus::Empty;
+                                t.finished_ms = Some(now_t);
+                                t.timing.tick_ms = total_ms;
+                                if let Some(ref m) = warn_msg {
+                                    t.error = Some(m.clone());
+                                }
+                            });
+                            if let Some(msg) = warn_msg {
                                 warn!(task_id = %task_id, req_id = ev.req_id, finish_reason = ?done_st.finish_reason, "{msg}");
                                 last_err_str = Some(msg.clone());
-                                inner.lock().await.last_error = Some(msg);
+                                g.last_error = Some(msg);
                             }
+                        } else {
+                            inner.lock().await.telemetry.update_tick(ev.tick_id, |t| {
+                                t.finished_ms = Some(now_t);
+                                if t.timing.tick_ms == 0 {
+                                    t.timing.tick_ms = total_ms;
+                                }
+                            });
                         }
                     }
                 }
@@ -790,6 +881,7 @@ pub(crate) async fn run_streaming_task(
                     inflight.len(),
                     core.has_active_stream_motion(),
                 ) {
+                    let lease_snap = core.stream_lease_snapshot().await;
                     let snap = {
                         let mut g = inner.lock().await;
                         g.phase = ph;
@@ -798,6 +890,7 @@ pub(crate) async fn run_streaming_task(
                         g.last_error = le;
                         g.inflight = inf;
                         g.lease_active = la;
+                        g.lease = lease_snap;
                         g.snapshot_locked(now_ms())
                     };
                     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
@@ -927,6 +1020,7 @@ pub(crate) async fn run_streaming_task(
                     "minimal" | "low" => 1536,
                     _ => 2048,
                 };
+                let was_escalated = escalate_next_tick;
                 let include_history = !escalate_next_tick;
                 escalate_next_tick = false;
 
@@ -956,6 +1050,40 @@ pub(crate) async fn run_streaming_task(
                     once_dispatched = true;
                 }
 
+                let started_ms = now_ms();
+                let tick_id = {
+                    let mut g = inner.lock().await;
+                    g.telemetry.ticks_dispatched += 1;
+                    g.telemetry.start_tick(
+                        StreamingTickRecord {
+                            id: 0,
+                            req_id,
+                            task_id: task_id.clone(),
+                            frame_seq: frame.seq,
+                            started_ms,
+                            finished_ms: None,
+                            status: StreamingTickStatus::Inflight,
+                            provider: cfg.provider.clone(),
+                            model: cfg.model.clone(),
+                            reasoning_effort: effort.clone(),
+                            escalated: was_escalated,
+                            dual_frame: used_dual,
+                            telemetry_line: telem_line.clone(),
+                            raw_output: String::new(),
+                            commands: Vec::new(),
+                            invalid_lines: Vec::new(),
+                            finish_reason: None,
+                            error: None,
+                            timing: StageTimingSample {
+                                observe_ms,
+                                ..Default::default()
+                            },
+                            has_frame: true,
+                        },
+                        Some(frame.bytes.clone()),
+                    )
+                };
+
                 let req = VisionStreamRequest {
                     req_id,
                     provider: cfg.provider.clone(),
@@ -976,6 +1104,7 @@ pub(crate) async fn run_streaming_task(
                                     Ok(StreamDelta::Connected) => {
                                         let _ = ev_tx_c.send(RequestEvent {
                                             req_id,
+                                            tick_id,
                                             body_epoch,
                                             task_epoch: cur_task_epoch,
                                             started_at,
@@ -987,6 +1116,7 @@ pub(crate) async fn run_streaming_task(
                                         if ev_tx_c
                                             .send(RequestEvent {
                                                 req_id,
+                                                tick_id,
                                                 body_epoch,
                                                 task_epoch: cur_task_epoch,
                                                 started_at,
@@ -1001,6 +1131,7 @@ pub(crate) async fn run_streaming_task(
                                     Ok(StreamDelta::FinishReason(reason)) => {
                                         let _ = ev_tx_c.send(RequestEvent {
                                             req_id,
+                                            tick_id,
                                             body_epoch,
                                             task_epoch: cur_task_epoch,
                                             started_at,
@@ -1011,6 +1142,7 @@ pub(crate) async fn run_streaming_task(
                                     Err(err) => {
                                         let _ = ev_tx_c.send(RequestEvent {
                                             req_id,
+                                            tick_id,
                                             body_epoch,
                                             task_epoch: cur_task_epoch,
                                             started_at,
@@ -1023,6 +1155,7 @@ pub(crate) async fn run_streaming_task(
                             }
                             let _ = ev_tx_c.send(RequestEvent {
                                 req_id,
+                                tick_id,
                                 body_epoch,
                                 task_epoch: cur_task_epoch,
                                 started_at,
@@ -1033,6 +1166,7 @@ pub(crate) async fn run_streaming_task(
                         Err(err) => {
                             let _ = ev_tx_c.send(RequestEvent {
                                 req_id,
+                                tick_id,
                                 body_epoch,
                                 task_epoch: cur_task_epoch,
                                 started_at,
@@ -1044,15 +1178,9 @@ pub(crate) async fn run_streaming_task(
                 });
                 inflight.push(InFlightReq { req_id, handle });
 
-                {
-                    let mut g = inner.lock().await;
-                    g.telemetry.ticks_dispatched += 1;
-                    g.inflight = inflight.len();
-                    g.lease_active = core.has_active_stream_motion();
-                }
-
+                let lease_snap = core.stream_lease_snapshot().await;
                 if let Some((ph, gl, lc, le, inf, la)) = broadcast_status(
-                    false,
+                    true,
                     phase,
                     &goal,
                     last_cmd_str.clone(),
@@ -1068,6 +1196,7 @@ pub(crate) async fn run_streaming_task(
                         g.last_error = le;
                         g.inflight = inf;
                         g.lease_active = la;
+                        g.lease = lease_snap;
                         g.snapshot_locked(now_ms())
                     };
                     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
@@ -1078,8 +1207,10 @@ pub(crate) async fn run_streaming_task(
 
     flush_inflight(&mut inflight, &mut req_states);
     core.set_stream_task_goal(None).await;
+    let now_t = now_ms();
     let snap = {
         let mut g = inner.lock().await;
+        g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
         if g.active_task_id.as_deref() == Some(task_id.as_str()) {
             g.active_task_id = None;
             g.ctrl_tx = None;
@@ -1087,13 +1218,14 @@ pub(crate) async fn run_streaming_task(
             g.phase = final_phase;
             g.inflight = 0;
             g.lease_active = core.has_active_stream_motion();
+            g.lease = None;
             g.pending_question = None;
             g.yield_source = None;
             if let Some(note) = final_note {
                 g.last_result = Some(note);
             }
         }
-        g.snapshot_locked(now_ms())
+        g.snapshot_locked(now_t)
     };
     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
     info!(task_id = %task_id, "Streaming task ended");

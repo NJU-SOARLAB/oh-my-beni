@@ -1264,7 +1264,51 @@ export interface AgentCommEntry {
   text: string;
 }
 
+export type StreamingTickStatus = "inflight" | "executed" | "superseded" | "empty" | "error";
+
+export interface StreamingTickRecord {
+  id: number;
+  req_id: number;
+  task_id: string;
+  frame_seq: number;
+  started_ms: number;
+  finished_ms: number | null;
+  status: StreamingTickStatus;
+  provider: string;
+  model: string;
+  reasoning_effort: string;
+  escalated: boolean;
+  dual_frame: boolean;
+  telemetry_line: string;
+  raw_output: string;
+  commands: string[];
+  invalid_lines: string[];
+  finish_reason: string | null;
+  error: string | null;
+  timing: StageTimingSample;
+  has_frame: boolean;
+}
+
+export interface LatencyPoint {
+  ts_ms: number;
+  req_id: number;
+  ttft_ms: number;
+  tick_ms: number;
+}
+
+export interface StreamLeaseSnapshot {
+  forward: number;
+  turn: number;
+  gimbal_yaw: number;
+  pitch: number;
+  speed_scale: number;
+  remaining_ms: number;
+  ramp_down_ms: number;
+  gate: "open" | "soft_paused" | "yielded";
+}
+
 export interface StreamingStatusSnapshot {
+  server_now_ms: number;
   config: StreamingConfig;
   phase: StreamingPhase;
   task_id: string | null;
@@ -1273,6 +1317,7 @@ export interface StreamingStatusSnapshot {
   mode: StreamingMode | null;
   inflight: number;
   lease_active: boolean;
+  lease: StreamLeaseSnapshot | null;
   last_command: string | null;
   last_result: string | null;
   last_error: string | null;
@@ -1280,6 +1325,8 @@ export interface StreamingStatusSnapshot {
   yield_source: string | null;
   stats: StreamingStatsSnapshot;
   messages: AgentCommEntry[];
+  ticks: StreamingTickRecord[];
+  latency_history: LatencyPoint[];
 }
 
 export interface StreamingModelOption {
@@ -1350,6 +1397,15 @@ export async function stopStreamingTask(reason?: string): Promise<StreamingStatu
 
 export async function resumeStreamingTask(role: UiRole = "debug"): Promise<StreamingStatusSnapshot> {
   const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/resume", {
+    method: "POST",
+    role,
+    body: {},
+  });
+  return res.data;
+}
+
+export async function clearStreamingHistory(role: UiRole = "debug"): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/clear", {
     method: "POST",
     role,
     body: {},

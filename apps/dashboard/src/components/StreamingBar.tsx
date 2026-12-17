@@ -40,6 +40,7 @@ interface StreamingBarProps {
   role: UiRole;
   onStatusChange: (next: StreamingStatusSnapshot) => void;
   onOpenSettings: () => void;
+  onOpenMonitor?: () => void;
   notify: (msg: string) => void;
 }
 
@@ -48,6 +49,7 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
   role,
   onStatusChange,
   onOpenSettings,
+  onOpenMonitor,
   notify,
 }) => {
   const [goalInput, setGoalInput] = useState("");
@@ -188,6 +190,16 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
             <span className="stream-err-chip" title={status.last_error}>
               {status.last_error}
             </span>
+          )}
+          {onOpenMonitor && (
+            <button
+              type="button"
+              className="stream-btn"
+              onClick={onOpenMonitor}
+              title={t("打开独立流式监控面板（与 Agent 并行）", "Open full streaming monitor view")}
+            >
+              {t("监控面板", "Monitor")}
+            </button>
           )}
           <button
             type="button"

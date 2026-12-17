@@ -238,8 +238,12 @@ class BrowserDemoEngine {
     last_error: string | null;
     pending_question: string | null;
     yield_source: string | null;
+    server_now_ms: number;
+    lease: null;
     stats: Record<string, unknown>;
     messages: Array<{ ts_ms: number; from: string; to: string; kind: string; text: string }>;
+    ticks: Array<Record<string, unknown>>;
+    latency_history: Array<{ ts_ms: number; req_id: number; ttft_ms: number; tick_ms: number }>;
   } = {
     config: {
       enabled: false,
@@ -266,6 +270,8 @@ class BrowserDemoEngine {
     last_error: null,
     pending_question: null,
     yield_source: null,
+    server_now_ms: Date.now(),
+    lease: null,
     stats: {
       ticks_dispatched: 0,
       ticks_completed: 0,
@@ -284,6 +290,8 @@ class BrowserDemoEngine {
       p95_tick_ms: 0,
     },
     messages: [],
+    ticks: [],
+    latency_history: [],
   };
   private demoOmniState: Record<string, unknown> = {
     configured: false,
@@ -1894,6 +1902,7 @@ class BrowserDemoEngine {
       } as T;
     }
     if (path === "/api/streaming/status") {
+      this.demoStreamingState.server_now_ms = Date.now();
       return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
     if (path === "/api/streaming/config") {
@@ -1940,6 +1949,15 @@ class BrowserDemoEngine {
     }
     if (path === "/api/streaming/resume") {
       if (this.demoStreamingState.task_id) this.demoStreamingState.phase = "running";
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
+    }
+    if (path === "/api/streaming/clear") {
+      this.demoStreamingState.ticks = [];
+      this.demoStreamingState.messages = [];
+      this.demoStreamingState.latency_history = [];
+      this.demoStreamingState.last_command = null;
+      this.demoStreamingState.last_error = null;
+      this.demoStreamingState.last_result = null;
       return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
     if (path === "/api/connect") {

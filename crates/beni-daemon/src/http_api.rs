@@ -191,6 +191,8 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/streaming/tell", post(post_streaming_tell))
         .route("/api/streaming/stop", post(post_streaming_stop))
         .route("/api/streaming/resume", post(post_streaming_resume))
+        .route("/api/streaming/clear", post(post_streaming_clear))
+        .route("/api/streaming/frame/{id}", get(get_streaming_frame))
         .route(
             "/api/streaming/mock-frame",
             post(post_streaming_mock_frame).layer(DefaultBodyLimit::max(VOICE_UPLOAD_MAX_BODY_BYTES)),
@@ -3846,6 +3848,33 @@ async fn post_streaming_resume(
         .await
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+async fn post_streaming_clear(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role == ClientRole::ChildSurface {
+        return Err(api_err(StatusCode::FORBIDDEN, "ChildSurface cannot clear streaming history"));
+    }
+    let snap = st.streaming.clear_history().await;
+    Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+async fn get_streaming_frame(
+    State(st): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<u64>,
+) -> Response {
+    match st.streaming.get_frame(id).await {
+        Some(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "private, max-age=300")
+            .body(Body::from(bytes.as_ref().clone()))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[derive(Deserialize)]
