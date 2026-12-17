@@ -155,6 +155,12 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
             <span className="stream-goal-text" title={status.goal ?? ""}>
               {status.goal}
             </span>
+            <span className="stream-meta-chip mono" title={t("已派发帧数与在途并发", "Dispatched frames and in-flight requests")}>
+              {t("帧", "F")}{status.stats.ticks_dispatched} · {status.inflight}/{status.config.pipeline_depth}
+              {(status.stats.p50_ttft_ms || status.stats.last.ttft_ms) > 0
+                ? ` · ${status.stats.p50_ttft_ms || status.stats.last.ttft_ms}ms`
+                : ""}
+            </span>
             {status.last_command && (
               <code className="stream-cmd-chip" title={t("最近一条流式指令", "Last streaming command")}>
                 {status.last_command}
@@ -306,7 +312,7 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
     enabled: false,
     provider: "deepseek-official",
     model: "deepseek-flash",
-    reasoning_effort: "low",
+    reasoning_effort: "none",
     pipeline_depth: 2,
     target_tick_ms: 440,
     lease_ttl_ms: 1200,
@@ -387,10 +393,10 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
             disabled={saving || !canEdit}
             onChange={(e) => void patchCfg({ reasoning_effort: e.target.value as StreamingReasoningEffort })}
           >
-            <option value="none">none ({t("最快", "fastest")})</option>
+            <option value="none">none ({t("默认·最快", "default · fastest")})</option>
             <option value="minimal">minimal</option>
-            <option value="low">low ({t("默认", "default")})</option>
-            <option value="medium">medium</option>
+            <option value="low">low ({t("较慢", "slower")})</option>
+            <option value="medium">medium ({t("最慢", "slowest")})</option>
           </select>
         </div>
 

@@ -60,6 +60,7 @@ struct RequestEvent {
 enum RequestEventKind {
     Connected,
     Chunk(String),
+    FinishReason(String),
     Error(String),
     Finished,
 }
@@ -72,6 +73,8 @@ struct PerReqState {
     first_line_ms: u64,
     dispatch_ms: u64,
     recorded_sample: bool,
+    saw_any_command: bool,
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -117,6 +120,7 @@ pub(crate) async fn run_streaming_task(
     let mut once_dispatched = false;
     let mut preview_requested = false;
     let mut consecutive_errors: u32 = 0;
+    let mut consecutive_empty: u32 = 0;
 
     core.set_stream_gate(StreamingGateState::Open, true).await;
     core.set_stream_task_goal(Some(&task_id)).await;
@@ -346,6 +350,9 @@ pub(crate) async fn run_streaming_task(
                         }
                         outcomes = state.parser.push(&text);
                     }
+                    RequestEventKind::FinishReason(reason) => {
+                        state.finish_reason = Some(reason);
+                    }
                     RequestEventKind::Error(err) => {
                         req_err = Some(err);
                         finished = true;
@@ -360,11 +367,14 @@ pub(crate) async fn run_streaming_task(
                     consecutive_errors += 1;
                     last_err_str = Some(err.clone());
                     warn!(task_id = %task_id, req_id = ev.req_id, error = %err, "Streaming provider error");
-                    {
+                    let snap = {
                         let mut g = inner.lock().await;
                         g.telemetry.provider_errors += 1;
                         g.last_error = Some(err.clone());
-                    }
+                        g.inflight = inflight.len().saturating_sub(1);
+                        g.snapshot_locked(now_ms())
+                    };
+                    core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                     inflight.retain(|r| r.req_id != ev.req_id);
                     req_states.remove(&ev.req_id);
                     if consecutive_errors >= 3 {
@@ -437,7 +447,11 @@ pub(crate) async fn run_streaming_task(
                             }
 
                             consecutive_errors = 0;
+                            consecutive_empty = 0;
                             last_err_str = None;
+                            if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                st.saw_any_command = true;
+                            }
                             let dispatch_t0 = Instant::now();
                             let label = cmd.short_label();
                             let is_mut = cmd.is_state_mutating();
@@ -740,7 +754,21 @@ pub(crate) async fn run_streaming_task(
                     last_dispatched_seq = None;
                 } else if finished {
                     inflight.retain(|r| r.req_id != ev.req_id);
-                    req_states.remove(&ev.req_id);
+                    if let Some(done_st) = req_states.remove(&ev.req_id) {
+                        if !done_st.saw_any_command && ev.req_id >= latest_executed_req_id {
+                            consecutive_empty += 1;
+                            if done_st.finish_reason.as_deref() == Some("length") || consecutive_empty >= 2 {
+                                let msg = if done_st.finish_reason.as_deref() == Some("length") {
+                                    "模型返回空内容（思考耗尽 max_tokens），建议将思考深度设为 none".to_string()
+                                } else {
+                                    "模型连续返回空内容，请检查模型或将思考深度设为 none".to_string()
+                                };
+                                warn!(task_id = %task_id, req_id = ev.req_id, finish_reason = ?done_st.finish_reason, "{msg}");
+                                last_err_str = Some(msg.clone());
+                                inner.lock().await.last_error = Some(msg);
+                            }
+                        }
+                    }
                 }
 
                 if should_break {
@@ -884,9 +912,20 @@ pub(crate) async fn run_streaming_task(
 
                 let telem_line = format_telemetry_line(&telem, frame_age_ms, odom_delta_cm);
                 let effort = if escalate_next_tick {
-                    "medium".to_string()
+                    if cfg.reasoning_effort == "none" {
+                        "low".to_string()
+                    } else {
+                        "medium".to_string()
+                    }
                 } else {
                     cfg.reasoning_effort.clone()
+                };
+                // Reasoning models (e.g. deepseek-flash) count `reasoning_content` inside `max_tokens`;
+                // keep `none` tight at 96 tokens and allocate generous headroom when thinking is enabled.
+                let max_tokens = match effort.as_str() {
+                    "none" => 96,
+                    "minimal" | "low" => 1536,
+                    _ => 2048,
                 };
                 let include_history = !escalate_next_tick;
                 escalate_next_tick = false;
@@ -925,7 +964,7 @@ pub(crate) async fn run_streaming_task(
                     system: system_prompt.clone(),
                     user_text,
                     frames,
-                    max_tokens: 96,
+                    max_tokens,
                 };
                 let brain_c = brain.clone();
                 let ev_tx_c = ev_tx.clone();
@@ -958,6 +997,16 @@ pub(crate) async fn run_streaming_task(
                                         {
                                             return;
                                         }
+                                    }
+                                    Ok(StreamDelta::FinishReason(reason)) => {
+                                        let _ = ev_tx_c.send(RequestEvent {
+                                            req_id,
+                                            body_epoch,
+                                            task_epoch: cur_task_epoch,
+                                            started_at,
+                                            observe_ms,
+                                            kind: RequestEventKind::FinishReason(reason),
+                                        });
                                     }
                                     Err(err) => {
                                         let _ = ev_tx_c.send(RequestEvent {

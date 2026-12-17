@@ -245,7 +245,7 @@ class BrowserDemoEngine {
       enabled: false,
       provider: "deepseek-official",
       model: "deepseek-flash",
-      reasoning_effort: "low",
+      reasoning_effort: "none",
       pipeline_depth: 2,
       target_tick_ms: 440,
       lease_ttl_ms: 1200,

@@ -38,6 +38,8 @@ pub enum StreamDelta {
     Connected,
     /// Raw text chunk from the model (not reasoning text).
     Text(String),
+    /// Upstream `finish_reason` (e.g. `"stop"`, `"length"`).
+    FinishReason(String),
 }
 
 pub type BoxStreamFuture<'a> =
@@ -140,14 +142,16 @@ impl VisionStreamBrain for LiveVisionStreamBrain {
 fn build_openai_compat_body(provider: &str, req: &VisionStreamRequest) -> Value {
     let mut user_parts: Vec<Value> = Vec::with_capacity(req.frames.len() + 1);
     user_parts.push(json!({ "type": "text", "text": req.user_text }));
+    let include_detail = !matches!(provider, "deepseek-official" | "deepseek" | "bailian");
     for frame in &req.frames {
         let b64 = base64::engine::general_purpose::STANDARD.encode(frame.as_slice());
+        let mut img_obj = json!({ "url": format!("data:image/jpeg;base64,{b64}") });
+        if include_detail {
+            img_obj["detail"] = json!("low");
+        }
         user_parts.push(json!({
             "type": "image_url",
-            "image_url": {
-                "url": format!("data:image/jpeg;base64,{b64}"),
-                "detail": "low"
-            }
+            "image_url": img_obj
         }));
     }
 
@@ -292,6 +296,13 @@ async fn consume_sse_response(
                     return Ok(());
                 }
             }
+            if let Some(fr) = val
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = tx.send(Ok(StreamDelta::FinishReason(fr.to_string())));
+            }
         }
     }
     Ok(())
@@ -340,11 +351,19 @@ pub async fn list_streaming_models(
         },
         StreamingModelOption {
             provider: "deepseek-official".into(),
-            model: "deepseek-chat".into(),
-            label: "DeepSeek Chat".into(),
+            model: "deepseek-v4-pro".into(),
+            label: "DeepSeek V4 Pro".into(),
             via: "direct".into(),
             available: has_ds,
             hint: (!has_ds).then(|| "需配置 DeepSeek API Key".into()),
+        },
+        StreamingModelOption {
+            provider: "bailian".into(),
+            model: "deepseek-v4.1-flash".into(),
+            label: "百炼 DeepSeek V4.1 Flash".into(),
+            via: "direct".into(),
+            available: has_bailian,
+            hint: (!has_bailian).then(|| "需配置百炼 API Key".into()),
         },
         StreamingModelOption {
             provider: "bailian".into(),
@@ -369,6 +388,14 @@ pub async fn list_streaming_models(
             via: "direct".into(),
             available: has_bailian,
             hint: (!has_bailian).then(|| "需配置百炼 API Key".into()),
+        },
+        StreamingModelOption {
+            provider: "openrouter".into(),
+            model: "deepseek/deepseek-v4.1-flash".into(),
+            label: "OpenRouter DeepSeek V4.1 Flash".into(),
+            via: "direct".into(),
+            available: has_or,
+            hint: (!has_or).then(|| "需配置 OpenRouter API Key".into()),
         },
         StreamingModelOption {
             provider: "openrouter".into(),

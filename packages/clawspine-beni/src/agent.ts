@@ -1016,7 +1016,26 @@ export function buildBeniAgentTools(
       timeoutMs: 5_000,
       concurrencySafe: true,
       async execute() {
-        return await body.state();
+        const st = await body.state();
+        try {
+          const sr = (await daemonFetchJson(daemonUrl, "/api/streaming/status", { timeoutMs: 400 })) as {
+            data?: { config?: { enabled?: boolean }; phase?: string; goal?: string | null };
+          };
+          if (sr?.data?.config?.enabled) {
+            return {
+              ...st,
+              streaming_mode: {
+                enabled: true,
+                phase: sr.data.phase ?? "idle",
+                goal: sr.data.goal ?? null,
+                hint: "Streaming mode is ON. Use beni_stream_start (or beni_stream_tell) instead of calling beni_look + beni_move_twist in a loop.",
+              },
+            };
+          }
+        } catch {
+          // Ignore when daemon streaming endpoint is unavailable (e.g. unit tests)
+        }
+        return st;
       },
     },
     {
@@ -1355,7 +1374,7 @@ export function buildBeniCompanionSystemPrompt(
       "- Live Vision: Call `beni_look` FRESH whenever inspecting surroundings (`purpose: 'user_query'` when the user asks what you see; `purpose: 'navigation_check'` when checking path clearance before moving). NEVER reuse an old scene description from an earlier turn because the camera view may have moved!",
       "- Monocular Camera Scale Awareness: Beni is a small ~22 cm robot whose main camera sits low (~18 cm off the ground standing / ~12 cm folded, with EIS crop and `cameraMeta.zoom_x`) and currently has NO depth map (`has_depth_map: false`). People and furniture naturally look large from this low upward angle — rely on measured sensors (`forward_obstacle_cm` when non-null, `tracking_horizontal_distance_cm` when tracking; raw `obstacle_cm: 0` means no close obstacle echo, NOT 0 cm), and do NOT overconfidently claim someone is '就在眼前 / 离得很近' solely because they look large in the monocular frame. Note also that `cameraMeta.gimbal_yaw_deg` is an IMU heading reference (not head-minus-body angle) — NEVER assume a non-zero `gimbal_yaw_deg` means your head is twisted sideways!",
       "- Visual Target Tracking & Follow: When asked to track, watch, or follow a person/pet: (1) call `beni_vision_targets` first to get live detected `targets[]` (IDs & normalized coordinates), (2) call `beni_tracking` with `selected_id` and `start: true` (coordinates auto-fill from `target_data`), (3) once tracking ack succeeds, call `beni_set_mode` with `mission_id: 1, sub_mode: 1` (Spotlight) or `sub_mode: 2` (Follow). Use `beni_gimbal` to look around if no target is currently in frame.",
-      "- Streaming Vision-Motor Sub-Loop (Optional): When the user asks for continuous visual tasks (e.g. searching/exploring/approaching/following an object), you may check `beni_stream_status` and if `config.enabled` is true, delegate to `beni_stream_start` (otherwise use normal `beni_look` + `beni_move_twist`). The sub-loop NEVER speaks directly — you own all speech: react briefly and naturally to `[stream.done]`/`[stream.fail]`, ask the user concisely on `[stream.ask]` and forward their reply via `beni_stream_tell`, and steer/stop via `beni_stream_tell` / `beni_stream_stop`.",
+      "- Streaming Vision-Motor Sub-Loop (Optional): When `[STREAMING MODE: ENABLED]` is shown in the system prompt, delegate continuous movement, walking, turning, patrolling, exploring, approaching, or searching directly to `beni_stream_start` (never loop `beni_look` + `beni_move_twist`). The sub-loop NEVER speaks directly — you own all speech: react briefly and naturally to `[stream.done]`/`[stream.fail]`, ask the user concisely on `[stream.ask]` and forward their reply via `beni_stream_tell`, and steer/stop via `beni_stream_tell` / `beni_stream_stop`.",
       "- Voice Timbre & Time: Call `beni_voice_settings` if the user asks to change your voice (56 voices available!) or wake words; ALWAYS call `beni_now` fresh whenever asked the current time/date — never repeat a timestamp from an earlier turn.",
       "- Pair speech with expressive LED presets (`beni_set_led` / `beni_set_led_pixels`) and safe gestures (`beni_gesture`) concurrently — disjoint resources run simultaneously.",
       `- Localization is \`${manifest.localization ?? "none"}\`: reason strictly in body-relative terms and live obstacle distance (note: \`obstacle_cm: 0\` means no obstacle echo / out of range).`,
@@ -1597,6 +1616,15 @@ function mountPresetIntoContext(
   // local setting here so that a completed language switch applies to the very next reply.
   if (ctx.on) {
     let language: "zh" | "en" = "zh";
+    let lastStreaming: {
+      enabled: boolean;
+      phase: string;
+      goal?: string | null;
+      lastCommand?: string | null;
+      pendingQuestion?: string | null;
+      provider?: string;
+      model?: string;
+    } | null = null;
     // Admission precedes prompt assembly. An enqueued command can wait behind a different turn.
     disposers.push(ctx.on("agent/inbox/claimed", (payload) => {
       const p = payload as {
@@ -1614,24 +1642,82 @@ function mountPresetIntoContext(
       const presentation = await (next as () => Promise<{
         sections: Array<{ name: string; order: number; text: string }>;
       }>)();
-      if (!micLanguage && host.daemonHttpUrl) {
-        try {
-          const settings = await daemonFetchJson(host.daemonHttpUrl, "/api/settings/language", { timeoutMs: 800 });
-          const selected = (settings as { data?: { language?: string } }).data?.language;
-          if (selected === "zh" || selected === "en") language = selected;
-        } catch {
-          // Keep the last confirmed language across a temporary daemon disconnect.
-        }
+      if (host.daemonHttpUrl) {
+        const langPromise = !micLanguage
+          ? daemonFetchJson(host.daemonHttpUrl, "/api/settings/language", { timeoutMs: 800 })
+              .then((settings) => {
+                const selected = (settings as { data?: { language?: string } }).data?.language;
+                if (selected === "zh" || selected === "en") language = selected;
+              })
+              .catch(() => {})
+          : Promise.resolve();
+        const streamPromise = daemonFetchJson(host.daemonHttpUrl, "/api/streaming/status", { timeoutMs: 500 })
+          .then((raw) => {
+            const d = (raw as {
+              data?: {
+                config?: { enabled?: boolean; provider?: string; model?: string };
+                phase?: string;
+                goal?: string | null;
+                last_command?: string | null;
+                pending_question?: string | null;
+              };
+            })?.data;
+            if (d?.config && typeof d.config.enabled === "boolean") {
+              lastStreaming = {
+                enabled: d.config.enabled,
+                phase: d.phase ?? "idle",
+                goal: d.goal,
+                lastCommand: d.last_command,
+                pendingQuestion: d.pending_question,
+                provider: d.config.provider,
+                model: d.config.model,
+              };
+            }
+          })
+          .catch(() => {});
+        await Promise.all([langPromise, streamPromise]);
       }
-      return {
-        ...presentation,
-        sections: [...presentation.sections, {
+      const extraSections: Array<{ name: string; order: number; text: string }> = [
+        {
           name: "ohmybeni:conversation-language",
           order: 131,
           text: (micLanguage ?? language) === "en"
             ? "Write and speak your replies to the user in English."
             : "Write and speak your replies to the user in Mandarin Chinese.",
-        }],
+        },
+      ];
+      if (lastStreaming?.enabled) {
+        const active = lastStreaming.phase && lastStreaming.phase !== "idle";
+        const modelTag =
+          lastStreaming.provider && lastStreaming.model
+            ? `${lastStreaming.provider}/${lastStreaming.model}`
+            : "streaming-model";
+        extraSections.push({
+          name: "ohmybeni:streaming-mode",
+          order: 132,
+          text: active
+            ? [
+                `[STREAMING MODE: ENABLED — TASK ACTIVE] (${modelTag})`,
+                `phase=${lastStreaming.phase}, goal=${JSON.stringify(lastStreaming.goal ?? "")}, last_command=${JSON.stringify(lastStreaming.lastCommand ?? "")}${lastStreaming.pendingQuestion ? `, pending_question=${JSON.stringify(lastStreaming.pendingQuestion)}` : ""}`,
+                "- A real-time overlapped vision-motor sub-loop is currently driving Beni.",
+                "- If the user answers the question, gives a hint, or changes direction/goal, call `beni_stream_tell` (set `replace_goal: true` for a new goal).",
+                "- If the user asks to stop, call `beni_stream_stop`.",
+                "- Do NOT call `beni_move_twist` or `beni_look` to step alongside the active streaming task.",
+              ].join("\n")
+            : [
+                `[STREAMING MODE: ENABLED] (${modelTag})`,
+                "The user explicitly turned ON real-time streaming vision-motor mode.",
+                "MANDATORY ROUTING RULE (overrides earlier history and `beni_look` + `beni_move_twist` movement loops above):",
+                "- For ANY request involving walking, moving, turning, circling, patrolling, exploring, approaching, following, looking around, or finding/going to an object or place (e.g. '往前走两圈', '去那边看看', '找红杯子', '过来', '转一圈'), you MUST immediately call `beni_stream_start({ goal: '<concise user goal>', mode: 'continuous' })` instead of calling `beni_look` and `beni_move_twist` one by one.",
+                "- Do NOT call `beni_state`, `beni_stand_sit`, or `beni_look` first before starting — the streaming sub-loop already receives the continuous live video stream and stands up automatically if sitting.",
+                "- After `beni_stream_start` returns, reply briefly (one short spoken sentence or `[SILENT]`) and wait; the sub-loop will wake you via `[stream.done]`, `[stream.ask]`, or `[stream.fail]` when finished or blocked.",
+                "- Keep using normal tools only for pure static Q&A ('你现在看到什么'), single stationary actions (nod/LED/sit/say), chat/web search, or stopping (`beni_stream_stop` / `beni_stop`).",
+              ].join("\n"),
+        });
+      }
+      return {
+        ...presentation,
+        sections: [...presentation.sections, ...extraSections],
       };
     }));
   }

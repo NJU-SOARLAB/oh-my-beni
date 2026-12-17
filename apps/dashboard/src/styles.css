@@ -10117,6 +10117,9 @@ body.touch-cockpit-lock .ipad-floating-dock {
   font-size: 12px;
   flex: none;
 }
+.workspace-cockpit > .stream-bar {
+  margin: 0 0 8px;
+}
 .stream-bar-main {
   display: flex;
   align-items: center;

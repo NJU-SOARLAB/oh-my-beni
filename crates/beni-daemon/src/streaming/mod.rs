@@ -81,7 +81,7 @@ impl Default for StreamingConfig {
             enabled: false,
             provider: "deepseek-official".into(),
             model: "deepseek-flash".into(),
-            reasoning_effort: "low".into(),
+            reasoning_effort: "none".into(),
             pipeline_depth: 2,
             target_tick_ms: 440,
             lease_ttl_ms: 1200,
@@ -106,7 +106,7 @@ impl StreamingConfig {
         let eff = self.reasoning_effort.trim().to_ascii_lowercase();
         self.reasoning_effort = match eff.as_str() {
             "none" | "minimal" | "low" | "medium" => eff,
-            _ => "low".into(),
+            _ => "none".into(),
         };
         self.pipeline_depth = self.pipeline_depth.clamp(1, 3);
         self.target_tick_ms = self.target_tick_ms.clamp(120, 3000);

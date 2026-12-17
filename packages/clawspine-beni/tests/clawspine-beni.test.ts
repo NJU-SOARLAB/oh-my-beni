@@ -450,14 +450,39 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
     const assemble = listeners.get("system-prompt/assemble")![0]!;
     const fetchSetting = vi.spyOn(globalThis, "fetch");
     try {
-      for (const [language, expected] of [["zh", "Mandarin Chinese"], ["en", "English"]]) {
-        fetchSetting.mockResolvedValueOnce(Response.json({ ok: true, data: { language } }));
+      let currentLang = "zh";
+      let streamingEnabled = false;
+      fetchSetting.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/api/settings/language")) {
+          return Response.json({ ok: true, data: { language: currentLang } });
+        }
+        if (url.includes("/api/streaming/status")) {
+          return Response.json({
+            ok: true,
+            data: {
+              config: { enabled: streamingEnabled, provider: "deepseek-official", model: "deepseek-flash" },
+              phase: "idle",
+            },
+          });
+        }
+        return Response.json({ ok: false }, { status: 404 });
+      });
+      for (const [language, expected] of [["zh", "Mandarin Chinese"], ["en", "English"]] as const) {
+        currentLang = language;
         const prompt = await assemble({}, {}, async () => ({ sections: [] })) as {
           sections: Array<{ name: string; text: string }>;
         };
         expect(prompt.sections.find((s) => s.name === "ohmybeni:conversation-language")?.text)
           .toContain(expected);
+        expect(prompt.sections.find((s) => s.name === "ohmybeni:streaming-mode")).toBeUndefined();
       }
+      streamingEnabled = true;
+      const streamPrompt = await assemble({}, {}, async () => ({ sections: [] })) as {
+        sections: Array<{ name: string; text: string }>;
+      };
+      expect(streamPrompt.sections.find((s) => s.name === "ohmybeni:streaming-mode")?.text)
+        .toContain("STREAMING MODE: ENABLED");
     } finally {
       fetchSetting.mockRestore();
     }
@@ -517,14 +542,23 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       fire("agent/inbox/claimed", { turn, message: { source } });
       fire("agent/inbox/inserted", { message: { source: { kind: "user", rpcId: "queued-typed" } } });
       fire("agent/inbox/claimed", { turn, message: { source: { kind: "runtime-context" } } });
-      const fetchLanguage = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: { language: "zh" } }));
+      const fetchLanguage = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/api/streaming/status")) {
+          return Response.json({ ok: true, data: { config: { enabled: false }, phase: "idle" } });
+        }
+        return Response.json({ data: { language: "zh" } });
+      });
       try {
         const prompt = await assemble({}, { agent: fakeAgent }, async () => ({ sections: [] })) as {
           sections: Array<{ name: string; text: string }>;
         };
         expect(prompt.sections.find((s) => s.name === "ohmybeni:conversation-language")?.text)
           .toContain(selected === "en" ? "English" : "Mandarin Chinese");
-        expect(fetchLanguage).toHaveBeenCalledTimes(selected ? 0 : 1);
+        const langCalls = fetchLanguage.mock.calls.filter(([input]) =>
+          String(input).includes("/api/settings/language"),
+        );
+        expect(langCalls).toHaveLength(selected ? 0 : 1);
       } finally {
         fetchLanguage.mockRestore();
       }
