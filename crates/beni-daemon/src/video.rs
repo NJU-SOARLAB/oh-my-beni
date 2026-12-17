@@ -424,22 +424,27 @@ impl VideoDecoderHub {
         }
     }
 
-    /// Update the live odometry pose used to stamp incoming decoded frames (lock-free of async runtime).
-    pub fn update_pose_odom(&self, x_m: f32, y_m: f32, yaw_deg: f32) {
+    /// Update the live odometry pose (and optional head-relative gimbal yaw in deg from joint 6)
+    /// used to stamp incoming decoded frames (lock-free of async runtime).
+    pub fn update_pose_odom(&self, x_m: f32, y_m: f32, yaw_deg: f32, gimbal_rel_deg: Option<f32>) {
         let mut g = self.latest_pose.lock().unwrap_or_else(|e| e.into_inner());
         let p = g.get_or_insert_with(FramePose::default);
         p.x_m = x_m;
         p.y_m = y_m;
         p.yaw_deg = yaw_deg;
+        if let Some(gim) = gimbal_rel_deg {
+            p.gimbal_deg = gim;
+        }
     }
 
-    /// Update live gimbal/pitch/velocity fields used to stamp incoming decoded frames.
-    pub fn update_pose_body(&self, velocity_cms: i32, pitch_deg: f32, gimbal_deg: f32) {
+    /// Update live pitch/velocity fields used to stamp incoming decoded frames.
+    /// Does NOT overwrite `gimbal_deg` because `robot/status.gimbal_angle` is in the robot-boot
+    /// absolute IMU frame rather than the head-relative joint frame (`BENI-54`).
+    pub fn update_pose_body(&self, velocity_cms: i32, pitch_deg: f32) {
         let mut g = self.latest_pose.lock().unwrap_or_else(|e| e.into_inner());
         let p = g.get_or_insert_with(FramePose::default);
         p.velocity_cms = velocity_cms;
         p.pitch_deg = pitch_deg;
-        p.gimbal_deg = gimbal_deg;
     }
 
     /// Clear cached pose when disconnected so stale poses are never attached to future frames.

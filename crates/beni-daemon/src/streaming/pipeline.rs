@@ -944,6 +944,7 @@ pub(crate) async fn run_streaming_task(
                             }
 
                             let ttl = Duration::from_millis(cfg.lease_ttl_ms.clamp(300, 3000));
+                            let head_nudge_ttl = ttl.min(Duration::from_millis(450));
                             let rpc_timeout = Duration::from_millis(DISCRETE_RPC_TIMEOUT_MS);
                             let mut executed = true;
                             match &cmd {
@@ -955,18 +956,26 @@ pub(crate) async fn run_streaming_task(
                                 } => {
                                     current_axes.forward = *forward;
                                     current_axes.turn = *turn;
-                                    if let Some(g) = gimbal_yaw {
-                                        current_axes.gimbal_yaw = *g;
-                                    }
+                                    let driving = forward.abs() > 0.05 || turn.abs() > 0.05;
+                                    // Chassis-first steering (`BENI-54`): never latch an older
+                                    // `gimbal_yaw`, and ignore trailing `g` while actively driving
+                                    // or turning so the head stays aligned with the body.
+                                    current_axes.gimbal_yaw =
+                                        if driving { 0.0 } else { gimbal_yaw.unwrap_or(0.0) };
                                     if let Some(p) = pitch {
                                         current_axes.pitch = *p;
                                     }
                                     if let Some(st) = req_states.get_mut(&ev.req_id) {
                                         st.wrote_motion_this_tick = true;
-                                        if forward.abs() > 0.05 || turn.abs() > 0.05 {
+                                        if driving {
                                             st.drove_this_tick = true;
                                         }
                                     }
+                                    let lease_ttl = if !driving && current_axes.gimbal_yaw.abs() > 0.05 {
+                                        head_nudge_ttl
+                                    } else {
+                                        ttl
+                                    };
                                     executed = core
                                         .apply_stream_lease(StreamMotionLease {
                                             task_id: task_id.clone(),
@@ -977,17 +986,29 @@ pub(crate) async fn run_streaming_task(
                                             gimbal_yaw: current_axes.gimbal_yaw,
                                             pitch: current_axes.pitch,
                                             speed_scale: cfg.speed_scale,
-                                            expires_at: Instant::now() + ttl,
+                                            expires_at: Instant::now() + lease_ttl,
                                             ramp_down_ms: cfg.ramp_down_ms,
                                         })
                                         .await;
                                 }
                                 StreamCommand::Head { gimbal_yaw, pitch } => {
-                                    current_axes.gimbal_yaw = *gimbal_yaw;
+                                    let driving = (current_axes.forward.abs() > 0.05
+                                        || current_axes.turn.abs() > 0.05)
+                                        && core.has_active_stream_motion();
+                                    if !driving {
+                                        current_axes.forward = 0.0;
+                                        current_axes.turn = 0.0;
+                                    }
+                                    current_axes.gimbal_yaw = if driving { 0.0 } else { *gimbal_yaw };
                                     current_axes.pitch = *pitch;
                                     if let Some(st) = req_states.get_mut(&ev.req_id) {
                                         st.wrote_motion_this_tick = true;
                                     }
+                                    let lease_ttl = if !driving && current_axes.gimbal_yaw.abs() > 0.05 {
+                                        head_nudge_ttl
+                                    } else {
+                                        ttl
+                                    };
                                     executed = core
                                         .apply_stream_lease(StreamMotionLease {
                                             task_id: task_id.clone(),
@@ -998,12 +1019,14 @@ pub(crate) async fn run_streaming_task(
                                             gimbal_yaw: current_axes.gimbal_yaw,
                                             pitch: current_axes.pitch,
                                             speed_scale: cfg.speed_scale,
-                                            expires_at: Instant::now() + ttl,
+                                            expires_at: Instant::now() + lease_ttl,
                                             ramp_down_ms: cfg.ramp_down_ms,
                                         })
                                         .await;
                                 }
                                 StreamCommand::Keep => {
+                                    // `k` renews chassis drive & pitch only; never keeps spinning the head.
+                                    current_axes.gimbal_yaw = 0.0;
                                     if phase == StreamingPhase::Running {
                                         executed = core
                                             .apply_stream_lease(StreamMotionLease {
@@ -1012,7 +1035,7 @@ pub(crate) async fn run_streaming_task(
                                                 task_epoch,
                                                 forward: current_axes.forward,
                                                 turn: current_axes.turn,
-                                                gimbal_yaw: current_axes.gimbal_yaw,
+                                                gimbal_yaw: 0.0,
                                                 pitch: current_axes.pitch,
                                                 speed_scale: cfg.speed_scale,
                                                 expires_at: Instant::now() + ttl,
@@ -1720,7 +1743,13 @@ pub(crate) async fn run_streaming_task(
                     x_m: telem.get("odom_x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     y_m: telem.get("odom_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     yaw_deg: telem.get("odom_yaw_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                    gimbal_deg: telem.get("gimbal_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0,
+                    gimbal_deg: telem
+                        .get("gimbal_rel_deg")
+                        .and_then(Value::as_f64)
+                        .map(|v| v as f32)
+                        .unwrap_or_else(|| {
+                            telem.get("gimbal_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0
+                        }),
                     pitch_deg: telem.get("pitch_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0,
                     velocity_cms: telem.get("velocity_cms").and_then(Value::as_i64).unwrap_or(0) as i32,
                 });

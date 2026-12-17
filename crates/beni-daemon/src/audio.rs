@@ -1022,6 +1022,9 @@ impl AudioEngine {
 
         let t0 = Instant::now();
         let mut completed = true;
+        let mut sent_count = 0usize;
+        let mut max_late_ms = 0u64;
+        let mut max_publish_ms = 0u64;
         let mut frame_pcm = [0i16; OPUS_FRAME_SAMPLES];
         let mut out_buf = vec![0u8; OPUS_MAX_FRAME_BYTES];
         for (idx, chunk) in pcm.chunks(OPUS_FRAME_SAMPLES).enumerate() {
@@ -1033,6 +1036,11 @@ impl AudioEngine {
             let now = Instant::now();
             if target > now {
                 tokio::time::sleep(target - now).await;
+            } else {
+                let late_ms = now.duration_since(target).as_millis() as u64;
+                if late_ms > max_late_ms {
+                    max_late_ms = late_ms;
+                }
             }
             if self.epoch() != epoch {
                 completed = false;
@@ -1056,7 +1064,13 @@ impl AudioEngine {
                 bail!("Opus frame length out of bounds: {len}");
             }
             let opus_bytes = &out_buf[..len];
+            let pub_t0 = Instant::now();
             self.publish_opus_frame(session, opus_bytes).await?;
+            let pub_ms = pub_t0.elapsed().as_millis() as u64;
+            if pub_ms > max_publish_ms {
+                max_publish_ms = pub_ms;
+            }
+            sent_count += 1;
             self.frames_sent.fetch_add(1, Ordering::Relaxed);
             *self.last_rms.write().await = rms;
             *self.last_activity.lock().await = Instant::now();
@@ -1083,6 +1097,26 @@ impl AudioEngine {
             self.mark_speaking_ended();
         }
         *self.last_rms.write().await = 0.0;
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        if max_late_ms > 40 || max_publish_ms > 40 {
+            warn!(
+                frames = sent_count,
+                elapsed_ms,
+                max_late_ms,
+                max_publish_ms,
+                completed,
+                "Audio play_pcm_ex experienced pacing/publish lag"
+            );
+        } else {
+            debug!(
+                frames = sent_count,
+                elapsed_ms,
+                max_late_ms,
+                max_publish_ms,
+                completed,
+                "Audio play_pcm_ex finished"
+            );
+        }
         Ok(completed)
     }
 

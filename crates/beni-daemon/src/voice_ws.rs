@@ -462,6 +462,9 @@ async fn recognize(
             .as_ref()
             .is_some_and(|f| f.load(Ordering::SeqCst))
         {
+            st.core.audio.set_ducked(false);
+            st.streaming.note_voice_activity(Some(false));
+            st.streaming.on_speech_state(false).await;
             return None;
         }
         match stream_res {
@@ -910,10 +913,20 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
             } else {
                 recognize(&st, job, m, h.tz.clone(), awake, None, None).await
             };
+            st.core.audio.set_ducked(false);
+            st.streaming.note_voice_activity(Some(false));
             let Some(msg) = msg_opt else {
+                st.streaming.on_speech_state(false).await;
                 awake_deadline_asr.store(0, Ordering::Relaxed);
                 continue;
             };
+            let action_str = msg["action"].as_str().unwrap_or("");
+            if action_str.starts_with("ignored_")
+                || action_str.is_empty()
+                || matches!(action_str, "stopped_speaking" | "fast_stop" | "woke_up")
+            {
+                st.streaming.on_speech_state(false).await;
+            }
             match msg["action"].as_str() {
                 Some("fast_stop") => awake_deadline_asr.store(0, Ordering::Relaxed),
                 Some("woke_up" | "dispatched" | "stopped_speaking" | "stream_direct") => {
@@ -1271,9 +1284,11 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                         if st.streaming.is_enabled().await {
                             st.streaming.note_voice_activity(Some(true));
                         }
-                        if st.streaming.is_active().await {
-                            st.core.audio.set_ducked(true);
-                        }
+                        // Do NOT duck speaker volume on raw VAD onset (`BENI-54`): when AEC is
+                        // unconverged or room/motor noise triggers capture, dipping to 25% makes
+                        // speech pump up and down ("忽轻忽重") and can latch across standby-verify
+                        // exits. Real stop phrases and accepted `stream_direct` turns already
+                        // cancel playback directly.
 
                         // Skip cloud streaming ASR during local offline standby (Stage-1A KWS or
                         // Stage-2 Apple Neural Engine verifier) so background chatter spends ZERO
@@ -1443,7 +1458,10 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     }
                     if cap.active() {
                         cap.blocks += 1;
-                        if cap.blocks == 10 && st.streaming.is_active().await {
+                        if cap.blocks == 10
+                            && (!is_wake_mode || awake_now || cap.kws_hit.is_some())
+                            && st.streaming.is_active().await
+                        {
                             st.streaming.on_speech_state(true).await;
                         }
                         // While Beni keeps playing during semantic barge-in capture, AEC residual

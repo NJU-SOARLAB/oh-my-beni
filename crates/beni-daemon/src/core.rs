@@ -1039,6 +1039,7 @@ impl BeniCore {
         let pmu = topics.get("device/status/pmu/osd_status").map(|s| &s.data);
         let targets = topics.get("device/status/tracking/target_info").map(|s| &s.data);
         let track = topics.get("device/status/tracking/status").map(|s| &s.data);
+        let sbatch = topics.get("device/data/robot/sdk_sensor_batch").map(|s| &s.data);
         let odom = self.odometry.lock().await.estimate();
         let connected = self.current_session().await.is_some();
         let mode = *self.mode.read().await;
@@ -1065,6 +1066,7 @@ impl BeniCore {
             "velocity_cms": rstat.and_then(|d| d.get("velocity")).and_then(Value::as_i64).unwrap_or(0),
             "pitch_01deg": rstat.and_then(|d| d.get("pitch_angle")).and_then(Value::as_i64).unwrap_or(0),
             "gimbal_01deg": rstat.and_then(|d| d.get("gimbal_angle")).and_then(Value::as_i64).unwrap_or(0),
+            "gimbal_rel_deg": sbatch.and_then(Value::as_object).and_then(extract_gimbal_rel_deg),
             "obstacle_cm": rstat.and_then(|d| d.get("obstacle_dis")).and_then(Value::as_u64),
             "battery_soc": pmu.and_then(|d| d.get("soc")).and_then(Value::as_u64),
             "odom_x": odom.x,
@@ -1436,7 +1438,8 @@ impl BeniCore {
                 }
             }
             if self.current_session().await.is_some() {
-                if let Ok(rsp) = self.set_mission_mode(1, 0, Some(1), Some(2)).await {
+                let dm = self.preferred_manual_drive_mode();
+                if let Ok(rsp) = self.set_mission_mode(1, 0, Some(dm), Some(2)).await {
                     self.last_auto_manual_ms.store(now_ms(), Ordering::Relaxed);
                     info!(?rsp, "Enabled SDK ego suppression -> switched to Camera/Manual");
                 }
@@ -1854,7 +1857,8 @@ impl BeniCore {
                 .publish_topic("/status/hms/query_active", &json!({ "request_id": req_id }), None)
                 .await;
             if core_init.config.read().await.suppress_onboard_ego {
-                match core_init.set_mission_mode(1, 0, Some(1), Some(2)).await {
+                let dm = core_init.preferred_manual_drive_mode();
+                match core_init.set_mission_mode(1, 0, Some(dm), Some(2)).await {
                     Ok(rsp) => {
                         core_init.last_auto_manual_ms.store(now_ms(), Ordering::Relaxed);
                         info!(?rsp, "Auto-switched Beni to Camera/Manual (mission=1, sub_mode=0) on connect");
@@ -1955,8 +1959,7 @@ impl BeniCore {
             if key == "device/status/robot/status" {
                 let vel = dec.data.get("velocity").and_then(Value::as_i64).unwrap_or(0) as i32;
                 let pitch = dec.data.get("pitch_angle").and_then(Value::as_f64).unwrap_or(0.0) as f32 / 10.0;
-                let gim = dec.data.get("gimbal_angle").and_then(Value::as_f64).unwrap_or(0.0) as f32 / 10.0;
-                self.video_decoder.update_pose_body(vel, pitch, gim);
+                self.video_decoder.update_pose_body(vel, pitch);
             }
 
             if key == "device/data/robot/sdk_sensor_batch" {
@@ -1964,10 +1967,12 @@ impl BeniCore {
                     let mut odom = self.odometry.lock().await;
                     feed_sensor_batch_interleaved(&mut odom, &dec.data);
                     let est = odom.estimate();
+                    let gimbal_rel_deg = extract_gimbal_rel_deg(&dec.data);
                     self.video_decoder.update_pose_odom(
                         est.x as f32,
                         est.y as f32,
                         est.yaw.to_degrees() as f32,
+                        gimbal_rel_deg,
                     );
                 }
                 {
@@ -3356,9 +3361,10 @@ impl BeniCore {
                 })
             };
             if need_manual == Some(true) {
+                let dm = self.preferred_manual_drive_mode();
                 let _ = tokio::time::timeout(
                     Duration::from_millis(1800),
-                    self.set_mission_mode(1, 0, Some(1), Some(2)),
+                    self.set_mission_mode(1, 0, Some(dm), Some(2)),
                 )
                 .await;
             }
@@ -3409,9 +3415,10 @@ impl BeniCore {
                 }
                 if target_islock == 0 && !retried_manual && started.elapsed() >= Duration::from_millis(900) {
                     retried_manual = true;
+                    let dm = self.preferred_manual_drive_mode();
                     let _ = tokio::time::timeout(
                         Duration::from_millis(1200),
-                        self.set_mission_mode(1, 0, Some(1), Some(2)),
+                        self.set_mission_mode(1, 0, Some(dm), Some(2)),
                     )
                     .await;
                 }
@@ -3432,6 +3439,13 @@ impl BeniCore {
         bail!(
             "已下发{action_cn}指令，但真机硬件反馈仍处于{hw_cn} (current_mode={cm}, sub_mode={sm}, ego_active={ego})，机器人实际并未完成{action_cn}，请如实告知用户并检查是否处于充电/待机或被固件拦截"
         )
+    }
+
+    /// Preferred Camera/Manual `drive_mode`: `0` (chassis steers, gimbal follows) while
+    /// exclusive streaming mode is active so the head stays aligned with motion (`BENI-54`);
+    /// `1` (independent gimbal, body follows) for regular manual piloting.
+    pub(crate) fn preferred_manual_drive_mode(&self) -> u8 {
+        if self.is_streaming_exclusive() { 0 } else { 1 }
     }
 
     pub async fn set_mission_mode(
@@ -5441,6 +5455,30 @@ fn parse_imu_sample(v: &Value) -> Option<ImuSampleInput> {
     })
 }
 
+/// Wrap an angle in degrees to `(-180.0, 180.0]`.
+fn wrap_deg_180(deg: f64) -> f32 {
+    let mut d = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if d <= -180.0 {
+        d += 360.0;
+    }
+    d as f32
+}
+
+/// Extract the latest head-relative gimbal yaw angle (deg, `0` = centered with body) from
+/// `device/data/robot/sdk_sensor_batch` (`joints[-1].position[6]` in rad; `online_mask` bit 6).
+fn extract_gimbal_rel_deg(data: &serde_json::Map<String, Value>) -> Option<f32> {
+    let last = data.get("joints")?.as_array()?.last()?;
+    let mask = last.get("online_mask").and_then(Value::as_u64).unwrap_or(0x7F);
+    if (mask & (1 << 6)) == 0 {
+        return None;
+    }
+    let rad = last.get("position")?.as_array()?.get(6)?.as_f64()?;
+    if !rad.is_finite() {
+        return None;
+    }
+    Some(wrap_deg_180(rad.to_degrees()))
+}
+
 fn parse_joint_sample(v: &Value) -> Option<JointSampleInput> {
     let ts = v.get("sample_ts_ns").and_then(Value::as_u64)?;
     let position = parse_f64_arr7(v.get("position"))?;
@@ -5640,7 +5678,9 @@ fn compute_stream_axes(j: &mut JoystickControlState, now: Instant) -> Option<[f3
                 let fwd = map_move_stick(lease.forward.clamp(-1.0, 1.0), 0.32f32.min(scale), scale);
                 let turn = map_move_stick(lease.turn.clamp(-1.0, 1.0), 0.28f32.min(scale), scale);
                 let gim = if lease.gimbal_yaw.is_finite() {
-                    lease.gimbal_yaw.clamp(-1.0, 1.0) * 0.65
+                    // Scale gimbal yaw gently with `speed_scale` so brief stationary nudges never
+                    // whip the camera far ahead of the chassis (`BENI-54`).
+                    lease.gimbal_yaw.clamp(-1.0, 1.0) * (0.35 * scale)
                 } else {
                     0.0
                 };
@@ -6211,5 +6251,42 @@ mod led_tests {
         assert!(j.motion_curve.is_none(), "old motion_curve must not resurrect");
         assert!(j.stream_lease.is_none(), "stream_lease must be cleared on manual takeover");
         assert_eq!(j.stream_gate, StreamingGateState::Yielded);
+    }
+
+    #[test]
+    fn gimbal_rel_deg_extraction_and_gentle_stream_scale() {
+        let centered = json!({
+            "joints": [{ "online_mask": 127, "position": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.00019] }]
+        });
+        let deg = extract_gimbal_rel_deg(centered.as_object().unwrap()).unwrap();
+        assert!(deg.abs() < 0.05, "deg={deg}");
+
+        let wrapped = json!({
+            "joints": [{ "online_mask": 127, "position": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.3161255] }]
+        });
+        let wdeg = extract_gimbal_rel_deg(wrapped.as_object().unwrap()).unwrap();
+        assert!((wdeg + 170.0).abs() < 0.1, "wdeg={wdeg}");
+
+        let offline = json!({
+            "joints": [{ "online_mask": 0x3F, "position": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] }]
+        });
+        assert!(extract_gimbal_rel_deg(offline.as_object().unwrap()).is_none());
+
+        let mut j = JoystickControlState::default();
+        let t0 = Instant::now();
+        j.stream_lease = Some(StreamMotionLease {
+            task_id: "t1".into(),
+            body_epoch: 1,
+            task_epoch: 1,
+            forward: 0.0,
+            turn: 0.0,
+            gimbal_yaw: 1.0,
+            pitch: 0.0,
+            speed_scale: 0.65,
+            expires_at: t0 + Duration::from_millis(200),
+            ramp_down_ms: 100,
+        });
+        let axes = compute_stream_axes(&mut j, t0 + Duration::from_millis(20)).unwrap();
+        assert!((axes[2] - 0.35 * 0.65).abs() < 1e-4, "gim={}", axes[2]);
     }
 }

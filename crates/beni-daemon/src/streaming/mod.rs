@@ -630,6 +630,7 @@ impl StreamingManager {
 
         if enable_now {
             self.core.set_streaming_exclusive(true);
+            self.spawn_drive_mode(0);
             self.core.stop_agent_activity_for_streaming().await;
             let dsh_c = self.dsh.clone();
             let _ = tokio::time::timeout(
@@ -650,6 +651,7 @@ impl StreamingManager {
         } else if disable_now {
             self.core.set_streaming_exclusive(false);
             let _ = self.stop_loop("流式模式开关已关闭", false).await;
+            self.spawn_drive_mode(1);
         } else if cfg_clone.enabled {
             if watch_enabled_now && self.inner.lock().await.ctrl_tx.is_none() {
                 let (robot_name, sys_prompt) = self.build_live_system_prompt().await;
@@ -665,6 +667,25 @@ impl StreamingManager {
         self.core
             .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
         Ok(snap)
+    }
+
+    /// Best-effort switch of Camera/Manual `drive_mode` (`0` = chassis steers, gimbal follows;
+    /// `1` = independent gimbal, body follows) when connected to a real robot (`BENI-54`).
+    fn spawn_drive_mode(&self, drive_mode: u8) {
+        if !self.require_connected {
+            return;
+        }
+        let core = self.core.clone();
+        tokio::spawn(async move {
+            if !core.is_connected().await {
+                return;
+            }
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(1000),
+                core.set_mission_mode(1, 0, Some(drive_mode), Some(2)),
+            )
+            .await;
+        });
     }
 
     pub async fn list_models(&self) -> Vec<StreamingModelOption> {
@@ -693,6 +714,7 @@ impl StreamingManager {
             return Ok(false);
         }
 
+        self.spawn_drive_mode(0);
         let task_id = format!("st-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<TaskControl>();
         let core_c = self.core.clone();
@@ -1559,6 +1581,54 @@ mod tests {
         assert!(!assistant_said(&st, "我在路上啦"));
         assert!(!st.messages.iter().any(|m| m.text.contains("我在路上啦")));
         assert_eq!(st.speech.dropped_ambient, 1);
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chassis_first_steering_drops_gimbal_while_driving_and_never_latches() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "goal 巡逻\nh 0.6 0.2\n".into())],
+            vec![(10, "d 0.4 0.5 0.9\n".into())],
+            vec![(10, "d 0.0 0.0 -0.5\n".into())],
+            vec![(10, "k\n".into())],
+        ]);
+        enable_watching(&mgr).await;
+
+        mgr.handle_user_message("转一圈".into(), None, "ui", false).await.unwrap();
+        let st = wait_status(&mgr, |st| st.last_command.as_deref() == Some("h 0.60 0.20")).await;
+        let lease = st.lease.as_ref().expect("stationary head nudge lease");
+        assert!((lease.gimbal_yaw - 0.6).abs() < 1e-3, "{lease:?}");
+        assert!((lease.pitch - 0.2).abs() < 1e-3, "{lease:?}");
+
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| {
+            st.ticks.last().is_some_and(|t| t.commands.iter().any(|c| c.starts_with("d 0.40 0.50")))
+        })
+        .await;
+        let lease = st.lease.as_ref().expect("driving lease");
+        assert_eq!(lease.gimbal_yaw, 0.0, "trailing g must be ignored while driving: {lease:?}");
+
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| {
+            st.ticks.last().is_some_and(|t| t.commands.iter().any(|c| c.contains("-0.50")))
+        })
+        .await;
+        let lease = st.lease.as_ref().expect("stationary gimbal nudge");
+        assert!((lease.gimbal_yaw + 0.5).abs() < 1e-3, "{lease:?}");
+
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| {
+            st.ticks.last().is_some_and(|t| t.commands.iter().any(|c| c == "k"))
+        })
+        .await;
+        let lease = st.lease.as_ref().expect("keep lease");
+        assert_eq!(lease.gimbal_yaw, 0.0, "k must not keep spinning the head: {lease:?}");
         mgr.shutdown().await;
     }
 }

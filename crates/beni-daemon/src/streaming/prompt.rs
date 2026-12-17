@@ -20,8 +20,8 @@ SIGN CONVENTION (right-positive, range -1.0..1.0):
 - p: +look up, -look down (pitch)
 
 COMMANDS:
-d <f> <t> [g] [p]   drive/turn (renews velocity lease; use 0.30..0.75)
-h <g> [p]           move head/gimbal only (keeps current drive speed)
+d <f> <t>           drive/turn with chassis (renews velocity lease; head follows chassis; use 0.25..0.60)
+h <g> [p]           brief gentle head nudge ONLY while stationary (prefer pitch `p` for up/down; avoid twisting `g` while driving)
 k                   keep current drive lease (in watching mode: quiet no-op)
 x                   stop moving smoothly
 up                  stand up (required before driving if pos=sit)
@@ -42,9 +42,9 @@ RULES:
 2. MODE=watching (no active goal, no PENDING_USER): stay still and quiet. Output `k` if nothing notable changed. Emit `note <msg>` ONLY on a meaningful scene change (person arrived/left/waved, new object). Do NOT drive unasked or repeat old notes. Only greet briefly with `s` if someone clearly walks up or waves for the first time.
 3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update (`d`, `h` or `k`) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences such as `d ...` / `w 900` / `d ...`. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving `d` in the same frame (gestures stop the wheels).
 4. Speech discipline: on every frame check `spk=` in STATE and the SPEECH line to know whether your previous sentence has finished. While `spk=synth(...)`, `spk=speaking(...)` or `spk=cooldown(...)` it is still in progress or only just ended: do NOT emit an unprompted `s`; wait for `spk=idle`. Speak while busy ONLY to answer a brand-new PENDING_USER. Never repeat what you already said in DIALOG.
-5. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.
+5. Steer with the chassis (`d <f> <t>`) and keep the head centered. Do NOT twist the gimbal (`g` or `h`) while moving: turning the whole body keeps the camera aligned with motion and avoids latency overshoot. Use moderate turns (0.30..0.55) so each ~1s tick stays controllable. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.
 6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit `goal`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it.
-7. Image pose & time: when `IMG[i]` lines are present, each gives that image's capture local wall time `t`, odometry `xy` (meters), heading `yaw` / gimbal `g` / pitch `p` (deg), and speed `v` (cm/s). Compare `IMG` against current `STATE` (which may have moved since capture) before steering."#;
+7. Image pose & time: when `IMG[i]` lines are present, each gives that image's capture local wall time `t`, odometry `xy` (meters), chassis heading `yaw` (deg), head-relative gimbal yaw `g` (deg, 0=centered with body), pitch `p` (deg), and speed `v` (cm/s). Compare `IMG` against current `STATE` (which may have moved since capture) before steering."#;
 
 fn summarize_soul(raw: Option<&str>) -> String {
     let Some(text) = raw else {
@@ -169,7 +169,13 @@ pub fn format_telemetry_line(
     };
     let vel = telem.get("velocity_cms").and_then(Value::as_i64).unwrap_or(0);
     let pitch = telem.get("pitch_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0;
-    let gim = telem.get("gimbal_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0;
+    let gim = telem
+        .get("gimbal_rel_deg")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or_else(|| {
+            telem.get("gimbal_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0
+        });
     let yaw = telem
         .get("odom_yaw_deg")
         .and_then(Value::as_f64)
@@ -528,5 +534,23 @@ mod tests {
         assert!(img1.contains("F11 t=") && !img1.contains("xy="), "{img1}");
         let state = prompt.lines().find(|l| l.starts_with("STATE:")).unwrap();
         assert!(state.contains(" t="), "{state}");
+    }
+
+    #[test]
+    fn telemetry_line_prefers_head_relative_gimbal_deg() {
+        let with_rel = serde_json::json!({
+            "connected": true,
+            "gimbal_01deg": 1460,
+            "gimbal_rel_deg": -2.3,
+        });
+        let line = format_telemetry_line(&with_rel, Some(20), 0, &speech(SpeechPhase::Idle), true);
+        assert!(line.contains(" g=-2 "), "{line}");
+
+        let fallback = serde_json::json!({
+            "connected": true,
+            "gimbal_01deg": 120,
+        });
+        let line2 = format_telemetry_line(&fallback, Some(20), 0, &speech(SpeechPhase::Idle), true);
+        assert!(line2.contains(" g=12 "), "{line2}");
     }
 }
