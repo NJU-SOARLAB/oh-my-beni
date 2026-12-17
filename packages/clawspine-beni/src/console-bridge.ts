@@ -1134,7 +1134,7 @@ export function apply(
             : undefined;
         const maxTokens =
           typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens)
-            ? Math.max(16, Math.min(1024, Math.round(body.maxTokens)))
+            ? Math.max(16, Math.min(2048, Math.round(body.maxTokens)))
             : 96;
         if (!provider || !model) {
           return reply(res, 400, { error: "需要 provider 与 model" });

@@ -11,6 +11,7 @@ import {
   type JoystickIntent,
   type OmniPublicStatus,
   type StandRequest,
+  type StreamingStatusSnapshot,
   type UiRole,
 } from "../api";
 import { useGamepadDrive } from "../hooks/useGamepadDrive";
@@ -23,6 +24,7 @@ import {
   useViewportProfile,
 } from "../platformBridge";
 import { AgentConsole } from "./AgentConsole";
+import { StreamingDirectPane } from "./StreamingTab";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { LedRing } from "./LedRing";
 import { LiveCameraView } from "./LiveCameraView";
@@ -52,6 +54,9 @@ interface VoiceTabProps {
   onTriggerEstop?: () => void;
   onToggleSafetyLock?: () => void;
   safetyBusy?: boolean;
+  streaming?: StreamingStatusSnapshot | null;
+  onStreamingChange?: (next: StreamingStatusSnapshot) => void;
+  onOpenStreaming?: () => void;
 }
 
 interface BrowserSpeechRecognition {
@@ -467,6 +472,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   onTriggerEstop,
   onToggleSafetyLock,
   safetyBusy = false,
+  streaming,
+  onStreamingChange,
+  onOpenStreaming,
 }) => {
   // Mobile preferences & responsive viewport profile
   const [mobilePrefs, setMobilePrefs] = useMobilePrefs();
@@ -2015,8 +2023,19 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     </div>
   );
 
-  const renderAgentConsole = (opts?: { onCollapse?: () => void; compact?: boolean }) => (
-    <AgentConsole
+  const renderAgentConsole = (opts?: { onCollapse?: () => void; compact?: boolean }) =>
+    streaming?.config.enabled && onStreamingChange ? (
+      <StreamingDirectPane
+        streaming={streaming}
+        role={role}
+        compact={opts?.compact}
+        onStreamingChange={onStreamingChange}
+        onOpenMonitor={onOpenStreaming}
+        onCollapse={opts?.onCollapse}
+        notify={notify}
+      />
+    ) : (
+      <AgentConsole
       role={role}
       demoMode={demoMode}
       omni={omni}

@@ -12,6 +12,18 @@ const MAX_TICKS: usize = 40;
 const MAX_FRAMES: usize = 24;
 const MAX_LATENCY_POINTS: usize = 40;
 const MAX_RAW_OUTPUT_CHARS: usize = 420;
+const MAX_PROMPT_CHARS: usize = 3200;
+const MAX_DIALOG: usize = 24;
+const MAX_MEMORY: usize = 18;
+const MEMORY_OBS_DEDUPE_MS: u64 = 8000;
+
+fn truncate_chars(s: String, max: usize) -> String {
+    if s.chars().count() <= max {
+        s
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct StageTimingSample {
@@ -56,6 +68,9 @@ pub struct StreamingTickRecord {
     pub escalated: bool,
     pub dual_frame: bool,
     pub telemetry_line: String,
+    pub user_prompt: String,
+    pub image_count: u8,
+    pub spoken: Option<String>,
     pub raw_output: String,
     pub commands: Vec<String>,
     pub invalid_lines: Vec<String>,
@@ -93,6 +108,36 @@ pub struct AgentCommEntry {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DialogEntry {
+    pub id: u64,
+    pub ts_ms: u64,
+    pub role: String,
+    pub speaker: Option<String>,
+    pub text: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryEntry {
+    pub ts_ms: u64,
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StreamingContextSnapshot {
+    pub system_prompt: String,
+    pub next_user_prompt: String,
+    pub goal: Option<String>,
+    pub pending_user: Vec<DialogEntry>,
+    pub dialog: Vec<DialogEntry>,
+    pub memory: Vec<MemoryEntry>,
+    pub recent_actions: Vec<String>,
+    pub estimated_chars: usize,
+    pub estimated_tokens: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct StreamingTelemetry {
     pub ticks_dispatched: u64,
@@ -105,6 +150,7 @@ pub struct StreamingTelemetry {
     pub provider_errors: u64,
     pub stuck_escalations: u64,
     next_tick_id: u64,
+    next_dialog_id: u64,
     samples: VecDeque<StageTimingSample>,
     completed_stamps_ms: VecDeque<u64>,
     latency_points: VecDeque<LatencyPoint>,
@@ -112,6 +158,13 @@ pub struct StreamingTelemetry {
     ticks: VecDeque<StreamingTickRecord>,
     frames: HashMap<u64, Arc<Vec<u8>>>,
     frame_order: VecDeque<u64>,
+    dialog: VecDeque<DialogEntry>,
+    pending_user: VecDeque<DialogEntry>,
+    memory: VecDeque<MemoryEntry>,
+    system_prompt: String,
+    next_user_prompt: String,
+    context_goal: Option<String>,
+    recent_actions: Vec<String>,
 }
 
 impl StreamingTelemetry {
@@ -137,6 +190,127 @@ impl StreamingTelemetry {
         self.ticks.clear();
         self.frames.clear();
         self.frame_order.clear();
+        self.dialog.clear();
+        self.pending_user.clear();
+        self.memory.clear();
+        self.recent_actions.clear();
+        self.next_user_prompt.clear();
+    }
+
+    pub fn push_dialog(
+        &mut self,
+        ts_ms: u64,
+        role: impl Into<String>,
+        speaker: Option<String>,
+        text: impl Into<String>,
+        source: impl Into<String>,
+        mark_pending: bool,
+    ) -> DialogEntry {
+        self.next_dialog_id += 1;
+        let clean = truncate_chars(text.into().trim().to_string(), 400);
+        let entry = DialogEntry {
+            id: self.next_dialog_id,
+            ts_ms,
+            role: role.into(),
+            speaker,
+            text: clean,
+            source: source.into(),
+        };
+        if self.dialog.len() >= MAX_DIALOG {
+            self.dialog.pop_front();
+        }
+        self.dialog.push_back(entry.clone());
+        if mark_pending {
+            if self.pending_user.len() >= 6 {
+                self.pending_user.pop_front();
+            }
+            self.pending_user.push_back(entry.clone());
+        }
+        entry
+    }
+
+    pub fn pending_user_entries(&self) -> Vec<DialogEntry> {
+        self.pending_user.iter().cloned().collect()
+    }
+
+    pub fn ack_pending_up_to(&mut self, max_id: u64) {
+        self.pending_user.retain(|d| d.id > max_id);
+    }
+
+    pub fn push_memory(
+        &mut self,
+        ts_ms: u64,
+        kind: impl Into<String>,
+        text: impl Into<String>,
+    ) -> bool {
+        let kind_s = kind.into();
+        let clean = truncate_chars(text.into().trim().to_string(), 160);
+        if clean.is_empty() {
+            return false;
+        }
+        if kind_s == "obs" {
+            if let Some(last) = self.memory.iter().rev().find(|m| m.kind == "obs") {
+                if ts_ms.saturating_sub(last.ts_ms) < MEMORY_OBS_DEDUPE_MS {
+                    let a: String = last.text.chars().take(6).collect();
+                    let b: String = clean.chars().take(6).collect();
+                    if last.text == clean || (a.chars().count() >= 5 && a == b) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if self.memory.len() >= MAX_MEMORY {
+            self.memory.pop_front();
+        }
+        self.memory.push_back(MemoryEntry {
+            ts_ms,
+            kind: kind_s,
+            text: clean,
+        });
+        true
+    }
+
+    pub fn dialog_entries(&self) -> Vec<DialogEntry> {
+        self.dialog.iter().cloned().collect()
+    }
+
+    pub fn memory_entries(&self) -> Vec<MemoryEntry> {
+        self.memory.iter().cloned().collect()
+    }
+
+    pub fn set_system_prompt(&mut self, prompt: String) {
+        self.system_prompt = prompt;
+    }
+
+    pub fn set_context_preview(
+        &mut self,
+        system_prompt: Option<String>,
+        next_user_prompt: String,
+        goal: Option<String>,
+        recent_actions: Vec<String>,
+    ) {
+        if let Some(sp) = system_prompt {
+            self.system_prompt = sp;
+        }
+        self.next_user_prompt = truncate_chars(next_user_prompt, MAX_PROMPT_CHARS);
+        self.context_goal = goal;
+        self.recent_actions = recent_actions;
+    }
+
+    pub fn context_snapshot(&self) -> StreamingContextSnapshot {
+        let (estimated_chars, estimated_tokens) =
+            super::prompt::estimate_prompt_size(&self.system_prompt, &self.next_user_prompt);
+        StreamingContextSnapshot {
+            system_prompt: self.system_prompt.clone(),
+            next_user_prompt: self.next_user_prompt.clone(),
+            goal: self.context_goal.clone(),
+            pending_user: self.pending_user.iter().cloned().collect(),
+            dialog: self.dialog.iter().cloned().collect(),
+            memory: self.memory.iter().cloned().collect(),
+            recent_actions: self.recent_actions.clone(),
+            estimated_chars,
+            estimated_tokens,
+        }
     }
 
     pub fn start_tick(
@@ -147,6 +321,7 @@ impl StreamingTelemetry {
         self.next_tick_id += 1;
         let id = self.next_tick_id;
         record.id = id;
+        record.user_prompt = truncate_chars(record.user_prompt, MAX_PROMPT_CHARS);
         record.has_frame = frame.is_some();
         if let Some(bytes) = frame {
             self.frames.insert(id, bytes);

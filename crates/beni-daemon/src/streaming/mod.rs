@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use telemetry::{
-    AgentCommEntry, LatencyPoint, StreamingStatsSnapshot, StreamingTelemetry, StreamingTickRecord,
+    AgentCommEntry, LatencyPoint, StreamingContextSnapshot, StreamingStatsSnapshot,
+    StreamingTelemetry, StreamingTickRecord,
 };
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
@@ -47,6 +48,7 @@ pub enum StreamingMode {
 pub enum StreamingPhase {
     #[default]
     Idle,
+    Watching,
     Running,
     SoftPaused,
     Yielded,
@@ -75,6 +77,20 @@ pub struct StreamingConfig {
     pub dual_frame: bool,
     /// Maximum acceptable frame age in milliseconds (`500..=10000`)
     pub max_frame_age_ms: u64,
+    /// Continuously monitor live visual context even when there is no active physical goal
+    #[serde(default = "default_continuous_watch")]
+    pub continuous_watch: bool,
+    /// Ambient context-monitoring cadence while `watching` (`1000..=15000 ms`)
+    #[serde(default = "default_watch_tick_ms")]
+    pub watch_tick_ms: u64,
+}
+
+fn default_continuous_watch() -> bool {
+    true
+}
+
+fn default_watch_tick_ms() -> u64 {
+    2500
 }
 
 impl Default for StreamingConfig {
@@ -91,6 +107,8 @@ impl Default for StreamingConfig {
             speed_scale: 0.65,
             dual_frame: false,
             max_frame_age_ms: 1500,
+            continuous_watch: true,
+            watch_tick_ms: 2500,
         }
     }
 }
@@ -120,6 +138,7 @@ impl StreamingConfig {
             0.65
         };
         self.max_frame_age_ms = self.max_frame_age_ms.clamp(500, 10_000);
+        self.watch_tick_ms = self.watch_tick_ms.clamp(1000, 15_000);
     }
 }
 
@@ -136,6 +155,8 @@ pub struct StreamingConfigPatch {
     pub speed_scale: Option<f32>,
     pub dual_frame: Option<bool>,
     pub max_frame_age_ms: Option<u64>,
+    pub continuous_watch: Option<bool>,
+    pub watch_tick_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +180,7 @@ pub struct StreamingStatusSnapshot {
     pub messages: Vec<AgentCommEntry>,
     pub ticks: Vec<StreamingTickRecord>,
     pub latency_history: Vec<LatencyPoint>,
+    pub context: StreamingContextSnapshot,
 }
 
 pub(crate) struct StreamingInner {
@@ -203,6 +225,7 @@ impl StreamingInner {
             messages: self.telemetry.recent_messages(),
             ticks: self.telemetry.recent_ticks(),
             latency_history: self.telemetry.recent_latency(),
+            context: self.telemetry.context_snapshot(),
         }
     }
 }
@@ -241,6 +264,12 @@ impl StreamingManager {
             .unwrap_or_default();
         config.sanitize();
 
+        let start_enabled = config.enabled;
+        let start_watch = config.continuous_watch;
+        if start_enabled {
+            core.set_streaming_exclusive(true);
+        }
+
         let inner = Arc::new(Mutex::new(StreamingInner {
             config,
             phase: StreamingPhase::Idle,
@@ -269,6 +298,22 @@ impl StreamingManager {
             brain,
             inner,
         });
+
+        if start_enabled {
+            let mgr_boot = mgr.clone();
+            tokio::spawn(async move {
+                let (robot_name, sys_prompt) = mgr_boot.build_live_system_prompt().await;
+                {
+                    let mut g = mgr_boot.inner.lock().await;
+                    g.telemetry.set_system_prompt(sys_prompt.clone());
+                }
+                if start_watch {
+                    let _ = mgr_boot
+                        .ensure_loop_running(None, StreamingMode::Continuous, None, "system", robot_name, sys_prompt)
+                        .await;
+                }
+            });
+        }
 
         // Bridge `BeniCore` stop & manual takeover signals directly into the active streaming task.
         let mgr_sig = mgr.clone();
@@ -332,25 +377,60 @@ impl StreamingManager {
         self.inner.lock().await.config.clone()
     }
 
+    pub async fn is_enabled(&self) -> bool {
+        self.inner.lock().await.config.enabled
+    }
+
+    pub async fn context_snapshot(&self) -> StreamingContextSnapshot {
+        let mut snap = self.inner.lock().await.telemetry.context_snapshot();
+        if snap.system_prompt.is_empty() {
+            let (_, sys) = self.build_live_system_prompt().await;
+            let mut g = self.inner.lock().await;
+            g.telemetry.set_system_prompt(sys);
+            snap = g.telemetry.context_snapshot();
+        }
+        snap
+    }
+
+    async fn build_live_system_prompt(&self) -> (String, String) {
+        let soul = self.core.read_soul_settings().await;
+        let name = if soul.robot_name.trim().is_empty() {
+            "Beni".to_string()
+        } else {
+            soul.robot_name.trim().to_string()
+        };
+        let prompt = prompt::load_system_prompt(&name, Some(&soul.content));
+        (name, prompt)
+    }
+
     pub async fn is_active(&self) -> bool {
         let g = self.inner.lock().await;
-        g.active_task_id.is_some() && g.phase != StreamingPhase::Idle
+        g.active_task_id.is_some()
+            && matches!(
+                g.phase,
+                StreamingPhase::Running | StreamingPhase::Watching | StreamingPhase::SoftPaused | StreamingPhase::Asking | StreamingPhase::Yielded
+            )
     }
 
     pub async fn is_running_or_paused(&self) -> bool {
         let g = self.inner.lock().await;
         matches!(
             g.phase,
-            StreamingPhase::Running | StreamingPhase::SoftPaused | StreamingPhase::Asking
+            StreamingPhase::Running | StreamingPhase::Watching | StreamingPhase::SoftPaused | StreamingPhase::Asking
         )
     }
 
     pub async fn update_config(&self, patch: StreamingConfigPatch) -> Result<StreamingStatusSnapshot> {
+        let mut enable_now = false;
         let mut disable_now = false;
+        let mut watch_enabled_now = false;
+        let mut watch_disabled_now = false;
         let cfg_clone = {
             let mut g = self.inner.lock().await;
             if let Some(v) = patch.enabled {
-                if !v && g.config.enabled {
+                if v && !g.config.enabled {
+                    enable_now = true;
+                } else if !v && g.config.enabled {
                     disable_now = true;
                 }
                 g.config.enabled = v;
@@ -385,13 +465,55 @@ impl StreamingManager {
             if let Some(v) = patch.max_frame_age_ms {
                 g.config.max_frame_age_ms = v;
             }
+            if let Some(v) = patch.continuous_watch {
+                if v && !g.config.continuous_watch {
+                    watch_enabled_now = true;
+                } else if !v && g.config.continuous_watch {
+                    watch_disabled_now = true;
+                }
+                g.config.continuous_watch = v;
+            }
+            if let Some(v) = patch.watch_tick_ms {
+                g.config.watch_tick_ms = v;
+            }
             g.config.sanitize();
             g.config.clone()
         };
         let _ = self.persist_config(&cfg_clone);
-        if disable_now {
-            let _ = self.stop_task("流式模式开关已关闭", true).await;
+
+        if enable_now {
+            self.core.set_streaming_exclusive(true);
+            self.core.stop_agent_activity_for_streaming().await;
+            let dsh_c = self.dsh.clone();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(350),
+                dsh_c.proxy_console(axum::http::Method::POST, "cancel", None, b"{}".to_vec()),
+            )
+            .await;
+            let (robot_name, sys_prompt) = self.build_live_system_prompt().await;
+            {
+                let mut g = self.inner.lock().await;
+                g.telemetry.set_system_prompt(sys_prompt.clone());
+            }
+            if cfg_clone.continuous_watch {
+                let _ = self
+                    .ensure_loop_running(None, StreamingMode::Continuous, None, "system", robot_name, sys_prompt)
+                    .await;
+            }
+        } else if disable_now {
+            self.core.set_streaming_exclusive(false);
+            let _ = self.stop_loop("流式模式开关已关闭", false).await;
+        } else if cfg_clone.enabled {
+            if watch_enabled_now && self.inner.lock().await.ctrl_tx.is_none() {
+                let (robot_name, sys_prompt) = self.build_live_system_prompt().await;
+                let _ = self
+                    .ensure_loop_running(None, StreamingMode::Continuous, None, "system", robot_name, sys_prompt)
+                    .await;
+            } else if watch_disabled_now && self.inner.lock().await.phase == StreamingPhase::Watching {
+                let _ = self.stop_loop("已暂停持续上下文监控", false).await;
+            }
         }
+
         let snap = self.status().await;
         self.core
             .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
@@ -400,6 +522,74 @@ impl StreamingManager {
 
     pub async fn list_models(&self) -> Vec<StreamingModelOption> {
         providers::list_streaming_models(&self.omni, &self.dsh).await
+    }
+
+    async fn ensure_loop_running(
+        &self,
+        initial_goal: Option<String>,
+        mode: StreamingMode,
+        context: Option<String>,
+        source: &str,
+        robot_name: String,
+        system_prompt: String,
+    ) -> Result<bool> {
+        let existing_tx = self.inner.lock().await.ctrl_tx.clone();
+        if let Some(tx) = existing_tx {
+            if let Some(goal) = initial_goal {
+                let _ = tx.send(TaskControl::SetGoal {
+                    goal: Some(goal),
+                    mode,
+                    context,
+                    source: source.to_string(),
+                });
+            }
+            return Ok(false);
+        }
+
+        let task_id = format!("st-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<TaskControl>();
+        let core_c = self.core.clone();
+        let brain_c = self.brain.clone();
+        let inner_c = self.inner.clone();
+        let tid_c = task_id.clone();
+        let goal_c = initial_goal.clone();
+        let ctx_c = context.clone();
+        let sys_c = system_prompt.clone();
+        let name_c = robot_name.clone();
+        let initial_phase = if initial_goal.is_some() {
+            StreamingPhase::Running
+        } else {
+            StreamingPhase::Watching
+        };
+
+        {
+            let mut g = self.inner.lock().await;
+            g.phase = initial_phase;
+            g.active_task_id = Some(task_id);
+            g.task_epoch = g.task_epoch.saturating_add(1).max(1);
+            g.goal = initial_goal.clone();
+            g.mode = Some(mode);
+            g.inflight = 0;
+            g.last_error = None;
+            g.pending_question = None;
+            g.yield_source = None;
+            g.ctrl_tx = Some(ctrl_tx);
+            g.telemetry.set_system_prompt(system_prompt);
+            if let Some(ref goal) = initial_goal {
+                g.last_result = None;
+                g.telemetry.reset_task_counters();
+                g.telemetry.push_memory(now_ms(), "goal", goal);
+                g.telemetry.push_message(now_ms(), source, "stream", "start", goal);
+            }
+            let handle = tokio::spawn(async move {
+                pipeline::run_streaming_task(
+                    core_c, brain_c, inner_c, tid_c, goal_c, mode, ctx_c, name_c, sys_c, ctrl_rx,
+                )
+                .await;
+            });
+            g.task_handle = Some(handle);
+        }
+        Ok(true)
     }
 
     pub async fn start_task(
@@ -417,48 +607,82 @@ impl StreamingManager {
             bail!("流式处理模式尚未开启，请先打开顶栏或设置中的「流式」开关");
         }
 
-        // Replace any previously active streaming task cleanly.
-        let _ = self.stop_task("被新流式任务替换", false).await;
+        let (robot_name, sys_prompt) = self.build_live_system_prompt().await;
+        let _ = self
+            .ensure_loop_running(Some(clean_goal), mode, context, source, robot_name, sys_prompt)
+            .await?;
+        tokio::task::yield_now().await;
+        let snap = self.status().await;
+        self.core
+            .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
+        Ok(snap)
+    }
 
-        let task_id = format!("st-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<TaskControl>();
-        let core_c = self.core.clone();
-        let brain_c = self.brain.clone();
-        let inner_c = self.inner.clone();
-        let tid_c = task_id.clone();
-        let goal_c = clean_goal.clone();
-        let ctx_c = context.clone();
+    pub async fn handle_user_message(
+        &self,
+        message: String,
+        speaker: Option<String>,
+        source: &str,
+        replace_goal: bool,
+    ) -> Result<StreamingStatusSnapshot> {
+        let clean = message.trim().to_string();
+        if clean.is_empty() {
+            bail!("消息内容不能为空");
+        }
+        let cfg = self.inner.lock().await.config.clone();
+        if !cfg.enabled {
+            bail!("流式处理模式尚未开启，请先打开顶栏或设置中的「流式」开关");
+        }
 
-        let snap = {
+        let now_t = now_ms();
+        let speaker_label = speaker
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "主人".to_string());
+        let transcript_role = if source == "voice" { "child-mic" } else { "user" };
+        self.core
+            .push_transcript(transcript_role, &clean, "streaming")
+            .await;
+
+        {
             let mut g = self.inner.lock().await;
-            g.phase = StreamingPhase::Running;
-            g.active_task_id = Some(task_id.clone());
-            g.task_epoch = 1;
-            g.goal = Some(clean_goal.clone());
-            g.mode = Some(mode);
-            g.inflight = 0;
-            g.last_error = None;
-            g.last_result = None;
-            g.pending_question = None;
-            g.yield_source = None;
-            g.ctrl_tx = Some(ctrl_tx);
-            g.telemetry.reset_task_counters();
+            g.telemetry.push_dialog(
+                now_t,
+                "user",
+                Some(speaker_label),
+                &clean,
+                source,
+                true,
+            );
             g.telemetry.push_message(
-                now_ms(),
+                now_t,
                 source,
                 "stream",
-                "start",
-                &clean_goal,
+                if replace_goal { "replace_goal" } else { "chat" },
+                &clean,
             );
-            let handle = tokio::spawn(async move {
-                pipeline::run_streaming_task(
-                    core_c, brain_c, inner_c, tid_c, goal_c, mode, ctx_c, ctrl_rx,
-                )
-                .await;
+        }
+
+        let existing_tx = self.inner.lock().await.ctrl_tx.clone();
+        if let Some(tx) = existing_tx {
+            let _ = tx.send(TaskControl::UserMessage {
+                message: clean,
+                replace_goal,
             });
-            g.task_handle = Some(handle);
-            g.snapshot_locked(now_ms())
-        };
+        } else {
+            let (robot_name, sys_prompt) = self.build_live_system_prompt().await;
+            let init_goal = if replace_goal { Some(clean) } else { None };
+            let mode = if cfg.continuous_watch || replace_goal {
+                StreamingMode::Continuous
+            } else {
+                StreamingMode::Once
+            };
+            let _ = self
+                .ensure_loop_running(init_goal, mode, None, source, robot_name, sys_prompt)
+                .await?;
+        }
+        tokio::task::yield_now().await;
+        let snap = self.status().await;
         self.core
             .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
         Ok(snap)
@@ -469,23 +693,34 @@ impl StreamingManager {
         message: String,
         replace_goal: bool,
     ) -> Result<StreamingStatusSnapshot> {
-        let clean = message.trim().to_string();
-        if clean.is_empty() {
-            bail!("消息内容不能为空");
-        }
-        let tx = self.inner.lock().await.ctrl_tx.clone();
-        let Some(tx) = tx else {
-            bail!("当前没有运行中的流式任务");
-        };
-        let _ = tx.send(TaskControl::Tell {
-            message: clean,
-            replace_goal,
-        });
-        tokio::task::yield_now().await;
-        Ok(self.status().await)
+        self.handle_user_message(message, None, "ui", replace_goal)
+            .await
     }
 
     pub async fn stop_task(&self, reason: &str, emit_event: bool) -> StreamingStatusSnapshot {
+        let (enabled, continuous_watch, tx) = {
+            let g = self.inner.lock().await;
+            (g.config.enabled, g.config.continuous_watch, g.ctrl_tx.clone())
+        };
+        let _ = self.core.audio.cancel(None).await;
+        if enabled && continuous_watch {
+            if let Some(tx) = tx {
+                let _ = tx.send(TaskControl::ClearGoal {
+                    reason: reason.to_string(),
+                });
+                self.core.clear_stream_lease(false).await;
+                self.core.set_stream_task_goal(None).await;
+                tokio::task::yield_now().await;
+                let snap = self.status().await;
+                self.core
+                    .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
+                return snap;
+            }
+        }
+        self.stop_loop(reason, emit_event).await
+    }
+
+    pub async fn stop_loop(&self, reason: &str, emit_event: bool) -> StreamingStatusSnapshot {
         let (tx, handle) = {
             let mut g = self.inner.lock().await;
             let tx = g.ctrl_tx.take();
@@ -493,6 +728,7 @@ impl StreamingManager {
             if tx.is_none() {
                 g.phase = StreamingPhase::Idle;
                 g.active_task_id = None;
+                g.goal = None;
                 g.inflight = 0;
                 g.pending_question = None;
                 g.yield_source = None;
@@ -514,6 +750,7 @@ impl StreamingManager {
             let mut g = self.inner.lock().await;
             g.phase = StreamingPhase::Idle;
             g.active_task_id = None;
+            g.goal = None;
             g.ctrl_tx = None;
             g.inflight = 0;
             g.lease_active = self.core.has_active_stream_motion();
@@ -569,7 +806,8 @@ impl StreamingManager {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.stop_task("daemon shutdown", false).await;
+        self.core.set_streaming_exclusive(false);
+        let _ = self.stop_loop("daemon shutdown", false).await;
     }
 }
 
@@ -670,6 +908,7 @@ mod tests {
             enabled: Some(true),
             pipeline_depth: Some(2),
             target_tick_ms: Some(120),
+            continuous_watch: Some(false),
             ..Default::default()
         })
         .await
@@ -697,6 +936,7 @@ mod tests {
         assert!(saw_done || mgr.status().await.last_result.as_deref() == Some("reached"));
         let st = mgr.status().await;
         assert_eq!(st.phase, StreamingPhase::Idle);
+        assert_eq!(st.last_result.as_deref(), Some("reached"));
         assert_ne!(st.last_command.as_deref(), Some("d -0.90 0.00"));
     }
 
@@ -710,6 +950,7 @@ mod tests {
             enabled: Some(true),
             pipeline_depth: Some(1),
             target_tick_ms: Some(120),
+            continuous_watch: Some(false),
             ..Default::default()
         })
         .await
@@ -747,6 +988,7 @@ mod tests {
             enabled: Some(true),
             pipeline_depth: Some(1),
             target_tick_ms: Some(120),
+            continuous_watch: Some(false),
             ..Default::default()
         })
         .await
@@ -781,6 +1023,7 @@ mod tests {
             enabled: Some(true),
             pipeline_depth: Some(1),
             target_tick_ms: Some(120),
+            continuous_watch: Some(false),
             ..Default::default()
         })
         .await
@@ -857,5 +1100,109 @@ mod tests {
         }
         assert!((audio.duck_gain() - 1.0).abs() < 1e-4);
         assert_eq!(audio.volume_pct(), 80);
+    }
+
+    #[tokio::test]
+    async fn exclusive_mode_blocks_agent_and_routes_direct_chat_with_context() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "s 你好呀，我这就去找杯子！\ngoal 找红杯子\n".into())],
+        ]);
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            continuous_watch: Some(true),
+            watch_tick_ms: Some(5000),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        assert!(core.is_streaming_exclusive());
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Watching);
+        assert!(core
+            .start_goal("dsh", ClientRole::Debug, "move_twist", json!({ "forward": 0.2 }))
+            .await
+            .is_err());
+
+        // Direct chat works even before any camera frame is decoded.
+        mgr.handle_user_message("你好呀，帮我找红杯子".into(), Some("徐浩".into()), "voice", false)
+            .await
+            .unwrap();
+
+        for _ in 0..40 {
+            let st = mgr.status().await;
+            if st.phase == StreamingPhase::Running
+                && st.context.dialog.iter().any(|d| d.role == "assistant")
+                && st.context.pending_user.is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let st = mgr.status().await;
+        assert_eq!(st.phase, StreamingPhase::Running);
+        assert_eq!(st.goal.as_deref(), Some("找红杯子"));
+        assert!(st.context.pending_user.is_empty());
+        assert!(st.context.dialog.iter().any(|d| d.role == "user" && d.text.contains("红杯子")));
+        assert!(st.context.dialog.iter().any(|d| d.role == "assistant" && d.text.contains("你好呀")));
+        assert!(!st.context.system_prompt.is_empty());
+        assert!(st.context.next_user_prompt.contains("找红杯子"));
+        assert_eq!(st.ticks.last().map(|t| t.image_count), Some(0));
+        assert!(st.ticks.last().is_some_and(|t| t.user_prompt.contains("PENDING_USER")));
+
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert!(!core.is_streaming_exclusive());
+        assert_eq!(mgr.status().await.phase, StreamingPhase::Idle);
+    }
+
+    #[tokio::test]
+    async fn continuous_watch_stays_watching_dedupes_notes_and_protects_drive_from_gesture() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "d 0.45 0.0\ng happy_wiggle\nnote 左侧桌边有人坐着，正在打招呼\n".into())],
+            vec![(10, "note 左侧桌边有人坐着，继续靠近\nok 找到人啦\n".into())],
+        ]);
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            continuous_watch: Some(true),
+            watch_tick_ms: Some(5000),
+            pipeline_depth: Some(1),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        mgr.start_task("找人聊天".into(), StreamingMode::Continuous, None, "ui")
+            .await
+            .unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+        // Same-tick `g happy_wiggle` must NOT wipe out the active `d` stream lease.
+        assert!(core.has_active_stream_motion());
+
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        for _ in 0..40 {
+            if mgr.status().await.phase == StreamingPhase::Watching
+                && mgr.status().await.last_result.as_deref() == Some("找到人啦")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let st = mgr.status().await;
+        assert_eq!(st.phase, StreamingPhase::Watching);
+        assert!(st.goal.is_none());
+        let obs_count = st.context.memory.iter().filter(|m| m.kind == "obs").count();
+        assert_eq!(obs_count, 1, "similar obs notes within 8s should be deduplicated");
+        mgr.shutdown().await;
     }
 }

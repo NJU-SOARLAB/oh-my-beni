@@ -253,6 +253,9 @@ async fn dispatch_rpc(
             Ok(serde_json::to_value(core.check_plan(skill, &p).await)?)
         }
         "startGoal" => {
+            if core.is_streaming_exclusive() {
+                anyhow::bail!("流式模式已开启，原 Agent 模式已禁用");
+            }
             let skill = params.get("skill").and_then(Value::as_str).unwrap_or("");
             let p = params.get("params").cloned().unwrap_or(json!({}));
             let g = core.start_goal(client_id, client_role, skill, p).await?;
@@ -270,6 +273,9 @@ async fn dispatch_rpc(
             Ok(serde_json::to_value(g)?)
         }
         "attention" => {
+            if core.is_streaming_exclusive() {
+                return Ok(json!({ "ok": true, "ignored": "streaming_exclusive" }));
+            }
             let kind = params.get("kind").and_then(Value::as_str).unwrap_or("thinking");
             if kind == "thinking" {
                 core.set_led_auto_preset("thinking_amber").await;
@@ -309,6 +315,9 @@ async fn dispatch_rpc(
             Ok(json!({ "ok": true, "id": wid }))
         }
         "speech.begin" => {
+            if core.is_streaming_exclusive() {
+                anyhow::bail!("流式模式已开启，原 Agent 模式已禁用");
+            }
             let reply_language = params.get("replyLanguage")
                 .and_then(|value| serde_json::from_value(value.clone()).ok());
             let sess = core.current_session().await;

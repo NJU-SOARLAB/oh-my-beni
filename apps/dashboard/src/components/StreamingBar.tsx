@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
 import {
+  chatStreaming,
   getStreamingModels,
   getStreamingStatus,
   resumeStreamingTask,
   startStreamingTask,
   stopStreamingTask,
-  tellStreamingTask,
   updateStreamingConfig,
   type StreamingConfig,
   type StreamingModelOption,
@@ -24,6 +24,8 @@ function phaseMeta(phase: StreamingPhase, hz: number): { label: string; tone: To
         label: hz > 0 ? `${t("流式中", "Streaming")} · ${hz.toFixed(1)} Hz` : t("流式中", "Streaming"),
         tone: "ok",
       };
+    case "watching":
+      return { label: t("流式监控", "Watching"), tone: "info" };
     case "soft_paused":
       return { label: t("软暂停", "Soft paused"), tone: "warn" };
     case "yielded":
@@ -58,7 +60,7 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
   const [expanded, setExpanded] = useState(false);
 
   const canControl = role === "debug" || role === "guardian";
-  const isIdle = status.phase === "idle";
+  const isIdle = status.phase === "idle" || status.phase === "watching";
   const meta = phaseMeta(status.phase, status.stats.live_hz);
 
   const handleStart = async (mode: "continuous" | "once") => {
@@ -105,11 +107,11 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
     if (!msg) return;
     setBusy(true);
     try {
-      const next = await tellStreamingTask(msg, replaceGoal, role);
+      const next = await chatStreaming(msg, { replace_goal: replaceGoal, role });
       onStatusChange(next);
       setTellInput("");
     } catch (err) {
-      notify(t("发送流式引导失败：", "Failed to send streaming guidance: ") + String(err instanceof Error ? err.message : err));
+      notify(t("发送消息失败：", "Failed to send message: ") + String(err instanceof Error ? err.message : err));
     } finally {
       setBusy(false);
     }
@@ -128,7 +130,16 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
             className="stream-inline-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void handleStart("continuous");
+              const msg = goalInput.trim();
+              if (!msg) return;
+              setBusy(true);
+              void chatStreaming(msg, { role })
+                .then((next) => {
+                  onStatusChange(next);
+                  setGoalInput("");
+                })
+                .catch((err) => notify(t("发送消息失败：", "Failed to send message: ") + String(err instanceof Error ? err.message : err)))
+                .finally(() => setBusy(false));
             }}
           >
             <input
@@ -137,10 +148,10 @@ export const StreamingBar: React.FC<StreamingBarProps> = ({
               value={goalInput}
               disabled={busy || !canControl}
               onChange={(e) => setGoalInput(e.target.value)}
-              placeholder={t("输入流式目标（如：找到红杯子并靠近），回车开始…", "Enter a streaming goal (e.g. find and approach the red cup)…")}
+              placeholder={t("直接和 Beni 对话或输入任务（如：找到红杯子并靠近），回车发送…", "Chat directly with Beni or enter a goal…")}
             />
             <button type="submit" className="stream-btn primary" disabled={busy || !canControl || !goalInput.trim()}>
-              {t("开始", "Start")}
+              {t("发送", "Send")}
             </button>
             <button
               type="button"
@@ -332,6 +343,8 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
     speed_scale: 0.65,
     dual_frame: false,
     max_frame_age_ms: 1500,
+    continuous_watch: true,
+    watch_tick_ms: 2500,
   };
 
   const canEdit = role === "debug" || role === "guardian";

@@ -35,7 +35,11 @@ pub enum StreamCommand {
     Track { id: Option<u8>, start: bool },
     /// Pause dispatching subsequent lines briefly (`50..=5000 ms`).
     Wait { ms: u64 },
-    /// Task finished — emit `stream.done` so DSH speaks to the user.
+    /// Speak directly to the user over Beni's configured TTS (non-blocking, stays in current phase).
+    Say { text: String },
+    /// Adopt, replace, or clear the active continuous physical goal (`goal <text>` or `goal clear`).
+    Goal { text: Option<String> },
+    /// Task finished — speak directly (exclusive mode) and return to watching/idle.
     Done { text: String },
     /// Need clarification or input — emit `stream.ask` and hold motion until DSH replies.
     Ask { text: String },
@@ -58,9 +62,13 @@ impl StreamCommand {
 
     pub fn is_state_mutating(&self) -> bool {
         match self {
-            Self::Stand | Self::Sit | Self::Track { .. } | Self::Done { .. } | Self::Ask { .. } | Self::Fail { .. } => {
-                true
-            }
+            Self::Stand
+            | Self::Sit
+            | Self::Track { .. }
+            | Self::Goal { .. }
+            | Self::Done { .. }
+            | Self::Ask { .. }
+            | Self::Fail { .. } => true,
             Self::Wait { ms } => *ms >= 1200,
             _ => false,
         }
@@ -110,6 +118,9 @@ impl StreamCommand {
                 }
             }
             Self::Wait { ms } => format!("w {ms}"),
+            Self::Say { text } => format!("s {text}"),
+            Self::Goal { text: Some(g) } => format!("goal {g}"),
+            Self::Goal { text: None } => "goal clear".into(),
             Self::Done { text } => format!("ok {text}"),
             Self::Ask { text } => format!("ask {text}"),
             Self::Fail { text } => format!("err {text}"),
@@ -120,7 +131,12 @@ impl StreamCommand {
     /// Normalized signature for stuck-breaker detection (ignores `keep` / `note` / `led`).
     pub fn stuck_signature(&self) -> Option<String> {
         match self {
-            Self::Keep | Self::Note { .. } | Self::Led { .. } | Self::Wait { .. } => None,
+            Self::Keep
+            | Self::Say { .. }
+            | Self::Goal { .. }
+            | Self::Note { .. }
+            | Self::Led { .. }
+            | Self::Wait { .. } => None,
             Self::Drive {
                 forward,
                 turn,
@@ -232,6 +248,10 @@ fn is_known_verb(tok: &str) -> bool {
             | "track"
             | "w"
             | "wait"
+            | "s"
+            | "say"
+            | "speak"
+            | "goal"
             | "ok"
             | "done"
             | "ask"
@@ -244,7 +264,7 @@ fn is_known_verb(tok: &str) -> bool {
 fn is_text_verb(tok: &str) -> bool {
     matches!(
         tok.to_ascii_lowercase().as_str(),
-        "ok" | "done" | "ask" | "err" | "fail" | "note"
+        "s" | "say" | "speak" | "goal" | "ok" | "done" | "ask" | "err" | "fail" | "note"
     )
 }
 
@@ -468,6 +488,23 @@ pub fn parse_single_command(line: &str) -> Result<StreamCommand, String> {
             Ok(StreamCommand::Wait {
                 ms: ms.clamp(50, 5000),
             })
+        }
+        "s" | "say" | "speak" => {
+            let text = unquote_rest(rest);
+            if text.is_empty() {
+                return Err("say requires text".into());
+            }
+            Ok(StreamCommand::Say { text })
+        }
+        "goal" => {
+            let raw = unquote_rest(rest);
+            let lower = raw.to_ascii_lowercase();
+            if raw.is_empty() || matches!(lower.as_str(), "clear" | "none" | "off" | "done" | "stop")
+            {
+                Ok(StreamCommand::Goal { text: None })
+            } else {
+                Ok(StreamCommand::Goal { text: Some(raw) })
+            }
         }
         "ok" | "done" => Ok(StreamCommand::Done {
             text: unquote_rest(rest),

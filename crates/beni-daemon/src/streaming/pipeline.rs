@@ -7,7 +7,7 @@
 //! `stream.note`, `stream.yielded`).
 
 use super::commands::{ParseOutcome, StreamCommand, StreamCommandParser};
-use super::prompt::{build_user_prompt, format_telemetry_line, load_system_prompt};
+use super::prompt::{build_user_prompt, fold_recent_history, format_telemetry_line};
 use super::providers::{StreamDelta, VisionStreamBrain, VisionStreamRequest};
 use super::telemetry::{StageTimingSample, StreamingTickRecord, StreamingTickStatus};
 use super::{now_ms, StreamingConfig, StreamingInner, StreamingMode, StreamingPhase};
@@ -23,14 +23,25 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 const DISCRETE_DEDUPE_MS: u64 = 1500;
+const GESTURE_DEDUPE_MS: u64 = 4000;
+const SAY_DEDUPE_MS: u64 = 6000;
 const STUCK_REPEAT_THRESHOLD: usize = 5;
 const STUCK_ODOM_EPS_CM: i64 = 3;
 
 #[derive(Debug)]
 pub(crate) enum TaskControl {
-    Tell {
+    UserMessage {
         message: String,
         replace_goal: bool,
+    },
+    SetGoal {
+        goal: Option<String>,
+        mode: StreamingMode,
+        context: Option<String>,
+        source: String,
+    },
+    ClearGoal {
+        reason: String,
     },
     SoftPause,
     SoftResume,
@@ -75,6 +86,9 @@ struct PerReqState {
     dispatch_ms: u64,
     recorded_sample: bool,
     saw_any_command: bool,
+    drove_this_tick: bool,
+    spoke_this_tick: bool,
+    pending_max_id: u64,
     finish_reason: Option<String>,
 }
 
@@ -92,13 +106,34 @@ pub(crate) async fn run_streaming_task(
     brain: Arc<dyn VisionStreamBrain>,
     inner: Arc<Mutex<StreamingInner>>,
     task_id: String,
-    mut goal: String,
-    mode: StreamingMode,
+    initial_goal: Option<String>,
+    mut mode: StreamingMode,
     mut context: Option<String>,
+    robot_name: String,
+    system_prompt: String,
     mut ctrl_rx: mpsc::UnboundedReceiver<TaskControl>,
 ) {
-    let system_prompt = load_system_prompt();
+    let mut goal: Option<String> = initial_goal.filter(|s| !s.trim().is_empty());
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<RequestEvent>();
+    let (speak_tx, mut speak_rx) = mpsc::unbounded_channel::<String>();
+    let core_speak = core.clone();
+    let speak_worker = tokio::spawn(async move {
+        while let Some(text) = speak_rx.recv().await {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if core_speak.is_connected().await {
+                if let Err(err) = core_speak.speak_now(trimmed, None).await {
+                    debug!(error = %err, "Streaming direct speech skipped/failed");
+                }
+            } else {
+                core_speak.push_transcript("beni", trimmed, "streaming").await;
+            }
+            core_speak.gatekeeper.note_main_turn("beni", None, trimmed).await;
+        }
+    });
+
     let mut inflight: Vec<InFlightReq> = Vec::new();
     let mut req_states: HashMap<u64, PerReqState> = HashMap::new();
     let mut next_req_id: u64 = 1;
@@ -106,8 +141,8 @@ pub(crate) async fn run_streaming_task(
     let mut task_epoch: u64 = 1;
     let mut current_axes = ActiveAxes::default();
     let mut last_dedupe: HashMap<String, Instant> = HashMap::new();
+    let mut last_spoken: Option<(String, Instant)> = None;
     let mut history: Vec<String> = Vec::new();
-    let mut recent_tells: Vec<String> = Vec::new();
     let mut prev_frame: Option<(u64, Arc<Vec<u8>>)> = None;
     let mut last_dispatched_seq: Option<u64> = None;
     let mut last_dispatch_at: Option<Instant> = None;
@@ -116,19 +151,26 @@ pub(crate) async fn run_streaming_task(
     let mut stuck_count: usize = 0;
     let mut escalate_next_tick = false;
     let mut wait_until: Option<Instant> = None;
-    let mut phase = StreamingPhase::Running;
+    let mut phase = if goal.is_some() {
+        StreamingPhase::Running
+    } else {
+        StreamingPhase::Watching
+    };
     let mut last_broadcast_at = Instant::now() - Duration::from_secs(1);
     let mut once_dispatched = false;
     let mut preview_requested = false;
     let mut consecutive_errors: u32 = 0;
     let mut consecutive_empty: u32 = 0;
+    let mut last_telem_line = String::from("pos=sit v=0cm/s spk=no lease=none age=no_frame");
 
     core.set_stream_gate(StreamingGateState::Open, true).await;
-    core.set_stream_task_goal(Some(&task_id)).await;
+    if goal.is_some() {
+        core.set_stream_task_goal(Some(&task_id)).await;
+    }
 
     let mut broadcast_status = |force: bool,
                                 phase_now: StreamingPhase,
-                                goal_now: &str,
+                                goal_now: &Option<String>,
                                 last_cmd: Option<String>,
                                 last_err: Option<String>,
                                 active_inflight: usize,
@@ -140,7 +182,7 @@ pub(crate) async fn run_streaming_task(
         last_broadcast_at = now;
         Some((
             phase_now,
-            goal_now.to_string(),
+            goal_now.clone(),
             last_cmd,
             last_err,
             active_inflight,
@@ -169,9 +211,19 @@ pub(crate) async fn run_streaming_task(
         req_states.retain(|&id, _| id >= req_id);
     };
 
-    info!(task_id = %task_id, goal = %goal, mode = ?mode, "Streaming task started");
+    info!(task_id = %task_id, goal = ?goal, mode = ?mode, phase = ?phase, "Streaming loop started");
     let mut ticker = tokio::time::interval(Duration::from_millis(25));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mode_label_for = |ph: StreamingPhase, md: StreamingMode| -> &'static str {
+        if md == StreamingMode::Once {
+            "once"
+        } else if ph == StreamingPhase::Watching {
+            "watching"
+        } else {
+            "active"
+        }
+    };
 
     let mut last_cmd_str: Option<String> = None;
     let mut last_err_str: Option<String> = None;
@@ -184,17 +236,26 @@ pub(crate) async fn run_streaming_task(
 
             Some(ctrl) = ctrl_rx.recv() => {
                 match ctrl {
-                    TaskControl::Tell { message, replace_goal } => {
+                    TaskControl::UserMessage { message, replace_goal } => {
                         let msg = message.trim().to_string();
                         if !msg.is_empty() {
                             if replace_goal {
-                                goal = msg.clone();
+                                goal = Some(msg.clone());
                                 context = None;
-                            } else {
-                                recent_tells.push(msg.clone());
-                                if recent_tells.len() > 6 {
-                                    recent_tells.remove(0);
-                                }
+                                mode = StreamingMode::Continuous;
+                                phase = StreamingPhase::Running;
+                                core.set_stream_task_goal(Some(&task_id)).await;
+                                core.set_stream_gate(StreamingGateState::Open, true).await;
+                            } else if matches!(
+                                phase,
+                                StreamingPhase::Asking | StreamingPhase::SoftPaused | StreamingPhase::Yielded
+                            ) {
+                                phase = if goal.is_some() {
+                                    StreamingPhase::Running
+                                } else {
+                                    StreamingPhase::Watching
+                                };
+                                core.set_stream_gate(StreamingGateState::Open, true).await;
                             }
                             task_epoch += 1;
                             latest_executed_req_id = next_req_id;
@@ -204,10 +265,6 @@ pub(crate) async fn run_streaming_task(
                             wait_until = None;
                             last_dispatch_at = None;
                             last_dispatched_seq = None;
-                            if matches!(phase, StreamingPhase::Asking | StreamingPhase::SoftPaused | StreamingPhase::Yielded) {
-                                phase = StreamingPhase::Running;
-                                core.set_stream_gate(StreamingGateState::Open, true).await;
-                            }
                             if mode == StreamingMode::Once {
                                 once_dispatched = false;
                             }
@@ -215,22 +272,165 @@ pub(crate) async fn run_streaming_task(
                                 let now_t = now_ms();
                                 let mut g = inner.lock().await;
                                 g.phase = phase;
-                                g.goal = Some(goal.clone());
+                                g.goal = goal.clone();
+                                g.mode = Some(mode);
                                 g.task_epoch = task_epoch;
                                 g.inflight = 0;
                                 g.pending_question = None;
                                 g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
-                                g.telemetry.push_message(
+                                if replace_goal {
+                                    g.telemetry.push_memory(now_t, "goal", &msg);
+                                }
+                                let preview = build_user_prompt(
+                                    mode_label_for(phase, mode),
+                                    goal.as_deref(),
+                                    context.as_deref(),
+                                    &last_telem_line,
+                                    &history,
+                                    &g.telemetry.memory_entries(),
+                                    &g.telemetry.dialog_entries(),
+                                    &g.telemetry.pending_user_entries(),
+                                    true,
+                                    1,
                                     now_t,
-                                    "dsh",
-                                    "stream",
-                                    if replace_goal { "replace_goal" } else { "tell" },
-                                    msg,
+                                );
+                                g.telemetry.set_context_preview(
+                                    None,
+                                    preview,
+                                    goal.clone(),
+                                    fold_recent_history(&history, 12),
                                 );
                                 g.snapshot_locked(now_t)
                             };
                             core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                         }
+                    }
+                    TaskControl::SetGoal {
+                        goal: next_goal,
+                        mode: next_mode,
+                        context: next_ctx,
+                        source,
+                    } => {
+                        let clean = next_goal.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                        goal = clean;
+                        mode = next_mode;
+                        context = next_ctx;
+                        task_epoch += 1;
+                        latest_executed_req_id = next_req_id;
+                        flush_inflight(&mut inflight, &mut req_states);
+                        current_axes = ActiveAxes::default();
+                        stuck_count = 0;
+                        last_stuck_sig = None;
+                        wait_until = None;
+                        last_dispatch_at = None;
+                        last_dispatched_seq = None;
+                        once_dispatched = false;
+                        consecutive_errors = 0;
+                        consecutive_empty = 0;
+                        phase = if goal.is_some() {
+                            core.set_stream_task_goal(Some(&task_id)).await;
+                            core.set_stream_gate(StreamingGateState::Open, true).await;
+                            StreamingPhase::Running
+                        } else {
+                            core.clear_stream_lease(false).await;
+                            core.set_stream_task_goal(None).await;
+                            StreamingPhase::Watching
+                        };
+                        let snap = {
+                            let now_t = now_ms();
+                            let mut g = inner.lock().await;
+                            g.phase = phase;
+                            g.goal = goal.clone();
+                            g.mode = Some(mode);
+                            g.task_epoch = task_epoch;
+                            g.inflight = 0;
+                            g.last_error = None;
+                            g.last_result = None;
+                            g.pending_question = None;
+                            g.yield_source = None;
+                            g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
+                            if let Some(ref gl) = goal {
+                                g.telemetry.reset_task_counters();
+                                g.telemetry.push_memory(now_t, "goal", gl);
+                                g.telemetry.push_message(now_t, &source, "stream", "start", gl);
+                            }
+                            let preview = build_user_prompt(
+                                mode_label_for(phase, mode),
+                                goal.as_deref(),
+                                context.as_deref(),
+                                &last_telem_line,
+                                &history,
+                                &g.telemetry.memory_entries(),
+                                &g.telemetry.dialog_entries(),
+                                &g.telemetry.pending_user_entries(),
+                                true,
+                                1,
+                                now_t,
+                            );
+                            g.telemetry.set_context_preview(
+                                None,
+                                preview,
+                                goal.clone(),
+                                fold_recent_history(&history, 12),
+                            );
+                            g.snapshot_locked(now_t)
+                        };
+                        core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
+                    }
+                    TaskControl::ClearGoal { reason } => {
+                        let had_goal = goal.take().is_some();
+                        context = None;
+                        mode = StreamingMode::Continuous;
+                        phase = StreamingPhase::Watching;
+                        task_epoch += 1;
+                        latest_executed_req_id = next_req_id;
+                        flush_inflight(&mut inflight, &mut req_states);
+                        current_axes = ActiveAxes::default();
+                        core.clear_stream_lease(false).await;
+                        core.set_stream_task_goal(None).await;
+                        stuck_count = 0;
+                        last_stuck_sig = None;
+                        wait_until = None;
+                        let snap = {
+                            let now_t = now_ms();
+                            let mut g = inner.lock().await;
+                            g.phase = phase;
+                            g.goal = None;
+                            g.mode = Some(mode);
+                            g.task_epoch = task_epoch;
+                            g.inflight = 0;
+                            g.lease_active = false;
+                            g.lease = None;
+                            g.pending_question = None;
+                            g.yield_source = None;
+                            g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
+                            if had_goal && !reason.trim().is_empty() {
+                                g.telemetry.push_memory(now_t, "event", &reason);
+                                g.telemetry.push_message(now_t, "system", "stream", "stop", &reason);
+                                g.last_result = Some(reason);
+                            }
+                            let preview = build_user_prompt(
+                                "watching",
+                                None,
+                                None,
+                                &last_telem_line,
+                                &history,
+                                &g.telemetry.memory_entries(),
+                                &g.telemetry.dialog_entries(),
+                                &g.telemetry.pending_user_entries(),
+                                true,
+                                1,
+                                now_t,
+                            );
+                            g.telemetry.set_context_preview(
+                                None,
+                                preview,
+                                None,
+                                fold_recent_history(&history, 12),
+                            );
+                            g.snapshot_locked(now_t)
+                        };
+                        core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                     }
                     TaskControl::SoftPause => {
                         if phase == StreamingPhase::Running {
@@ -255,7 +455,11 @@ pub(crate) async fn run_streaming_task(
                     }
                     TaskControl::SoftResume => {
                         if matches!(phase, StreamingPhase::SoftPaused | StreamingPhase::Yielded) {
-                            phase = StreamingPhase::Running;
+                            phase = if goal.is_some() {
+                                StreamingPhase::Running
+                            } else {
+                                StreamingPhase::Watching
+                            };
                             task_epoch += 1;
                             last_dispatch_at = None;
                             last_dispatched_seq = None;
@@ -290,7 +494,7 @@ pub(crate) async fn run_streaming_task(
                                 g.telemetry.push_message(
                                     now_t,
                                     "body",
-                                    "dsh",
+                                    "user",
                                     "stream.yielded",
                                     format!("已让权给 {source}"),
                                 );
@@ -326,7 +530,8 @@ pub(crate) async fn run_streaming_task(
 
             Some(ev) = ev_rx.recv() => {
                 let current_body_epoch = core.body_epoch();
-                if ev.task_epoch != task_epoch || ev.body_epoch != current_body_epoch || phase != StreamingPhase::Running {
+                let is_dispatch_phase = matches!(phase, StreamingPhase::Running | StreamingPhase::Watching);
+                if ev.task_epoch != task_epoch || ev.body_epoch != current_body_epoch || !is_dispatch_phase {
                     if !matches!(ev.kind, RequestEventKind::Finished) {
                         inner.lock().await.telemetry.dropped_stale_epoch += 1;
                     }
@@ -417,6 +622,8 @@ pub(crate) async fn run_streaming_task(
                     if consecutive_errors >= 3 {
                         flush_inflight(&mut inflight, &mut req_states);
                         core.clear_stream_lease(false).await;
+                        core.set_stream_task_goal(None).await;
+                        let cfg_err = inner.lock().await.config.clone();
                         core.emit_event(
                             "stream.fail",
                             None,
@@ -424,17 +631,40 @@ pub(crate) async fn run_streaming_task(
                             SupersededByRule::Never,
                             Some("stream.result".into()),
                             Some("beni-streaming".into()),
-                            json!({ "task_id": task_id, "goal": goal, "reason": err }),
+                            json!({ "task_id": task_id, "goal": goal.clone().unwrap_or_default(), "reason": err }),
                             None,
                         )
                         .await;
-                        inner.lock().await.telemetry.push_message(
-                            now_ms(),
-                            "stream",
-                            "dsh",
-                            "stream.fail",
-                            &err,
-                        );
+                        {
+                            let mut g = inner.lock().await;
+                            g.telemetry.push_memory(now_ms(), "error", &err);
+                            g.telemetry.push_message(
+                                now_ms(),
+                                "stream",
+                                "user",
+                                "stream.fail",
+                                &err,
+                            );
+                        }
+                        if cfg_err.continuous_watch && cfg_err.enabled {
+                            goal = None;
+                            phase = StreamingPhase::Watching;
+                            consecutive_errors = 0;
+                            wait_until = Some(Instant::now() + Duration::from_secs(4));
+                            let snap = {
+                                let now_t = now_ms();
+                                let mut g = inner.lock().await;
+                                g.phase = phase;
+                                g.goal = None;
+                                g.inflight = 0;
+                                g.lease = None;
+                                g.lease_active = false;
+                                g.telemetry.mark_all_inflight_superseded(&task_id, now_t);
+                                g.snapshot_locked(now_t)
+                            };
+                            core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
+                            continue;
+                        }
                         final_phase = StreamingPhase::Idle;
                         final_note = Some(err);
                         break;
@@ -485,8 +715,13 @@ pub(crate) async fn run_streaming_task(
 
                             // Discrete command deduplication window
                             if let Some(key) = cmd.dedupe_key() {
+                                let win_ms = if matches!(cmd, StreamCommand::Gesture { .. }) {
+                                    GESTURE_DEDUPE_MS
+                                } else {
+                                    DISCRETE_DEDUPE_MS
+                                };
                                 if let Some(&prev) = last_dedupe.get(&key) {
-                                    if prev.elapsed() < Duration::from_millis(DISCRETE_DEDUPE_MS) {
+                                    if prev.elapsed() < Duration::from_millis(win_ms) {
                                         inner.lock().await.telemetry.deduped_commands += 1;
                                         continue;
                                     }
@@ -497,8 +732,16 @@ pub(crate) async fn run_streaming_task(
                             consecutive_errors = 0;
                             consecutive_empty = 0;
                             last_err_str = None;
+                            let mut ack_pending_id = 0u64;
                             if let Some(st) = req_states.get_mut(&ev.req_id) {
                                 st.saw_any_command = true;
+                                if st.pending_max_id > 0 {
+                                    ack_pending_id = st.pending_max_id;
+                                    st.pending_max_id = 0;
+                                }
+                            }
+                            if ack_pending_id > 0 {
+                                inner.lock().await.telemetry.ack_pending_up_to(ack_pending_id);
                             }
                             let dispatch_t0 = Instant::now();
                             let label = cmd.short_label();
@@ -548,6 +791,11 @@ pub(crate) async fn run_streaming_task(
                                     if let Some(p) = pitch {
                                         current_axes.pitch = *p;
                                     }
+                                    if forward.abs() > 0.05 || turn.abs() > 0.05 {
+                                        if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                            st.drove_this_tick = true;
+                                        }
+                                    }
                                     executed = core
                                         .apply_stream_lease(StreamMotionLease {
                                             task_id: task_id.clone(),
@@ -582,20 +830,22 @@ pub(crate) async fn run_streaming_task(
                                         .await;
                                 }
                                 StreamCommand::Keep => {
-                                    executed = core
-                                        .apply_stream_lease(StreamMotionLease {
-                                            task_id: task_id.clone(),
-                                            body_epoch: ev.body_epoch,
-                                            task_epoch,
-                                            forward: current_axes.forward,
-                                            turn: current_axes.turn,
-                                            gimbal_yaw: current_axes.gimbal_yaw,
-                                            pitch: current_axes.pitch,
-                                            speed_scale: cfg.speed_scale,
-                                            expires_at: Instant::now() + ttl,
-                                            ramp_down_ms: cfg.ramp_down_ms,
-                                        })
-                                        .await;
+                                    if phase == StreamingPhase::Running {
+                                        executed = core
+                                            .apply_stream_lease(StreamMotionLease {
+                                                task_id: task_id.clone(),
+                                                body_epoch: ev.body_epoch,
+                                                task_epoch,
+                                                forward: current_axes.forward,
+                                                turn: current_axes.turn,
+                                                gimbal_yaw: current_axes.gimbal_yaw,
+                                                pitch: current_axes.pitch,
+                                                speed_scale: cfg.speed_scale,
+                                                expires_at: Instant::now() + ttl,
+                                                ramp_down_ms: cfg.ramp_down_ms,
+                                            })
+                                            .await;
+                                    }
                                 }
                                 StreamCommand::Stop => {
                                     current_axes = ActiveAxes::default();
@@ -612,6 +862,14 @@ pub(crate) async fn run_streaming_task(
                                     let _ = core.stand_or_sit(false).await;
                                 }
                                 StreamCommand::Gesture { kind } => {
+                                    let drove = req_states
+                                        .get(&ev.req_id)
+                                        .is_some_and(|st| st.drove_this_tick);
+                                    if drove {
+                                        debug!(gesture = %kind, "Skipping gesture paired with moving drive in same tick");
+                                        inner.lock().await.telemetry.deduped_commands += 1;
+                                        continue;
+                                    }
                                     current_axes = ActiveAxes::default();
                                     core.trigger_gesture_curve(kind, 1100).await;
                                 }
@@ -628,26 +886,91 @@ pub(crate) async fn run_streaming_task(
                                 StreamCommand::Wait { ms } => {
                                     wait_until = Some(Instant::now() + Duration::from_millis(*ms));
                                 }
+                                StreamCommand::Say { text } => {
+                                    let clean = text.trim();
+                                    if !clean.is_empty() {
+                                        let is_dup = last_spoken.as_ref().is_some_and(|(prev, at)| {
+                                            prev == clean && at.elapsed() < Duration::from_millis(SAY_DEDUPE_MS)
+                                        });
+                                        if !is_dup {
+                                            last_spoken = Some((clean.to_string(), Instant::now()));
+                                            if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                                st.spoke_this_tick = true;
+                                            }
+                                            let _ = speak_tx.send(clean.to_string());
+                                            let now_t = now_ms();
+                                            let mut g = inner.lock().await;
+                                            g.telemetry.push_dialog(
+                                                now_t,
+                                                "assistant",
+                                                Some(robot_name.clone()),
+                                                clean,
+                                                "stream",
+                                                false,
+                                            );
+                                            g.telemetry.push_message(
+                                                now_t,
+                                                "stream",
+                                                "user",
+                                                "say",
+                                                clean,
+                                            );
+                                            g.telemetry.update_tick(ev.tick_id, |t| {
+                                                t.spoken = Some(clean.to_string());
+                                            });
+                                        } else {
+                                            inner.lock().await.telemetry.deduped_commands += 1;
+                                        }
+                                    }
+                                }
+                                StreamCommand::Goal { text: next_goal } => {
+                                    let now_t = now_ms();
+                                    if let Some(gl) = next_goal.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                        goal = Some(gl.to_string());
+                                        mode = StreamingMode::Continuous;
+                                        phase = StreamingPhase::Running;
+                                        last_dispatch_at = None;
+                                        core.set_stream_task_goal(Some(&task_id)).await;
+                                        let mut g = inner.lock().await;
+                                        g.goal = goal.clone();
+                                        g.phase = phase;
+                                        g.telemetry.push_memory(now_t, "goal", gl);
+                                        g.telemetry.push_message(now_t, "stream", "user", "goal", gl);
+                                    } else {
+                                        goal = None;
+                                        current_axes = ActiveAxes::default();
+                                        core.clear_stream_lease(false).await;
+                                        core.set_stream_task_goal(None).await;
+                                        if cfg.continuous_watch {
+                                            phase = StreamingPhase::Watching;
+                                            mode = StreamingMode::Continuous;
+                                        } else {
+                                            final_phase = StreamingPhase::Idle;
+                                            should_break = true;
+                                        }
+                                        let mut g = inner.lock().await;
+                                        g.goal = None;
+                                        g.phase = phase;
+                                    }
+                                }
                                 StreamCommand::Note { text } => {
-                                    if !text.is_empty() {
-                                        inner.lock().await.telemetry.push_message(
-                                            now_ms(),
-                                            "stream",
-                                            "dsh",
-                                            "stream.note",
-                                            text,
-                                        );
-                                        core.emit_event(
-                                            "stream.note",
-                                            None,
-                                            EventLevel::Ambient,
-                                            SupersededByRule::NewerSameKey,
-                                            Some("stream.note".into()),
-                                            Some("beni-streaming".into()),
-                                            json!({ "task_id": task_id, "text": text }),
-                                            None,
-                                        )
-                                        .await;
+                                    let clean = text.trim();
+                                    if !clean.is_empty() {
+                                        let now_t = now_ms();
+                                        let kept = inner
+                                            .lock()
+                                            .await
+                                            .telemetry
+                                            .push_memory(now_t, "obs", clean);
+                                        if kept {
+                                            inner.lock().await.telemetry.push_message(
+                                                now_t,
+                                                "stream",
+                                                "memory",
+                                                "stream.note",
+                                                clean,
+                                            );
+                                        }
                                     }
                                 }
                                 StreamCommand::Ask { text } => {
@@ -660,17 +983,30 @@ pub(crate) async fn run_streaming_task(
                                     core.clear_stream_lease(false).await;
                                     phase = StreamingPhase::Asking;
                                     flush_others = true;
+                                    let already_spoke = req_states
+                                        .get(&ev.req_id)
+                                        .is_some_and(|st| st.spoke_this_tick);
+                                    if !already_spoke {
+                                        let _ = speak_tx.send(q.clone());
+                                        last_spoken = Some((q.clone(), Instant::now()));
+                                    }
+                                    let now_t = now_ms();
                                     {
                                         let mut g = inner.lock().await;
                                         g.phase = phase;
                                         g.pending_question = Some(q.clone());
-                                        g.telemetry.push_message(
-                                            now_ms(),
-                                            "stream",
-                                            "dsh",
-                                            "stream.ask",
-                                            &q,
-                                        );
+                                        if !already_spoke {
+                                            g.telemetry.push_dialog(
+                                                now_t,
+                                                "assistant",
+                                                Some(robot_name.clone()),
+                                                &q,
+                                                "stream",
+                                                false,
+                                            );
+                                        }
+                                        g.telemetry.push_memory(now_t, "event", format!("提问: {q}"));
+                                        g.telemetry.push_message(now_t, "stream", "user", "stream.ask", &q);
                                     }
                                     core.emit_event(
                                         "stream.ask",
@@ -679,7 +1015,7 @@ pub(crate) async fn run_streaming_task(
                                         SupersededByRule::Never,
                                         Some("stream.ask".into()),
                                         Some("beni-streaming".into()),
-                                        json!({ "task_id": task_id, "goal": goal, "question": q }),
+                                        json!({ "task_id": task_id, "goal": goal.clone().unwrap_or_default(), "question": q }),
                                         None,
                                     )
                                     .await;
@@ -690,15 +1026,35 @@ pub(crate) async fn run_streaming_task(
                                     } else {
                                         text.clone()
                                     };
+                                    let finished_goal = goal.take().unwrap_or_default();
                                     current_axes = ActiveAxes::default();
                                     core.clear_stream_lease(false).await;
-                                    inner.lock().await.telemetry.push_message(
-                                        now_ms(),
-                                        "stream",
-                                        "dsh",
-                                        "stream.done",
-                                        &summary,
-                                    );
+                                    core.set_stream_task_goal(None).await;
+                                    let already_spoke = req_states
+                                        .get(&ev.req_id)
+                                        .is_some_and(|st| st.spoke_this_tick);
+                                    if !already_spoke && !text.trim().is_empty() {
+                                        let _ = speak_tx.send(summary.clone());
+                                        last_spoken = Some((summary.clone(), Instant::now()));
+                                    }
+                                    let now_t = now_ms();
+                                    {
+                                        let mut g = inner.lock().await;
+                                        g.goal = None;
+                                        g.last_result = Some(summary.clone());
+                                        if !already_spoke && !text.trim().is_empty() {
+                                            g.telemetry.push_dialog(
+                                                now_t,
+                                                "assistant",
+                                                Some(robot_name.clone()),
+                                                &summary,
+                                                "stream",
+                                                false,
+                                            );
+                                        }
+                                        g.telemetry.push_memory(now_t, "done", &summary);
+                                        g.telemetry.push_message(now_t, "stream", "user", "stream.done", &summary);
+                                    }
                                     core.emit_event(
                                         "stream.done",
                                         None,
@@ -706,13 +1062,19 @@ pub(crate) async fn run_streaming_task(
                                         SupersededByRule::Never,
                                         Some("stream.result".into()),
                                         Some("beni-streaming".into()),
-                                        json!({ "task_id": task_id, "goal": goal, "summary": summary }),
+                                        json!({ "task_id": task_id, "goal": finished_goal, "summary": summary }),
                                         None,
                                     )
                                     .await;
-                                    final_phase = StreamingPhase::Idle;
-                                    final_note = Some(summary);
-                                    should_break = true;
+                                    if cfg.continuous_watch && cfg.enabled {
+                                        phase = StreamingPhase::Watching;
+                                        mode = StreamingMode::Continuous;
+                                        flush_others = true;
+                                    } else {
+                                        final_phase = StreamingPhase::Idle;
+                                        final_note = Some(summary);
+                                        should_break = true;
+                                    }
                                 }
                                 StreamCommand::Fail { text } => {
                                     let reason = if text.is_empty() {
@@ -720,15 +1082,35 @@ pub(crate) async fn run_streaming_task(
                                     } else {
                                         text.clone()
                                     };
+                                    let failed_goal = goal.take().unwrap_or_default();
                                     current_axes = ActiveAxes::default();
                                     core.clear_stream_lease(false).await;
-                                    inner.lock().await.telemetry.push_message(
-                                        now_ms(),
-                                        "stream",
-                                        "dsh",
-                                        "stream.fail",
-                                        &reason,
-                                    );
+                                    core.set_stream_task_goal(None).await;
+                                    let already_spoke = req_states
+                                        .get(&ev.req_id)
+                                        .is_some_and(|st| st.spoke_this_tick);
+                                    if !already_spoke {
+                                        let _ = speak_tx.send(reason.clone());
+                                        last_spoken = Some((reason.clone(), Instant::now()));
+                                    }
+                                    let now_t = now_ms();
+                                    {
+                                        let mut g = inner.lock().await;
+                                        g.goal = None;
+                                        g.last_result = Some(reason.clone());
+                                        if !already_spoke {
+                                            g.telemetry.push_dialog(
+                                                now_t,
+                                                "assistant",
+                                                Some(robot_name.clone()),
+                                                &reason,
+                                                "stream",
+                                                false,
+                                            );
+                                        }
+                                        g.telemetry.push_memory(now_t, "error", &reason);
+                                        g.telemetry.push_message(now_t, "stream", "user", "stream.fail", &reason);
+                                    }
                                     core.emit_event(
                                         "stream.fail",
                                         None,
@@ -736,13 +1118,19 @@ pub(crate) async fn run_streaming_task(
                                         SupersededByRule::Never,
                                         Some("stream.result".into()),
                                         Some("beni-streaming".into()),
-                                        json!({ "task_id": task_id, "goal": goal, "reason": reason }),
+                                        json!({ "task_id": task_id, "goal": failed_goal, "reason": reason }),
                                         None,
                                     )
                                     .await;
-                                    final_phase = StreamingPhase::Idle;
-                                    final_note = Some(reason);
-                                    should_break = true;
+                                    if cfg.continuous_watch && cfg.enabled {
+                                        phase = StreamingPhase::Watching;
+                                        mode = StreamingMode::Continuous;
+                                        flush_others = true;
+                                    } else {
+                                        final_phase = StreamingPhase::Idle;
+                                        final_note = Some(reason);
+                                        should_break = true;
+                                    }
                                 }
                             }
 
@@ -804,7 +1192,7 @@ pub(crate) async fn run_streaming_task(
                             if is_mut {
                                 flush_others = true;
                             }
-                            if should_break || phase != StreamingPhase::Running {
+                            if should_break || !matches!(phase, StreamingPhase::Running | StreamingPhase::Watching) {
                                 break;
                             }
                         }
@@ -865,11 +1253,18 @@ pub(crate) async fn run_streaming_task(
                 if should_break {
                     break;
                 }
-                if mode == StreamingMode::Once && finished && phase == StreamingPhase::Running {
-                    // Single-shot mode completes cleanly after executing the first response.
-                    final_phase = StreamingPhase::Idle;
-                    final_note = last_cmd_str.clone();
-                    break;
+                if mode == StreamingMode::Once
+                    && finished
+                    && matches!(phase, StreamingPhase::Running | StreamingPhase::Watching)
+                {
+                    if cfg.continuous_watch && cfg.enabled && goal.is_none() {
+                        mode = StreamingMode::Continuous;
+                        phase = StreamingPhase::Watching;
+                    } else {
+                        final_phase = StreamingPhase::Idle;
+                        final_note = last_cmd_str.clone();
+                        break;
+                    }
                 }
 
                 if let Some((ph, gl, lc, le, inf, la)) = broadcast_status(
@@ -885,13 +1280,34 @@ pub(crate) async fn run_streaming_task(
                     let snap = {
                         let mut g = inner.lock().await;
                         g.phase = ph;
-                        g.goal = Some(gl);
+                        g.goal = gl;
+                        g.mode = Some(mode);
                         g.last_command = lc;
                         g.last_error = le;
                         g.inflight = inf;
                         g.lease_active = la;
                         g.lease = lease_snap;
-                        g.snapshot_locked(now_ms())
+                        let now_t = now_ms();
+                        let preview = build_user_prompt(
+                            mode_label_for(ph, mode),
+                            goal.as_deref(),
+                            context.as_deref(),
+                            &last_telem_line,
+                            &history,
+                            &g.telemetry.memory_entries(),
+                            &g.telemetry.dialog_entries(),
+                            &g.telemetry.pending_user_entries(),
+                            true,
+                            1,
+                            now_t,
+                        );
+                        g.telemetry.set_context_preview(
+                            None,
+                            preview,
+                            goal.clone(),
+                            fold_recent_history(&history, 12),
+                        );
+                        g.snapshot_locked(now_t)
                     };
                     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                 }
@@ -920,13 +1336,19 @@ pub(crate) async fn run_streaming_task(
                     break;
                 }
 
-                if phase != StreamingPhase::Running {
+                if !matches!(phase, StreamingPhase::Running | StreamingPhase::Watching) {
                     continue;
                 }
-                if let Some(until) = wait_until {
-                    if Instant::now() < until {
-                        continue;
+                let pending_snapshot = inner.lock().await.telemetry.pending_user_entries();
+                let has_pending = !pending_snapshot.is_empty();
+                if !has_pending {
+                    if let Some(until) = wait_until {
+                        if Instant::now() < until {
+                            continue;
+                        }
+                        wait_until = None;
                     }
+                } else {
                     wait_until = None;
                 }
 
@@ -942,9 +1364,10 @@ pub(crate) async fn run_streaming_task(
                 // Prune completed join handles
                 inflight.retain(|r| !r.handle.is_finished());
 
-                let max_depth = match mode {
-                    StreamingMode::Once => 1,
-                    StreamingMode::Continuous => cfg.pipeline_depth.clamp(1, 3) as usize,
+                let max_depth = if mode == StreamingMode::Once || phase == StreamingPhase::Watching || has_pending {
+                    1
+                } else {
+                    cfg.pipeline_depth.clamp(1, 3) as usize
                 };
                 if inflight.len() >= max_depth {
                     continue;
@@ -952,34 +1375,44 @@ pub(crate) async fn run_streaming_task(
                 if mode == StreamingMode::Once && once_dispatched {
                     continue;
                 }
-                let cadence = Duration::from_millis(cfg.target_tick_ms.clamp(120, 3000));
-                if let Some(prev_at) = last_dispatch_at {
-                    if prev_at.elapsed() < cadence {
-                        continue;
+                if !has_pending {
+                    let cadence = if phase == StreamingPhase::Watching {
+                        Duration::from_millis(cfg.watch_tick_ms.clamp(1000, 15_000))
+                    } else {
+                        Duration::from_millis(cfg.target_tick_ms.clamp(120, 3000))
+                    };
+                    if let Some(prev_at) = last_dispatch_at {
+                        if prev_at.elapsed() < cadence {
+                            continue;
+                        }
                     }
                 }
 
                 let observe_t0 = Instant::now();
-                let Some(frame) = core.video_decoder.latest_frame(VideoTrackKind::Main).await else {
-                    if !preview_requested && core.is_connected().await {
-                        preview_requested = true;
-                        let _ = core.ensure_main_preview_v1().await;
-                    }
-                    continue;
-                };
                 let now = now_ms();
-                let frame_age_ms = now.saturating_sub(frame.decoded_ms);
-                if frame_age_ms > cfg.max_frame_age_ms.max(500) {
-                    if !preview_requested && core.is_connected().await {
-                        preview_requested = true;
-                        let _ = core.ensure_main_preview_v1().await;
+                let maybe_frame = core.video_decoder.latest_frame(VideoTrackKind::Main).await;
+                let fresh_frame = match maybe_frame {
+                    Some(f) if now.saturating_sub(f.decoded_ms) <= cfg.max_frame_age_ms.max(500) => {
+                        Some(f)
                     }
-                    // Allow dispatching once even if the only cached frame is slightly older only in `once`? No, wait for fresh frame unless already dispatched.
+                    _ => {
+                        if !preview_requested && core.is_connected().await {
+                            preview_requested = true;
+                            let _ = core.ensure_main_preview_v1().await;
+                        }
+                        None
+                    }
+                };
+                if fresh_frame.is_none() && !has_pending {
                     continue;
                 }
-                if last_dispatched_seq == Some(frame.seq) && !inflight.is_empty() {
-                    // Wait for a newer decoded frame while another request is already in flight.
-                    continue;
+                if let Some(ref f) = fresh_frame {
+                    if !has_pending
+                        && last_dispatched_seq == Some(f.seq)
+                        && (!inflight.is_empty() || phase == StreamingPhase::Watching)
+                    {
+                        continue;
+                    }
                 }
                 let telem = core.streaming_telemetry_snapshot().await;
                 let odom_dist = telem.get("odom_dist_m").and_then(Value::as_f64).unwrap_or(0.0);
@@ -992,18 +1425,25 @@ pub(crate) async fn run_streaming_task(
 
                 let mut frames: Vec<Arc<Vec<u8>>> = Vec::with_capacity(2);
                 let mut used_dual = false;
-                if cfg.dual_frame {
-                    if let Some((pseq, ref pbytes)) = prev_frame {
-                        if pseq != frame.seq {
-                            frames.push(pbytes.clone());
-                            used_dual = true;
+                let (frame_seq, frame_age_opt, primary_frame_bytes) = if let Some(ref f) = fresh_frame {
+                    if cfg.dual_frame && phase == StreamingPhase::Running {
+                        if let Some((pseq, ref pbytes)) = prev_frame {
+                            if pseq != f.seq {
+                                frames.push(pbytes.clone());
+                                used_dual = true;
+                            }
                         }
                     }
-                }
-                frames.push(frame.bytes.clone());
-                prev_frame = Some((frame.seq, frame.bytes.clone()));
+                    frames.push(f.bytes.clone());
+                    prev_frame = Some((f.seq, f.bytes.clone()));
+                    (f.seq, Some(now.saturating_sub(f.decoded_ms)), Some(f.bytes.clone()))
+                } else {
+                    (0, None, None)
+                };
+                let image_count = frames.len() as u8;
 
-                let telem_line = format_telemetry_line(&telem, frame_age_ms, odom_delta_cm);
+                let telem_line = format_telemetry_line(&telem, frame_age_opt, odom_delta_cm);
+                last_telem_line = telem_line.clone();
                 let effort = if escalate_next_tick {
                     if cfg.reasoning_effort == "none" {
                         "low".to_string()
@@ -1013,10 +1453,9 @@ pub(crate) async fn run_streaming_task(
                 } else {
                     cfg.reasoning_effort.clone()
                 };
-                // Reasoning models (e.g. deepseek-flash) count `reasoning_content` inside `max_tokens`;
-                // keep `none` tight at 96 tokens and allocate generous headroom when thinking is enabled.
                 let max_tokens = match effort.as_str() {
-                    "none" => 96,
+                    "none" if has_pending => 320,
+                    "none" => 112,
                     "minimal" | "low" => 1536,
                     _ => 2048,
                 };
@@ -1024,19 +1463,24 @@ pub(crate) async fn run_streaming_task(
                 let include_history = !escalate_next_tick;
                 escalate_next_tick = false;
 
+                let (memory_snap, dialog_snap) = {
+                    let g = inner.lock().await;
+                    (g.telemetry.memory_entries(), g.telemetry.dialog_entries())
+                };
                 let user_text = build_user_prompt(
-                    &goal,
-                    match mode {
-                        StreamingMode::Once => "once",
-                        StreamingMode::Continuous => "continuous",
-                    },
+                    mode_label_for(phase, mode),
+                    goal.as_deref(),
                     context.as_deref(),
                     &telem_line,
                     &history,
-                    &recent_tells,
+                    &memory_snap,
+                    &dialog_snap,
+                    &pending_snapshot,
                     include_history,
-                    used_dual,
+                    image_count,
+                    now,
                 );
+                let pending_max_id = pending_snapshot.iter().map(|d| d.id).max().unwrap_or(0);
                 let observe_ms = observe_t0.elapsed().as_millis() as u64;
 
                 let req_id = next_req_id;
@@ -1045,21 +1489,30 @@ pub(crate) async fn run_streaming_task(
                 let cur_task_epoch = task_epoch;
                 let started_at = Instant::now();
                 last_dispatch_at = Some(started_at);
-                last_dispatched_seq = Some(frame.seq);
+                if frame_seq > 0 {
+                    last_dispatched_seq = Some(frame_seq);
+                }
                 if mode == StreamingMode::Once {
                     once_dispatched = true;
                 }
+                req_states.entry(req_id).or_default().pending_max_id = pending_max_id;
 
                 let started_ms = now_ms();
                 let tick_id = {
                     let mut g = inner.lock().await;
                     g.telemetry.ticks_dispatched += 1;
+                    g.telemetry.set_context_preview(
+                        Some(system_prompt.clone()),
+                        user_text.clone(),
+                        goal.clone(),
+                        fold_recent_history(&history, 12),
+                    );
                     g.telemetry.start_tick(
                         StreamingTickRecord {
                             id: 0,
                             req_id,
                             task_id: task_id.clone(),
-                            frame_seq: frame.seq,
+                            frame_seq,
                             started_ms,
                             finished_ms: None,
                             status: StreamingTickStatus::Inflight,
@@ -1069,6 +1522,9 @@ pub(crate) async fn run_streaming_task(
                             escalated: was_escalated,
                             dual_frame: used_dual,
                             telemetry_line: telem_line.clone(),
+                            user_prompt: user_text.clone(),
+                            image_count,
+                            spoken: None,
                             raw_output: String::new(),
                             commands: Vec::new(),
                             invalid_lines: Vec::new(),
@@ -1078,9 +1534,9 @@ pub(crate) async fn run_streaming_task(
                                 observe_ms,
                                 ..Default::default()
                             },
-                            has_frame: true,
+                            has_frame: primary_frame_bytes.is_some(),
                         },
-                        Some(frame.bytes.clone()),
+                        primary_frame_bytes,
                     )
                 };
 
@@ -1191,7 +1647,7 @@ pub(crate) async fn run_streaming_task(
                     let snap = {
                         let mut g = inner.lock().await;
                         g.phase = ph;
-                        g.goal = Some(gl);
+                        g.goal = gl;
                         g.last_command = lc;
                         g.last_error = le;
                         g.inflight = inf;
@@ -1205,6 +1661,8 @@ pub(crate) async fn run_streaming_task(
         }
     }
 
+    drop(speak_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(120), speak_worker).await;
     flush_inflight(&mut inflight, &mut req_states);
     core.set_stream_task_goal(None).await;
     let now_t = now_ms();

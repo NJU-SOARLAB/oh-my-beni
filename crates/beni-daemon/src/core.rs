@@ -747,6 +747,7 @@ pub struct BeniCore {
     last_auto_manual_ms: AtomicU64,
     stream_signal_tx: broadcast::Sender<StreamSignal>,
     stream_motion_active: AtomicBool,
+    streaming_exclusive: AtomicBool,
     stream_task_goal_id: tokio::sync::Mutex<Option<String>>,
 }
 
@@ -834,6 +835,7 @@ impl BeniCore {
             last_auto_manual_ms: AtomicU64::new(0),
             stream_signal_tx,
             stream_motion_active: AtomicBool::new(false),
+            streaming_exclusive: AtomicBool::new(false),
             stream_task_goal_id: tokio::sync::Mutex::new(None),
         });
 
@@ -877,6 +879,39 @@ impl BeniCore {
 
     pub fn has_active_stream_motion(&self) -> bool {
         self.stream_motion_active.load(Ordering::Relaxed)
+    }
+
+    /// When true, streaming mode owns voice/chat/motion exclusively and DSH Agent mode is disabled.
+    pub fn set_streaming_exclusive(&self, enabled: bool) {
+        self.streaming_exclusive.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_streaming_exclusive(&self) -> bool {
+        self.streaming_exclusive.load(Ordering::Relaxed)
+    }
+
+    /// Cancel any in-flight DSH agent speech, motion curves, and non-streaming body goals when
+    /// entering exclusive streaming mode (without locking into `BodyMode::Paused`).
+    pub async fn stop_agent_activity_for_streaming(&self) {
+        let _ = self.audio.cancel(None).await;
+        self.audio.clear_recent_speaking();
+        {
+            let mut j = self.joystick.lock().await;
+            j.motion_curve = None;
+        }
+        let goal_arcs: Vec<Arc<tokio::sync::Mutex<GoalRecord>>> =
+            self.goals.read().await.values().cloned().collect();
+        for g_arc in goal_arcs {
+            let mut g = g_arc.lock().await;
+            if g.goal.skill != "stream_task"
+                && matches!(g.goal.status, GoalStatus::Accepted | GoalStatus::Running)
+            {
+                g.cancelled.store(true, Ordering::Relaxed);
+                g.goal.status = GoalStatus::Preempted;
+                g.goal.error = Some("Preempted by exclusive streaming mode".into());
+                g.done_notify.notify_waiters();
+            }
+        }
     }
 
     pub async fn stream_lease_snapshot(&self) -> Option<StreamLeaseSnapshot> {
@@ -1087,6 +1122,7 @@ impl BeniCore {
             "tracking_status": track.and_then(|d| d.get("status")).and_then(Value::as_u64).unwrap_or(0),
             "targets": targets.and_then(|d| d.get("targets").or_else(|| d.get("target_list"))).cloned().unwrap_or(json!([])),
             "lease": lease_summary,
+            "speaking": self.audio.is_speaking(),
         })
     }
 
@@ -4328,6 +4364,9 @@ impl BeniCore {
         params: Value,
     ) -> Result<BodyGoal> {
         let mode = *self.mode.read().await;
+        if self.is_streaming_exclusive() && skill != "stream_task" {
+            bail!("流式模式已开启，原 Agent 模式已禁用");
+        }
         if mode == BodyMode::Paused {
             bail!("Robot is PAUSED; guardian resume required before starting skill `{skill}`");
         }
@@ -5249,12 +5288,25 @@ impl BeniCore {
             }
             hist.push_back(ev.clone());
         }
-        let _ = self.event_tx.send(ev.clone());
+        let suppress_uds = self.is_streaming_exclusive()
+            && matches!(
+                event_type,
+                "utterance"
+                    | "stream.done"
+                    | "stream.ask"
+                    | "stream.fail"
+                    | "stream.note"
+                    | "stream.yielded"
+                    | "body.wake"
+            );
+        if !suppress_uds {
+            let _ = self.event_tx.send(ev.clone());
+        }
         let _ = self.ws_tx.send(json!({ "type": "body_event", "data": ev }));
         ev
     }
 
-    async fn push_transcript(&self, role: &str, text: &str, status: &str) {
+    pub(crate) async fn push_transcript(&self, role: &str, text: &str, status: &str) {
         let entry = VoiceTranscriptEntry {
             id: format!("vt-{}", uuid::Uuid::new_v4().simple()),
             ts_ms: now_ms(),

@@ -192,6 +192,8 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .route("/api/streaming/stop", post(post_streaming_stop))
         .route("/api/streaming/resume", post(post_streaming_resume))
         .route("/api/streaming/clear", post(post_streaming_clear))
+        .route("/api/streaming/chat", post(post_streaming_chat))
+        .route("/api/streaming/context", get(get_streaming_context))
         .route("/api/streaming/frame/{id}", get(get_streaming_frame))
         .route(
             "/api/streaming/mock-frame",
@@ -1490,8 +1492,9 @@ pub(crate) async fn process_voice_transcript(
         }));
     }
 
+    let streaming_enabled = st.streaming.is_enabled().await;
     let streaming_active = st.streaming.is_running_or_paused().await;
-    if beni_speaking_now && !is_urgent_stop_cmd && !streaming_active {
+    if beni_speaking_now && !is_urgent_stop_cmd && !streaming_active && !streaming_enabled {
         return Ok(with_speaker(ignored_while_speaking(&text)));
     }
     let body_snapshot = st.core.body_state().await;
@@ -1877,7 +1880,7 @@ pub(crate) async fn process_voice_transcript(
     }
 
     // Gatekeeper inference can outlast the gap between model output and playback.
-    if !speech_was_stopped && !streaming_active && st.core.audio.reply_in_progress() {
+    if !speech_was_stopped && !streaming_active && !streaming_enabled && st.core.audio.reply_in_progress() {
         return Ok(with_speaker(ignored_while_speaking(&text)));
     }
 
@@ -1885,41 +1888,43 @@ pub(crate) async fn process_voice_transcript(
         st.core.trigger_led_cue(crate::core::LedCueKind::Wake).await;
     }
 
-    // Tier-2 streaming interruption: a valid new command while a streaming task is active steers
-    // the streaming sub-loop directly for low latency and notifies DSH as an ambient note.
-    if streaming_active
+    // Exclusive streaming mode: route every non-fast-stop voice utterance directly into the
+    // streaming brain (skipping local system voice receipts and DSH Agent dispatch completely).
+    if (streaming_enabled || streaming_active)
         && !crate::core::BeniCore::is_real_fast_stop_utterance(&dispatch_text)
-        && st.streaming.is_running_or_paused().await
     {
-        if cancel_speaking || speech_was_stopped {
+        if cancel_speaking || speech_was_stopped || beni_speaking_now {
             let _ = st.core.audio.cancel(None).await;
         }
         st.core.audio.set_ducked(false);
-        if let Ok(snap) = st.streaming.tell_task(dispatch_text.clone(), true).await {
-            st.core
-                .emit_event(
-                    "stream.note",
-                    None,
-                    beni_protocol::EventLevel::Ambient,
-                    beni_protocol::SupersededByRule::NewerSameKey,
-                    Some("stream.steer".into()),
-                    Some(speaker_label.to_string()),
-                    json!({
-                        "text": format!("语音改向: {dispatch_text}"),
-                        "speaker": speaker_label,
-                        "task_id": snap.task_id,
-                    }),
-                    None,
-                )
-                .await;
-            return Ok(with_speaker(json!({
-                "ok": true,
-                "action": "stream_steered",
-                "transcript": text,
-                "dispatch_text": dispatch_text,
-                "dsh_dispatched": false,
-                "data": snap,
-            })));
+        st.core
+            .gatekeeper
+            .note_main_turn("user", speaker_name_opt, &dispatch_text)
+            .await;
+        let speaker_display = speaker_name_opt
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("主人")
+            .to_string();
+        match st
+            .streaming
+            .handle_user_message(dispatch_text.clone(), Some(speaker_display), "voice", false)
+            .await
+        {
+            Ok(snap) => {
+                return Ok(with_speaker(json!({
+                    "ok": true,
+                    "action": "stream_direct",
+                    "transcript": text,
+                    "dispatch_text": dispatch_text,
+                    "dsh_dispatched": false,
+                    "awake_secs": omni_cfg.awake_window_secs,
+                    "data": snap,
+                })));
+            }
+            Err(err) if streaming_enabled => {
+                return Err(api_err(StatusCode::CONFLICT, err));
+            }
+            Err(_) => {}
         }
     }
 
@@ -3273,6 +3278,16 @@ async fn proxy_dsh_console(
     }) {
         return api_err(StatusCode::BAD_REQUEST, "Invalid console path").into_response();
     }
+    if subpath == "prompt" && st.streaming.is_enabled().await {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "error": "流式模式已开启，原 Agent 模式已禁用；请直接与机器人对话或在「流式」页发送消息。"
+            })),
+        )
+            .into_response();
+    }
     if subpath == "chatgpt" {
         if method != Method::POST || !local_account_request(peer.map(|Extension(ConnectInfo(addr))| addr), &headers) {
             return api_err(StatusCode::FORBIDDEN, "Open the local dashboard to manage ChatGPT.").into_response();
@@ -3860,6 +3875,43 @@ async fn post_streaming_clear(
     }
     let snap = st.streaming.clear_history().await;
     Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+#[derive(Deserialize)]
+struct StreamingChatBody {
+    message: String,
+    #[serde(default)]
+    speaker: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    replace_goal: bool,
+}
+
+async fn post_streaming_chat(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<StreamingChatBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let role = resolve_role(&headers, &st.core).await?;
+    if role == ClientRole::ChildSurface {
+        return Err(api_err(StatusCode::FORBIDDEN, "ChildSurface cannot send streaming chat"));
+    }
+    let snap = st
+        .streaming
+        .handle_user_message(
+            body.message,
+            body.speaker,
+            body.source.as_deref().unwrap_or("ui"),
+            body.replace_goal,
+        )
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "data": snap })))
+}
+
+async fn get_streaming_context(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "ok": true, "data": st.streaming.context_snapshot().await }))
 }
 
 async fn get_streaming_frame(

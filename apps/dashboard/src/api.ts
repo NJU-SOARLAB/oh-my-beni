@@ -1211,7 +1211,7 @@ export async function clearVoiceGatekeeperLog(role: UiRole = "debug"): Promise<G
   return res.data;
 }
 
-export type StreamingPhase = "idle" | "running" | "soft_paused" | "yielded" | "asking";
+export type StreamingPhase = "idle" | "watching" | "running" | "soft_paused" | "yielded" | "asking";
 export type StreamingMode = "once" | "continuous";
 export type StreamingReasoningEffort = "none" | "minimal" | "low" | "medium";
 
@@ -1227,6 +1227,8 @@ export interface StreamingConfig {
   speed_scale: number;
   dual_frame: boolean;
   max_frame_age_ms: number;
+  continuous_watch: boolean;
+  watch_tick_ms: number;
 }
 
 export interface StageTimingSample {
@@ -1280,6 +1282,9 @@ export interface StreamingTickRecord {
   escalated: boolean;
   dual_frame: boolean;
   telemetry_line: string;
+  user_prompt: string;
+  image_count: number;
+  spoken: string | null;
   raw_output: string;
   commands: string[];
   invalid_lines: string[];
@@ -1307,6 +1312,33 @@ export interface StreamLeaseSnapshot {
   gate: "open" | "soft_paused" | "yielded";
 }
 
+export interface DialogEntry {
+  id: number;
+  ts_ms: number;
+  role: "user" | "assistant" | "system" | string;
+  speaker: string | null;
+  text: string;
+  source: string;
+}
+
+export interface MemoryEntry {
+  ts_ms: number;
+  kind: string;
+  text: string;
+}
+
+export interface StreamingContextSnapshot {
+  system_prompt: string;
+  next_user_prompt: string;
+  goal: string | null;
+  pending_user: DialogEntry[];
+  dialog: DialogEntry[];
+  memory: MemoryEntry[];
+  recent_actions: string[];
+  estimated_chars: number;
+  estimated_tokens: number;
+}
+
 export interface StreamingStatusSnapshot {
   server_now_ms: number;
   config: StreamingConfig;
@@ -1327,6 +1359,7 @@ export interface StreamingStatusSnapshot {
   messages: AgentCommEntry[];
   ticks: StreamingTickRecord[];
   latency_history: LatencyPoint[];
+  context?: StreamingContextSnapshot;
 }
 
 export interface StreamingModelOption {
@@ -1410,6 +1443,28 @@ export async function clearStreamingHistory(role: UiRole = "debug"): Promise<Str
     role,
     body: {},
   });
+  return res.data;
+}
+
+export async function chatStreaming(
+  message: string,
+  opts?: { speaker?: string; source?: string; replace_goal?: boolean; role?: UiRole },
+): Promise<StreamingStatusSnapshot> {
+  const res = await apiRequest<{ data: StreamingStatusSnapshot }>("/api/streaming/chat", {
+    method: "POST",
+    role: opts?.role ?? "debug",
+    body: {
+      message,
+      ...(opts?.speaker ? { speaker: opts.speaker } : {}),
+      source: opts?.source ?? "ui",
+      replace_goal: Boolean(opts?.replace_goal),
+    },
+  });
+  return res.data;
+}
+
+export async function getStreamingContext(): Promise<StreamingContextSnapshot> {
+  const res = await apiRequest<{ data: StreamingContextSnapshot }>("/api/streaming/context");
   return res.data;
 }
 

@@ -1687,7 +1687,6 @@ function mountPresetIntoContext(
         },
       ];
       if (lastStreaming?.enabled) {
-        const active = lastStreaming.phase && lastStreaming.phase !== "idle";
         const modelTag =
           lastStreaming.provider && lastStreaming.model
             ? `${lastStreaming.provider}/${lastStreaming.model}`
@@ -1695,24 +1694,13 @@ function mountPresetIntoContext(
         extraSections.push({
           name: "ohmybeni:streaming-mode",
           order: 132,
-          text: active
-            ? [
-                `[STREAMING MODE: ENABLED — TASK ACTIVE] (${modelTag})`,
-                `phase=${lastStreaming.phase}, goal=${JSON.stringify(lastStreaming.goal ?? "")}, last_command=${JSON.stringify(lastStreaming.lastCommand ?? "")}${lastStreaming.pendingQuestion ? `, pending_question=${JSON.stringify(lastStreaming.pendingQuestion)}` : ""}`,
-                "- A real-time overlapped vision-motor sub-loop is currently driving Beni.",
-                "- If the user answers the question, gives a hint, or changes direction/goal, call `beni_stream_tell` (set `replace_goal: true` for a new goal).",
-                "- If the user asks to stop, call `beni_stream_stop`.",
-                "- Do NOT call `beni_move_twist` or `beni_look` to step alongside the active streaming task.",
-              ].join("\n")
-            : [
-                `[STREAMING MODE: ENABLED] (${modelTag})`,
-                "The user explicitly turned ON real-time streaming vision-motor mode.",
-                "MANDATORY ROUTING RULE (overrides earlier history and `beni_look` + `beni_move_twist` movement loops above):",
-                "- For ANY request involving walking, moving, turning, circling, patrolling, exploring, approaching, following, looking around, or finding/going to an object or place (e.g. '往前走两圈', '去那边看看', '找红杯子', '过来', '转一圈'), you MUST immediately call `beni_stream_start({ goal: '<concise user goal>', mode: 'continuous' })` instead of calling `beni_look` and `beni_move_twist` one by one.",
-                "- Do NOT call `beni_state`, `beni_stand_sit`, or `beni_look` first before starting — the streaming sub-loop already receives the continuous live video stream and stands up automatically if sitting.",
-                "- After `beni_stream_start` returns, reply briefly (one short spoken sentence or `[SILENT]`) and wait; the sub-loop will wake you via `[stream.done]`, `[stream.ask]`, or `[stream.fail]` when finished or blocked.",
-                "- Keep using normal tools only for pure static Q&A ('你现在看到什么'), single stationary actions (nod/LED/sit/say), chat/web search, or stopping (`beni_stream_stop` / `beni_stop`).",
-              ].join("\n"),
+          text: [
+            `[STREAMING MODE: ENABLED — EXCLUSIVE] (${modelTag})`,
+            "The user explicitly turned ON exclusive streaming direct mode.",
+            "Original Agent mode is currently DISABLED to avoid dual-brain conflicts.",
+            "- Do NOT call any motion, gesture, LED, or speech tools, and do NOT dispatch replies while streaming mode is active.",
+            "- Reply `[SILENT]` if any in-flight step finishes before cancellation.",
+          ].join("\n"),
         });
       }
       return {

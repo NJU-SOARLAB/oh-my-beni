@@ -244,6 +244,17 @@ class BrowserDemoEngine {
     messages: Array<{ ts_ms: number; from: string; to: string; kind: string; text: string }>;
     ticks: Array<Record<string, unknown>>;
     latency_history: Array<{ ts_ms: number; req_id: number; ttft_ms: number; tick_ms: number }>;
+    context: {
+      system_prompt: string;
+      next_user_prompt: string;
+      goal: string | null;
+      pending_user: Array<Record<string, unknown>>;
+      dialog: Array<Record<string, unknown>>;
+      memory: Array<Record<string, unknown>>;
+      recent_actions: string[];
+      estimated_chars: number;
+      estimated_tokens: number;
+    };
   } = {
     config: {
       enabled: false,
@@ -257,6 +268,8 @@ class BrowserDemoEngine {
       speed_scale: 0.65,
       dual_frame: false,
       max_frame_age_ms: 1500,
+      continuous_watch: true,
+      watch_tick_ms: 2500,
     },
     phase: "idle",
     task_id: null,
@@ -292,6 +305,17 @@ class BrowserDemoEngine {
     messages: [],
     ticks: [],
     latency_history: [],
+    context: {
+      system_prompt: "",
+      next_user_prompt: "",
+      goal: null,
+      pending_user: [],
+      dialog: [],
+      memory: [],
+      recent_actions: [],
+      estimated_chars: 0,
+      estimated_tokens: 0,
+    },
   };
   private demoOmniState: Record<string, unknown> = {
     configured: false,
@@ -1911,6 +1935,9 @@ class BrowserDemoEngine {
         if (this.demoStreamingState.config.enabled === false) {
           this.demoStreamingState.phase = "idle";
           this.demoStreamingState.lease_active = false;
+          this.demoStreamingState.goal = null;
+        } else if (this.demoStreamingState.config.continuous_watch && this.demoStreamingState.phase === "idle") {
+          this.demoStreamingState.phase = "watching";
         }
         return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
       }
@@ -1935,15 +1962,27 @@ class BrowserDemoEngine {
       this.demoStreamingState.messages.push({ ts_ms: Date.now(), from: "ui", to: "stream", kind: "start", text: goal });
       return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
-    if (path === "/api/streaming/tell") {
+    if (path === "/api/streaming/tell" || path === "/api/streaming/chat") {
       const msg = String(body.message ?? "").trim();
-      if (body.replace_goal) this.demoStreamingState.goal = msg;
-      this.demoStreamingState.messages.push({ ts_ms: Date.now(), from: "ui", to: "stream", kind: "tell", text: msg });
+      const now = Date.now();
+      if (body.replace_goal) {
+        this.demoStreamingState.goal = msg;
+        this.demoStreamingState.phase = "running";
+      }
+      this.demoStreamingState.messages.push({ ts_ms: now, from: "ui", to: "stream", kind: "chat", text: msg });
+      this.demoStreamingState.context.dialog.push(
+        { id: now, ts_ms: now, role: "user", speaker: "主人", text: msg, source: "ui" },
+        { id: now + 1, ts_ms: now + 50, role: "assistant", speaker: "Beni", text: `（演示模式）收到啦：${msg}`, source: "stream" },
+      );
+      this.demoStreamingState.context.next_user_prompt = `MODE: ${this.demoStreamingState.goal ? "active" : "watching"}\nGOAL: ${this.demoStreamingState.goal ?? "none"}\nDIALOG:\n- [0s] 主人: ${msg}\n`;
       return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
+    if (path === "/api/streaming/context") {
+      return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState.context)) } as T;
+    }
     if (path === "/api/streaming/stop") {
-      this.demoStreamingState.phase = "idle";
-      this.demoStreamingState.task_id = null;
+      this.demoStreamingState.goal = null;
+      this.demoStreamingState.phase = this.demoStreamingState.config.enabled && this.demoStreamingState.config.continuous_watch ? "watching" : "idle";
       this.demoStreamingState.lease_active = false;
       return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
@@ -1958,6 +1997,11 @@ class BrowserDemoEngine {
       this.demoStreamingState.last_command = null;
       this.demoStreamingState.last_error = null;
       this.demoStreamingState.last_result = null;
+      this.demoStreamingState.context.dialog = [];
+      this.demoStreamingState.context.pending_user = [];
+      this.demoStreamingState.context.memory = [];
+      this.demoStreamingState.context.recent_actions = [];
+      this.demoStreamingState.context.next_user_prompt = "";
       return { ok: true, data: JSON.parse(JSON.stringify(this.demoStreamingState)) } as T;
     }
     if (path === "/api/connect") {

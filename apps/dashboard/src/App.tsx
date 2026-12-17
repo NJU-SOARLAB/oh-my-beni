@@ -632,12 +632,14 @@ export const App: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
-                className={`nav-link ${tab === item.id ? "active" : ""}`}
+                className={`nav-link ${tab === item.id ? "active" : ""} ${item.id === "dsh" && streaming?.config.enabled ? "nav-link-muted" : ""}`}
                 aria-current={tab === item.id ? "page" : undefined}
                 onClick={() => setTab(item.id)}
               >
                 {item.label}
-                {item.id === "dsh" && dshStatus && dshStatus.state !== "stopped" && (
+                {item.id === "dsh" && streaming?.config.enabled ? (
+                  <span className="nav-meta">{t("已禁用", "Off")}</span>
+                ) : item.id === "dsh" && dshStatus && dshStatus.state !== "stopped" ? (
                   <StatusDot
                     tone={
                       dshStatus.state === "running"
@@ -647,20 +649,25 @@ export const App: React.FC = () => {
                           : "warn"
                     }
                   />
-                )}
+                ) : null}
                 {item.id === "streaming" && streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
                   <StatusDot
                     tone={
                       streaming.phase === "running"
                         ? "ok"
-                        : streaming.phase === "idle"
-                          ? "neutral"
-                          : "warn"
+                        : streaming.phase === "watching"
+                          ? "info"
+                          : streaming.phase === "idle"
+                            ? "neutral"
+                            : "warn"
                     }
                   />
                 )}
                 {item.id === "streaming" && streaming?.phase === "running" && streaming.stats.live_hz > 0 && (
                   <span className="nav-meta">{streaming.stats.live_hz.toFixed(1)}Hz</span>
+                )}
+                {item.id === "streaming" && streaming?.phase === "watching" && (
+                  <span className="nav-meta">{t("监控", "Watch")}</span>
                 )}
                 {item.id === "explorer" && snap && (
                   <span className="nav-meta">
@@ -783,10 +790,17 @@ export const App: React.FC = () => {
                 aria-label={t("流式模式", "Streaming mode")}
                 disabled={streamingBusy}
                 onClick={async () => {
+                  const wantEnabled = !streaming.config.enabled;
                   setStreamingBusy(true);
                   try {
-                    const next = await updateStreamingConfig({ enabled: !streaming.config.enabled }, role);
+                    const next = await updateStreamingConfig({ enabled: wantEnabled }, role);
                     setStreaming(next);
+                    if (wantEnabled) {
+                      if (tab === "dsh") setTab("streaming");
+                      notify(t("流式模式已开启，原 Agent 模式已禁用，可直接与机器人对话", "Streaming mode enabled. Agent mode is disabled."));
+                    } else {
+                      notify(t("流式模式已关闭，已恢复原 Agent 模式", "Streaming mode disabled. Agent mode restored."));
+                    }
                   } catch (err) {
                     notify(t("切换流式模式失败：", "Failed to toggle streaming mode: ") + String(err instanceof Error ? err.message : err));
                   } finally {
@@ -795,17 +809,19 @@ export const App: React.FC = () => {
                 }}
                 title={
                   streaming.config.enabled
-                    ? t("流式视觉-运动子环已开启（默认 DeepSeek）。点击关闭并停止当前流式任务。", "Streaming vision-motor mode is on. Click to turn off and stop any active streaming task.")
-                    : t("开启可选流式视觉-运动模式（实验性，默认关闭）。", "Enable optional streaming vision-motor mode (beta, off by default).")
+                    ? t("流式独占直连模式已开启（原 Agent 已禁用）。点击关闭并恢复原 Agent 模式。", "Exclusive streaming mode is on (Agent disabled). Click to turn off.")
+                    : t("开启流式独占直连模式（将暂停原 Agent，直接对话并持续监控上下文）。", "Enable exclusive streaming direct mode.")
                 }
               >
-                <Icon name="sparkle" size={13} />
+                <Icon name="waveform" size={13} />
                 <span>{t("流式", "Stream")}</span>
                 <span className="safety-pill-sub">
                   {streaming.config.enabled
                     ? streaming.phase === "running" && streaming.stats.live_hz > 0
                       ? `${streaming.stats.live_hz.toFixed(1)}Hz`
-                      : t("已开", "On")
+                      : streaming.phase === "watching"
+                        ? t("监控", "Watch")
+                        : t("已开", "On")
                     : t("关", "Off")}
                 </span>
                 <span className="safety-switch" aria-hidden="true" />
@@ -993,6 +1009,16 @@ export const App: React.FC = () => {
                   onActiveSessionChange={setActiveConsoleSessionId}
                   notify={notify}
                   onOpenSettings={() => openSettings("robot")}
+                  streaming={streaming}
+                  onOpenStreaming={() => setTab("streaming")}
+                  onDisableStreaming={() => {
+                    void updateStreamingConfig({ enabled: false }, role)
+                      .then((next) => {
+                        setStreaming(next);
+                        notify(t("流式模式已关闭，已恢复原 Agent 模式", "Streaming mode disabled. Agent mode restored."));
+                      })
+                      .catch((err) => notify(String(err)));
+                  }}
                 />
               </div>
             )}
@@ -1020,6 +1046,9 @@ export const App: React.FC = () => {
                 onTriggerEstop={() => void triggerEstop("hud-estop")}
                 onToggleSafetyLock={() => snap && void setSafetyLock(!snap.companion_mode)}
                 safetyBusy={safetyBusy}
+                streaming={streaming}
+                onStreamingChange={setStreaming}
+                onOpenStreaming={() => setTab("streaming")}
               />
             ) : tab === "telemetry" ? (
               <TelemetryHmsTab

@@ -6,6 +6,7 @@ import {
   type DashboardSnapshot,
   type DshStatusSnapshot,
   type OmniPublicStatus,
+  type StreamingStatusSnapshot,
   type UiRole,
 } from "../api";
 import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
@@ -31,6 +32,9 @@ interface DshTabProps {
   onActiveSessionChange?: (sessionId: string | null) => void;
   notify: (msg: string) => void;
   onOpenSettings: () => void;
+  streaming?: StreamingStatusSnapshot | null;
+  onOpenStreaming?: () => void;
+  onDisableStreaming?: () => void;
 }
 
 /**
@@ -73,6 +77,9 @@ export const DshTab: React.FC<DshTabProps> = ({
   onActiveSessionChange,
   notify,
   onOpenSettings,
+  streaming,
+  onOpenStreaming,
+  onDisableStreaming,
 }) => {
   const [busy, setBusy] = useState(false);
   const [externalInput, setExternalInput] = useState(dshStatus?.external_url ?? "");
@@ -237,7 +244,35 @@ export const DshTab: React.FC<DshTabProps> = ({
     <div className={`agent-page-layout ${sidecarOpen ? "with-sidecar" : ""}`}>
       {/* Primary Full-Height Native DeepSeek Harness Frame (directly under 48px topbar) */}
       <div className="agent-frame-pane">
-        {mixedContentBlocked && resolvedIframeUrl ? (
+        {streaming?.config.enabled ? (
+          <div className="dsh-empty">
+            <div className="dsh-empty-card">
+              <div className="dsh-empty-icon">
+                <Icon name="waveform" size={22} />
+              </div>
+              <h3>{t("流式模式已开启，原 Agent 模式已禁用", "Streaming mode is active; Agent mode is disabled")}</h3>
+              <p className="muted">
+                {t(
+                  "为避免流式直连与原 Agent 同时抢占对话、语音和运动控制，开启流式模式期间已暂停原 Agent 响应。请直接语音对机器人说话，或前往「流式」页直接对话并查看实时上下文。",
+                  "To avoid conflicts over speech, chat, and motion, the original Agent is paused while streaming mode is on. Speak directly to Beni or open the Stream tab to chat and inspect live context.",
+                )}
+              </p>
+              <div className="row" style={{ justifyContent: "center" }}>
+                {onOpenStreaming && (
+                  <button type="button" className="btn btn-primary" onClick={onOpenStreaming}>
+                    <Icon name="waveform" size={14} />
+                    {t("前往流式直连页", "Open Stream tab")}
+                  </button>
+                )}
+                {onDisableStreaming && (
+                  <button type="button" className="btn btn-subtle" onClick={onDisableStreaming}>
+                    {t("关闭流式并恢复 Agent", "Turn off streaming")}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : mixedContentBlocked && resolvedIframeUrl ? (
           <div className="dsh-empty">
             <div className="dsh-empty-card">
               <div className="dsh-empty-icon">

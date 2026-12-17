@@ -1109,7 +1109,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
             };
             match msg["action"].as_str() {
                 Some("fast_stop") => awake_deadline_asr.store(0, Ordering::Relaxed),
-                Some("woke_up" | "dispatched" | "stopped_speaking") if !one_shot => {
+                Some("woke_up" | "dispatched" | "stopped_speaking" | "stream_direct") if !one_shot => {
                     let secs = msg["awake_secs"].as_u64().unwrap_or(30);
                     let target =
                         session_start.elapsed().as_millis() as u64 + secs.saturating_mul(1000);

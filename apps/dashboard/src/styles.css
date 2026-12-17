@@ -11377,3 +11377,143 @@ body.touch-cockpit-lock .ipad-floating-dock {
     transition: none;
   }
 }
+
+.nav-link.nav-link-muted {
+  opacity: 0.55;
+}
+
+.st-msg-bubble.is-in.is-dialog {
+  background: var(--chat-beni);
+  border-color: var(--chat-beni-border);
+  border-left-width: 1px;
+}
+
+.st-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-copy-mini {
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.st-copy-mini:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.st-detail-prompt {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  max-height: 220px;
+  overflow: auto;
+}
+
+/* Context inspector view */
+.st-ctx-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.st-ctx-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.st-ctx-refresh {
+  margin-left: auto;
+}
+
+.st-ctx-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.st-ctx-section:last-child {
+  border-bottom: 0;
+}
+
+.st-ctx-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-ctx-sec-head h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.st-ctx-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: var(--text-sm);
+}
+
+.st-ctx-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-ctx-list li {
+  display: grid;
+  grid-template-columns: 78px auto minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-ctx-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.st-direct-root {
+  background: var(--surface);
+}
+
+.st-direct-log {
+  padding: 8px 0;
+}
