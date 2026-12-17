@@ -1815,9 +1815,13 @@ pub(crate) async fn process_voice_transcript(
     let mut mailbox_priority: &'static str = if speech_was_stopped { "preempt" } else { "normal" };
     let mut gatekeeper_tone: Option<String> = None;
 
-    let skip_directed_for_manual_stream = streaming_enabled && mode == "manual";
-    if (!skip_directed_for_manual_stream && !directed)
-        || (mode != "manual" && omni_cfg.gatekeeper_enabled)
+    // In streaming mode, once the user explicitly woke Beni (or pressed the manual mic button),
+    // route speech directly into the streaming brain instead of blocking on the deterministic
+    // phrase-prefix check or adding an extra LLM gatekeeper round-trip (standby still requires wake).
+    let skip_gatekeeper_for_streaming =
+        streaming_enabled && (mode == "manual" || explicit_wake_matched || already_awake);
+    if !skip_gatekeeper_for_streaming
+        && (!directed || (mode != "manual" && omni_cfg.gatekeeper_enabled))
     {
         let english = omni_cfg.language == crate::omni_realtime::ConversationLanguage::En;
         let decision = if !directed {

@@ -533,6 +533,18 @@ const StreamingVoiceStrip: React.FC<{
             <Icon name={handsFree.enabled ? "waveform" : "mic"} size={13} />
           </span>
           <span className="hf-inline-text">{shortText}</span>
+          {handsFree.enabled && handsFree.lastAction === "ignored_side_chat" && (
+            <span
+              className="hf-gk-badge ignored"
+              title={fmt(
+                "已过滤为旁白（未发送）：{0}",
+                "Filtered as side remark (not sent): {0}",
+                handsFree.lastGatekeeperReason || t("未确认是在对机器人说话", "Not addressed to Beni"),
+              )}
+            >
+              {t("已过滤旁白", "Filtered")}
+            </span>
+          )}
           {handsFree.enabled && (
             <span className="hf-meter" aria-hidden="true">
               <span className="hf-meter-fill" style={{ width: `${Math.max(10, Math.round(handsFree.level * 100))}%` }} />
