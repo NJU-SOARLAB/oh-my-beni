@@ -292,6 +292,7 @@ class BrowserDemoEngine {
       max_frame_age_ms: 1500,
       continuous_watch: true,
       watch_tick_ms: 2500,
+      control_mode: "global",
       change_gate_enabled: true,
       change_gate_sensitivity: "medium",
       change_gate_heartbeat_ms: 20000,

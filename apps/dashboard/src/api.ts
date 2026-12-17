@@ -1232,6 +1232,8 @@ export interface ChangeGateSnapshot {
   last_upload_ago_ms?: number | null;
 }
 
+export type StreamingControlMode = "global" | "local";
+
 export interface StreamingConfig {
   enabled: boolean;
   provider: string;
@@ -1246,6 +1248,7 @@ export interface StreamingConfig {
   max_frame_age_ms: number;
   continuous_watch: boolean;
   watch_tick_ms: number;
+  control_mode?: StreamingControlMode;
   change_gate_enabled?: boolean;
   change_gate_sensitivity?: ChangeGateSensitivity;
   change_gate_heartbeat_ms?: number;
@@ -1325,6 +1328,10 @@ export interface LatencyPoint {
   tick_ms: number;
 }
 
+export type StreamOdomTarget =
+  | { kind: "waypoint"; x: number; y: number; yaw_deg?: number | null; pos_reached?: boolean }
+  | { kind: "heading"; yaw_deg: number };
+
 export interface StreamLeaseSnapshot {
   forward: number;
   turn: number;
@@ -1334,6 +1341,10 @@ export interface StreamLeaseSnapshot {
   remaining_ms: number;
   ramp_down_ms: number;
   gate: "open" | "soft_paused" | "yielded";
+  mode?: StreamingControlMode;
+  target?: StreamOdomTarget | null;
+  dist_m?: number | null;
+  yaw_err_deg?: number | null;
 }
 
 export interface DialogEntry {

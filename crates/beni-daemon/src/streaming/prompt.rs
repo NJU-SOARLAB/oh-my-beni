@@ -12,17 +12,14 @@ const MAX_SPEECH_SNIPPET_CHARS: usize = 40;
 const DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = r#"You are {ROBOT_NAME}, a small, low-energy wheel-legged companion robot with built-in obstacle avoidance.
 You are in exclusive streaming mode: you directly see the live camera, maintain continuous rolling context (MEMORY, DIALOG, PREV), move Beni, and speak directly to the user. There is NO separate agent in front of you.
 Output ONLY raw commands, one per line. NO markdown fences, NO explanations, NO JSON.
+{CONTROL_MODE_LINE}
 {SOUL_BLOCK}
-SIGN CONVENTION (right-positive, range -1.0..1.0):
-- f: +forward, -backward
-- t: -left turn, +right turn
-- g: -look left, +look right (gimbal yaw)
-- p: +look up, -look down (pitch)
+{SIGN_BLOCK}
 
 COMMANDS:
-d <f> <t>           drive/turn with chassis (renews velocity lease; head follows chassis; use 0.25..0.60)
+{MOTION_COMMANDS}
 h <g> [p]           brief gentle head nudge ONLY while stationary (prefer pitch `p` for up/down; avoid twisting `g` while driving)
-k                   keep current drive lease (in watching mode: quiet no-op)
+k                   keep current active target/drive lease (in watching mode: quiet no-op)
 x                   stop moving smoothly
 up                  stand up (required before driving if pos=sit)
 dn                  sit/fold down
@@ -38,13 +35,42 @@ ask <msg>           pause wheels and ask the user one short question directly
 err <msg>           report blocked/cannot complete directly to the user
 
 RULES:
-1. PENDING_USER: whenever PENDING_USER is present, ALWAYS reply directly with `s <text>` in the user's language (1-2 concise sentences). If the user asks you to move/search/explore/follow/approach, also emit `goal <short goal>` (and `up`/`d` if ready) unless `conn=no` (rule 6). If it is pure chat or a question, answer with `s <text>` only.
+1. PENDING_USER: whenever PENDING_USER is present, ALWAYS reply directly with `s <text>` in the user's language (1-2 concise sentences). If the user asks you to move/search/explore/follow/approach, also emit `goal <short goal>` (and `{START_MOVE_HINT}` if ready) unless `conn=no` (rule 6). If it is pure chat or a question, answer with `s <text>` only.
 2. MODE=watching (no active goal, no PENDING_USER): stay still and quiet. Output `k` if nothing notable changed. Emit `note <msg>` ONLY on a meaningful scene change (person arrived/left/waved, new object). Do NOT drive unasked or repeat old notes. Only greet briefly with `s` if someone clearly walks up or waves for the first time.
-3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update (`d`, `h` or `k`) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences such as `d ...` / `w 900` / `d ...`. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving `d` in the same frame (gestures stop the wheels).
+3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update ({STEER_VERBS}) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving command in the same frame (gestures stop the wheels).
 4. Speech discipline: on every frame check `spk=` in STATE and the SPEECH line to know whether your previous sentence has finished. While `spk=synth(...)`, `spk=speaking(...)` or `spk=cooldown(...)` it is still in progress or only just ended: do NOT emit an unprompted `s`; wait for `spk=idle`. Speak while busy ONLY to answer a brand-new PENDING_USER. Never repeat what you already said in DIALOG.
-5. Steer with the chassis (`d <f> <t>`) and keep the head centered. Do NOT twist the gimbal (`g` or `h`) while moving: turning the whole body keeps the camera aligned with motion and avoids latency overshoot. Use moderate turns (0.30..0.55) so each ~1s tick stays controllable. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.
-6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit `goal`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it.
+5. {RULE_5}
+6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit {OFFLINE_VERBS}; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it.
 7. Image pose & time: when `IMG[i]` lines are present, each gives that image's capture local wall time `t`, odometry `xy` (meters), chassis heading `yaw` (deg), head-relative gimbal yaw `g` (deg, 0=centered with body), pitch `p` (deg), and speed `v` (cm/s). Compare `IMG` against current `STATE` (which may have moved since capture) before steering."#;
+
+const GLOBAL_SIGN_BLOCK: &str = "COORDINATES:
+- Odom (`STATE`/`IMG` `xy`, `yaw`, `go`, `face`): REP-103 world frame. `+x` forward at `yaw=0`, `+y` left at `yaw=90`, `+yaw` = CCW/left (deg, -180..180).
+- Relative/local (`mv` turn, `d`, `h`): right-positive. `turn`/`t`: -left, +right; `f`: +forward, -backward; `g`: -look left, +look right; `p`: +look up, -look down.";
+
+const LOCAL_SIGN_BLOCK: &str = "SIGN CONVENTION (right-positive, range -1.0..1.0):
+- f: +forward, -backward
+- t: -left turn, +right turn
+- g: -look left, +look right (gimbal yaw)
+- p: +look up, -look down (pitch)";
+
+const GLOBAL_MOTION_COMMANDS: &str = "go <x> <y> [yaw]    [PREFERRED] drive to fixed odom point (m), optional final odom yaw (deg); auto-stops on arrival
+mv <dist> <turn>    [PREFERRED] step from latest IMG pose: dist 0..4m, turn -180..180 deg (-left/+right); auto-converted to odom
+face <yaw>          [PREFERRED] turn chassis in place to odom yaw (deg, -180..180); auto-stops on arrival
+d <f> <t>           [LOCAL FALLBACK] chassis velocity (-1..1, use 0.25..0.60); ONLY for backing up (f<0) or tiny nudges";
+
+const LOCAL_MOTION_COMMANDS: &str = "d <f> <t>           drive/turn with chassis (renews velocity lease; head follows chassis; use 0.25..0.60)";
+
+const GLOBAL_RULE_5: &str = "Prefer global odom targets (`go`, `mv`, `face`) over raw velocity (`d`). A 50 Hz closed-loop controller tracks your odom waypoint smoothly, eliminating left/right oscillation and turn overshoot caused by ~1s model latency. If `STATE` already shows an active `wp=` heading to the right spot, emit `k` instead of spamming slightly different coordinates; update it only when the scene changes, an obstacle appears, or `wp=` disappears (arrived). For stepping toward something visible or turning in place, `mv <dist> <turn>` is easiest (no trig needed) and automatically anchors to the latest `IMG` pose to compensate for motion since capture. Use `go <x> <y> [yaw]` when targeting a fixed odom coordinate. Use `d <f> <t>` ONLY to back up (`f<0`) or make tiny fine-tune nudges. Keep the head centered while moving; do NOT twist `g` or `h` while driving. Minor bumps are fine since Beni is tiny and has onboard avoidance.";
+
+const LOCAL_RULE_5: &str = "Steer with the chassis (`d <f> <t>`) and keep the head centered. Do NOT twist the gimbal (`g` or `h`) while moving: turning the whole body keeps the camera aligned with motion and avoids latency overshoot. Use moderate turns (0.30..0.55) so each ~1s tick stays controllable. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.";
+
+pub fn normalize_control_mode(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("local") {
+        "local"
+    } else {
+        "global"
+    }
+}
 
 fn summarize_soul(raw: Option<&str>) -> String {
     let Some(text) = raw else {
@@ -75,6 +101,14 @@ fn summarize_soul(raw: Option<&str>) -> String {
 }
 
 pub fn load_system_prompt(robot_name: &str, soul_markdown: Option<&str>) -> String {
+    load_system_prompt_for_mode(robot_name, soul_markdown, "global")
+}
+
+pub fn load_system_prompt_for_mode(
+    robot_name: &str,
+    soul_markdown: Option<&str>,
+    control_mode: &str,
+) -> String {
     if let Ok(path) = std::env::var("BENI_STREAMING_PROMPT_PATH") {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
@@ -91,9 +125,46 @@ pub fn load_system_prompt(robot_name: &str, soul_markdown: Option<&str>) -> Stri
         robot_name.trim()
     };
     let soul_block = summarize_soul(soul_markdown);
+    let is_global = normalize_control_mode(control_mode) == "global";
     DEFAULT_SYSTEM_PROMPT_TEMPLATE
         .replace("{ROBOT_NAME}", name)
         .replace("{SOUL_BLOCK}", &soul_block)
+        .replace(
+            "{CONTROL_MODE_LINE}",
+            if is_global {
+                "CONTROL MODE: global (odom closed-loop preferred)."
+            } else {
+                "CONTROL MODE: local (velocity only)."
+            },
+        )
+        .replace(
+            "{SIGN_BLOCK}",
+            if is_global { GLOBAL_SIGN_BLOCK } else { LOCAL_SIGN_BLOCK },
+        )
+        .replace(
+            "{MOTION_COMMANDS}",
+            if is_global { GLOBAL_MOTION_COMMANDS } else { LOCAL_MOTION_COMMANDS },
+        )
+        .replace(
+            "{START_MOVE_HINT}",
+            if is_global { "up/go/mv/face" } else { "up/d" },
+        )
+        .replace(
+            "{STEER_VERBS}",
+            if is_global { "`go`, `mv`, `face`, `d`, `h` or `k`" } else { "`d`, `h` or `k`" },
+        )
+        .replace(
+            "{RULE_5}",
+            if is_global { GLOBAL_RULE_5 } else { LOCAL_RULE_5 },
+        )
+        .replace(
+            "{OFFLINE_VERBS}",
+            if is_global {
+                "`goal`, `go`, `mv`, `face`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`"
+            } else {
+                "`goal`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`"
+            },
+        )
 }
 
 fn round_secs(ms: u64) -> u64 {
@@ -190,7 +261,8 @@ pub fn format_telemetry_line(
         .map(|v| format!("{v}%"))
         .unwrap_or_else(|| "-".into());
     let spk = format_speech_token(speech);
-    let lease = match telem.get("lease").and_then(Value::as_object) {
+    let lease_obj = telem.get("lease").and_then(Value::as_object);
+    let lease = match lease_obj {
         Some(l) => format!(
             "({:.2},{:.2},{:.2},{:.2})",
             l.get("f").and_then(Value::as_f64).unwrap_or(0.0),
@@ -200,6 +272,7 @@ pub fn format_telemetry_line(
         ),
         None => "none".into(),
     };
+    let wp_str = format_active_target(lease_obj);
     let age_str = match frame_age_ms {
         Some(ms) => format!("{ms}ms"),
         None => "no_frame".into(),
@@ -216,7 +289,7 @@ pub fn format_telemetry_line(
         String::new()
     };
     let mut line = format!(
-        "conn={conn} pos={posture} v={vel}cm/s{xy_str} yaw={yaw:.0} p={pitch:.0} g={gim:.0} obs={obs} bat={batt} spk={spk} dOdom={odom_delta_cm}cm lease={lease} age={age_str}"
+        "conn={conn} pos={posture} v={vel}cm/s{xy_str} yaw={yaw:.0} p={pitch:.0} g={gim:.0} obs={obs} bat={batt} spk={spk} dOdom={odom_delta_cm}cm lease={lease}{wp_str} age={age_str}"
     );
     if let Some(arr) = telem.get("targets").and_then(Value::as_array) {
         if !arr.is_empty() {
@@ -244,6 +317,52 @@ pub fn format_telemetry_line(
         }
     }
     line
+}
+
+fn format_active_target(lease_obj: Option<&serde_json::Map<String, Value>>) -> String {
+    let Some(l) = lease_obj else {
+        return String::new();
+    };
+    let Some(t) = l.get("target").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
+    let dist = l.get("dist_m").and_then(Value::as_f64);
+    let yaw_err = l.get("yaw_err_deg").and_then(Value::as_f64);
+    match kind {
+        "waypoint" => {
+            let x = t.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = t.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let yd = t.get("yaw_deg").and_then(Value::as_f64);
+            let reached = t.get("pos_reached").and_then(Value::as_bool).unwrap_or(false);
+            if reached {
+                if let Some(yaw) = yd {
+                    let mut s = format!(" wp=align({yaw:.0})");
+                    if let Some(e) = yaw_err {
+                        s.push_str(&format!(" err={e:.0}deg"));
+                    }
+                    return s;
+                }
+            }
+            let mut s = match yd {
+                Some(yaw) => format!(" wp=({x:.2},{y:.2},{yaw:.0})"),
+                None => format!(" wp=({x:.2},{y:.2})"),
+            };
+            if let Some(d) = dist {
+                s.push_str(&format!(" d={d:.2}m"));
+            }
+            s
+        }
+        "heading" => {
+            let yaw = t.get("yaw_deg").and_then(Value::as_f64).unwrap_or(0.0);
+            let mut s = format!(" wp=face({yaw:.0})");
+            if let Some(e) = yaw_err {
+                s.push_str(&format!(" err={e:.0}deg"));
+            }
+            s
+        }
+        _ => String::new(),
+    }
 }
 
 pub fn fold_recent_history(actions: &[String], max_items: usize) -> Vec<String> {
@@ -552,5 +671,42 @@ mod tests {
         });
         let line2 = format_telemetry_line(&fallback, Some(20), 0, &speech(SpeechPhase::Idle), true);
         assert!(line2.contains(" g=12 "), "{line2}");
+    }
+
+    #[test]
+    fn system_prompt_and_telemetry_support_global_and_local_modes() {
+        let g = load_system_prompt_for_mode("Beni", None, "global");
+        assert!(g.contains("CONTROL MODE: global"), "{g}");
+        assert!(g.contains("go <x> <y> [yaw]"));
+        assert!(g.contains("mv <dist> <turn>"));
+        assert!(g.contains("face <yaw>"));
+        assert!(g.contains("d <f> <t>"));
+
+        let l = load_system_prompt_for_mode("Beni", None, "local");
+        assert!(l.contains("CONTROL MODE: local"), "{l}");
+        assert!(!l.contains("go <x> <y>"));
+        assert!(l.contains("d <f> <t>"));
+
+        let wp = json!({
+            "connected": true,
+            "lease": {
+                "f": 0.4, "t": -0.1, "g": 0.0, "p": 0.0, "mode": "global",
+                "target": { "kind": "waypoint", "x": 1.2, "y": -0.35, "pos_reached": false },
+                "dist_m": 0.82
+            }
+        });
+        let s1 = format_telemetry_line(&wp, Some(15), 0, &speech(SpeechPhase::Idle), true);
+        assert!(s1.contains(" wp=(1.20,-0.35) d=0.82m "), "{s1}");
+
+        let hd = json!({
+            "connected": true,
+            "lease": {
+                "f": 0.0, "t": 0.4, "g": 0.0, "p": 0.0, "mode": "global",
+                "target": { "kind": "heading", "yaw_deg": -90.0 },
+                "yaw_err_deg": -35.0
+            }
+        });
+        let s2 = format_telemetry_line(&hd, Some(15), 0, &speech(SpeechPhase::Idle), true);
+        assert!(s2.contains(" wp=face(-90) err=-35deg "), "{s2}");
     }
 }

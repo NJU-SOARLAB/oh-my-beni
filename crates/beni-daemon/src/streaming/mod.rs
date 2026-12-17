@@ -121,6 +121,9 @@ pub struct StreamingConfig {
     /// Ambient context-monitoring cadence while `watching` (`1000..=15000 ms`)
     #[serde(default = "default_watch_tick_ms")]
     pub watch_tick_ms: u64,
+    /// Output control mode: `global` (default, odom closed-loop preferred) | `local` (velocity only)
+    #[serde(default = "default_control_mode")]
+    pub control_mode: String,
     /// Pause uploading frames when neither the perceptual scene nor voice/user state changed (`BENI-52`)
     #[serde(default = "default_change_gate_enabled")]
     pub change_gate_enabled: bool,
@@ -138,6 +141,10 @@ fn default_continuous_watch() -> bool {
 
 fn default_watch_tick_ms() -> u64 {
     2500
+}
+
+fn default_control_mode() -> String {
+    "global".into()
 }
 
 fn default_change_gate_enabled() -> bool {
@@ -168,6 +175,7 @@ impl Default for StreamingConfig {
             max_frame_age_ms: 1500,
             continuous_watch: true,
             watch_tick_ms: 2500,
+            control_mode: "global".into(),
             change_gate_enabled: true,
             change_gate_sensitivity: "medium".into(),
             change_gate_heartbeat_ms: 20_000,
@@ -201,6 +209,7 @@ impl StreamingConfig {
         };
         self.max_frame_age_ms = self.max_frame_age_ms.clamp(500, 10_000);
         self.watch_tick_ms = self.watch_tick_ms.clamp(1000, 15_000);
+        self.control_mode = prompt::normalize_control_mode(&self.control_mode).to_string();
         self.change_gate_sensitivity =
             ChangeGateSensitivity::parse(&self.change_gate_sensitivity)
                 .as_str()
@@ -226,6 +235,7 @@ pub struct StreamingConfigPatch {
     pub max_frame_age_ms: Option<u64>,
     pub continuous_watch: Option<bool>,
     pub watch_tick_ms: Option<u64>,
+    pub control_mode: Option<String>,
     pub change_gate_enabled: Option<bool>,
     pub change_gate_sensitivity: Option<String>,
     pub change_gate_heartbeat_ms: Option<u64>,
@@ -525,13 +535,14 @@ impl StreamingManager {
     }
 
     async fn build_live_system_prompt(&self) -> (String, String) {
+        let control_mode = self.inner.lock().await.config.control_mode.clone();
         let soul = self.core.read_soul_settings().await;
         let name = if soul.robot_name.trim().is_empty() {
             "Beni".to_string()
         } else {
             soul.robot_name.trim().to_string()
         };
-        let prompt = prompt::load_system_prompt(&name, Some(&soul.content));
+        let prompt = prompt::load_system_prompt_for_mode(&name, Some(&soul.content), &control_mode);
         (name, prompt)
     }
 
@@ -557,8 +568,10 @@ impl StreamingManager {
         let mut disable_now = false;
         let mut watch_enabled_now = false;
         let mut watch_disabled_now = false;
+        let control_mode_changed;
         let cfg_clone = {
             let mut g = self.inner.lock().await;
+            let prev_control_mode = g.config.control_mode.clone();
             if let Some(v) = patch.enabled {
                 if v && !g.config.enabled {
                     enable_now = true;
@@ -608,6 +621,9 @@ impl StreamingManager {
             if let Some(v) = patch.watch_tick_ms {
                 g.config.watch_tick_ms = v;
             }
+            if let Some(v) = patch.control_mode {
+                g.config.control_mode = v;
+            }
             if let Some(v) = patch.change_gate_enabled {
                 g.config.change_gate_enabled = v;
             }
@@ -618,6 +634,7 @@ impl StreamingManager {
                 g.config.change_gate_heartbeat_ms = v;
             }
             g.config.sanitize();
+            control_mode_changed = g.config.control_mode != prev_control_mode;
             g.gate.enabled = g.config.change_gate_enabled;
             g.gate.sensitivity = g.config.change_gate_sensitivity.clone();
             g.gate.heartbeat_ms = g.config.change_gate_heartbeat_ms;
@@ -660,7 +677,29 @@ impl StreamingManager {
                     .await;
             } else if watch_disabled_now && self.inner.lock().await.phase == StreamingPhase::Watching {
                 let _ = self.stop_loop("已暂停持续上下文监控", false).await;
+            } else if control_mode_changed {
+                if cfg_clone.control_mode == "local"
+                    && self
+                        .core
+                        .stream_lease_snapshot()
+                        .await
+                        .is_some_and(|l| l.target.is_some())
+                {
+                    self.core.clear_stream_lease(false).await;
+                }
+                let (_, sys_prompt) = self.build_live_system_prompt().await;
+                let tx = {
+                    let mut g = self.inner.lock().await;
+                    g.telemetry.set_system_prompt(sys_prompt.clone());
+                    g.ctrl_tx.clone()
+                };
+                if let Some(tx) = tx {
+                    let _ = tx.send(TaskControl::SetSystemPrompt(sys_prompt));
+                }
             }
+        } else if control_mode_changed {
+            let (_, sys_prompt) = self.build_live_system_prompt().await;
+            self.inner.lock().await.telemetry.set_system_prompt(sys_prompt);
         }
 
         let snap = self.status().await;
@@ -1336,6 +1375,7 @@ mod tests {
                 speed_scale: 0.65,
                 expires_at: std::time::Instant::now() + std::time::Duration::from_secs(1),
                 ramp_down_ms: 200,
+                target: None,
             })
             .await;
         assert!(!applied);
@@ -1629,6 +1669,77 @@ mod tests {
         .await;
         let lease = st.lease.as_ref().expect("keep lease");
         assert_eq!(lease.gimbal_yaw, 0.0, "k must not keep spinning the head: {lease:?}");
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn global_control_mode_anchors_mv_keeps_target_and_hot_switches_to_local() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "goal 前进\nmv 1.0 -90\n".into())],
+            vec![(10, "k\n".into())],
+            vec![(10, "go 2.0 0.0\nd 0.3 0.0\n".into())],
+        ]);
+        enable_watching(&mgr).await;
+        assert_eq!(mgr.config().await.control_mode, "global");
+        assert!(mgr.context_snapshot().await.system_prompt.contains("CONTROL MODE: global"));
+
+        // Capture frame with yaw=0 at (1.0, 2.0); `mv 1.0 -90` (turn left 90 deg) -> odom (1.0, 3.0).
+        core.video_decoder.update_pose_odom(1.0, 2.0, 0.0, Some(0.0));
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        mgr.handle_user_message("往左走一米".into(), None, "ui", false).await.unwrap();
+        let st = wait_status(&mgr, |st| {
+            st.lease.as_ref().is_some_and(|l| l.mode == "global")
+        })
+        .await;
+        let lease = st.lease.as_ref().unwrap();
+        match lease.target.expect("waypoint target") {
+            crate::core::StreamOdomTarget::Waypoint { x, y, yaw_deg, pos_reached } => {
+                assert!((x - 1.0).abs() < 1e-3 && (y - 3.0).abs() < 1e-3, "({x}, {y})");
+                assert!(yaw_deg.is_none() && !pos_reached);
+            }
+            other => panic!("expected waypoint, got {other:?}"),
+        }
+        assert!(st.last_command.as_deref().unwrap_or("").contains("-> go 1.00 3.00"));
+
+        // `k` renews the global target without clobbering it into a local velocity lease.
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| {
+            st.ticks.last().is_some_and(|t| t.commands.iter().any(|c| c == "k"))
+        })
+        .await;
+        assert_eq!(st.lease.as_ref().unwrap().mode, "global");
+        assert!(st.lease.as_ref().unwrap().target.is_some());
+
+        // Switching to `local` clears the active global lease, updates the prompt, and ignores `go`.
+        let switched = mgr
+            .update_config(StreamingConfigPatch {
+                control_mode: Some("local".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(switched.config.control_mode, "local");
+        assert!(switched.context.system_prompt.contains("CONTROL MODE: local"));
+        assert!(switched.lease.is_none(), "active global target should clear when switching to local");
+
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| {
+            st.last_command.as_deref() == Some("d 0.30 0.00")
+        })
+        .await;
+        let last_tick = st.ticks.last().unwrap();
+        assert!(
+            last_tick.invalid_lines.iter().any(|l| l.contains("go 2.00 0.00") && l.contains("局部速度模式")),
+            "{:?}",
+            last_tick.invalid_lines
+        );
+        assert_eq!(st.lease.as_ref().unwrap().mode, "local");
         mgr.shutdown().await;
     }
 }

@@ -23,6 +23,7 @@ import {
   type SpeechPhase,
   type SpeechStatusSnapshot,
   type StreamingConfig,
+  type StreamingControlMode,
   type StreamingContextSnapshot,
   type StreamingModelOption,
   type StreamingPhase,
@@ -918,10 +919,14 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const liveLeaseRemainingMs = streaming.lease
     ? Math.max(0, Math.round(streaming.lease.remaining_ms - clockDeltaMs))
     : 0;
-  const leaseRatio = cfg.lease_ttl_ms > 0 ? clamp(liveLeaseRemainingMs / cfg.lease_ttl_ms, 0, 1) : 0;
+  const leaseDenomMs =
+    streaming.lease?.mode === "global"
+      ? Math.max(cfg.lease_ttl_ms, 6000, streaming.lease.remaining_ms)
+      : cfg.lease_ttl_ms;
+  const leaseRatio = leaseDenomMs > 0 ? clamp(liveLeaseRemainingMs / leaseDenomMs, 0, 1) : 0;
   const rampRatio =
-    streaming.lease && cfg.lease_ttl_ms > 0
-      ? clamp(streaming.lease.ramp_down_ms / cfg.lease_ttl_ms, 0, 1)
+    streaming.lease && leaseDenomMs > 0
+      ? clamp(streaming.lease.ramp_down_ms / leaseDenomMs, 0, 1)
       : 0;
 
   const handleExitStreaming = async () => {
@@ -1207,7 +1212,9 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
       ? t("软暂停", "Soft paused")
       : lease?.gate === "yielded"
         ? t("已让权", "Yielded")
-        : t("输出中", "Active");
+        : lease?.mode === "global"
+          ? t("全局闭环", "Global loop")
+          : t("输出中", "Active");
   const leaseTone: "accent" | "warn" | "neutral" = !leaseActiveNow
     ? "neutral"
     : lease?.gate === "open"
@@ -2155,12 +2162,45 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 />
               </div>
 
+              {leaseActiveNow && lease?.mode === "global" && lease.target && (
+                <div className="st-ttl-head text-sm" style={{ marginBottom: 6 }}>
+                  <span className="muted">{t("当前目标", "Target")}</span>
+                  <span className="mono">
+                    {lease.target.kind === "waypoint"
+                      ? lease.target.pos_reached && lease.target.yaw_deg != null
+                        ? fmt(
+                            "对准 {0}° · 差 {1}°",
+                            "Align {0}° · err {1}°",
+                            Math.round(lease.target.yaw_deg),
+                            Math.round(lease.yaw_err_deg ?? 0),
+                          )
+                        : fmt(
+                            "({0}, {1}) · 距 {2} m",
+                            "({0}, {1}) · {2} m",
+                            lease.target.x.toFixed(2),
+                            lease.target.y.toFixed(2),
+                            (lease.dist_m ?? 0).toFixed(2),
+                          )
+                      : fmt(
+                          "转向 {0}° · 差 {1}°",
+                          "Face {0}° · err {1}°",
+                          Math.round(lease.target.yaw_deg),
+                          Math.round(lease.yaw_err_deg ?? 0),
+                        )}
+                  </span>
+                </div>
+              )}
+
               <div className="st-ttl">
                 <div className="st-ttl-head text-sm">
-                  <span className="muted">{t("速度租约 TTL", "Velocity lease TTL")}</span>
+                  <span className="muted">
+                    {leaseActiveNow && lease?.mode === "global"
+                      ? t("目标租约 TTL", "Target lease TTL")
+                      : t("速度租约 TTL", "Velocity lease TTL")}
+                  </span>
                   <span className="mono">
                     {leaseActiveNow
-                      ? `${liveLeaseRemainingMs} / ${cfg.lease_ttl_ms} ms`
+                      ? `${liveLeaseRemainingMs} / ${leaseDenomMs} ms`
                       : fmt("空闲 · {0} ms", "Idle · {0} ms", cfg.lease_ttl_ms)}
                   </span>
                 </div>
@@ -2308,6 +2348,21 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                       }
                     }}
                   />
+                </label>
+
+                <label className="st-param-row">
+                  <span className="text-sm" title={t("全局坐标优先使用 go/mv/face，由 50 Hz 里程计闭环跟踪；局部速度仅输出 d", "Global mode prefers go/mv/face tracked by a 50 Hz odom loop; local mode uses d velocity only")}>
+                    {t("控制模式", "Control mode")}
+                  </span>
+                  <select
+                    className="ac-select ac-select-narrow"
+                    value={cfg.control_mode ?? "global"}
+                    disabled={cfgBusy || !canControl}
+                    onChange={(e) => void patchConfig({ control_mode: e.target.value as StreamingControlMode })}
+                  >
+                    <option value="global">{t("全局坐标", "Global odom")}</option>
+                    <option value="local">{t("局部速度", "Local vel")}</option>
+                  </select>
                 </label>
 
                 <label className="st-param-row st-param-toggle">

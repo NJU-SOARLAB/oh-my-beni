@@ -13,7 +13,7 @@ use super::providers::{StreamDelta, VisionStreamBrain, VisionStreamRequest};
 use super::speech::{SpeechCoordinator, SpeechEnqueueOutcome, SpeechPhase, SpeechPriority};
 use super::telemetry::{StageTimingSample, StreamingTickRecord, StreamingTickStatus};
 use super::{now_ms, StreamingConfig, StreamingInner, StreamingMode, StreamingPhase, VoiceActivityState};
-use crate::core::{BeniCore, StreamMotionLease, StreamingGateState};
+use crate::core::{wrap_deg_180, BeniCore, StreamMotionLease, StreamOdomTarget, StreamingGateState};
 use crate::video::{FrameMeta, FramePose};
 use beni_protocol::{BodyMode, EventLevel, SupersededByRule};
 use beni_transport::VideoTrackKind;
@@ -29,8 +29,12 @@ const DISCRETE_DEDUPE_MS: u64 = 1500;
 const GESTURE_DEDUPE_MS: u64 = 4000;
 const STUCK_REPEAT_THRESHOLD: usize = 5;
 const STUCK_ODOM_EPS_CM: i64 = 3;
-/// Steering decided on a frame older than this is discarded instead of driven blind.
+/// Local velocity steering decided on a frame older than this is discarded instead of driven blind.
 const MAX_MOTION_CMD_AGE_MS: u64 = 2200;
+/// Pose-invariant global odom targets tolerate a wider latency window than raw velocity pulses.
+const MAX_GLOBAL_CMD_AGE_MS: u64 = 5000;
+/// Cap a single `go` displacement from current odom so a hallucinated coordinate cannot run away.
+const MAX_GLOBAL_STEP_M: f64 = 6.0;
 /// Longest `w <ms>` honoured (and only while not actively driving).
 const MAX_WAIT_MS: u64 = 2000;
 /// Discrete body RPCs must never stall `Stop` / `ClearGoal` in the control `select!`.
@@ -64,6 +68,7 @@ pub(crate) enum TaskControl {
     Yield {
         source: String,
     },
+    SetSystemPrompt(String),
     Stop {
         reason: String,
         emit_event: bool,
@@ -111,6 +116,8 @@ struct PerReqState {
     had_pending_user: bool,
     /// A motion line was refused because the robot is not connected.
     offline_rejected: bool,
+    /// Capture pose of the latest image attached to this request (anchor for `mv`).
+    capture_pose: Option<FramePose>,
     finish_reason: Option<String>,
 }
 
@@ -182,7 +189,7 @@ pub(crate) async fn run_streaming_task(
     mut mode: StreamingMode,
     mut context: Option<String>,
     robot_name: String,
-    system_prompt: String,
+    mut system_prompt: String,
     mut ctrl_rx: mpsc::UnboundedReceiver<TaskControl>,
 ) {
     let mut goal: Option<String> = initial_goal.filter(|s| !s.trim().is_empty());
@@ -196,6 +203,7 @@ pub(crate) async fn run_streaming_task(
     let mut flushed_newer: (u64, u64) = (0, 0);
     let mut task_epoch: u64 = 1;
     let mut current_axes = ActiveAxes::default();
+    let mut last_motion_was_global = false;
     let mut last_dedupe: HashMap<String, Instant> = HashMap::new();
     let mut history: Vec<String> = Vec::new();
     let mut prev_frame: Option<(u64, Arc<Vec<u8>>, FrameMeta)> = None;
@@ -586,6 +594,9 @@ pub(crate) async fn run_streaming_task(
                             .await;
                         }
                     }
+                    TaskControl::SetSystemPrompt(next_prompt) => {
+                        system_prompt = next_prompt;
+                    }
                     TaskControl::Stop { reason, emit_event } => {
                         speech.cancel_all();
                         let _ = core.audio.cancel(None).await;
@@ -794,7 +805,12 @@ pub(crate) async fn run_streaming_task(
 
                             // Steering decided on an old frame is worse than none: drop it.
                             let age_ms = ev.started_at.elapsed().as_millis() as u64;
-                            if cmd.is_steering() && age_ms > MAX_MOTION_CMD_AGE_MS {
+                            let max_motion_age_ms = if cmd.is_global_target() {
+                                MAX_GLOBAL_CMD_AGE_MS
+                            } else {
+                                MAX_MOTION_CMD_AGE_MS
+                            };
+                            if cmd.is_steering() && age_ms > max_motion_age_ms {
                                 let label = cmd.short_label();
                                 debug!(req_id = ev.req_id, age_ms, cmd = %label, "Dropped stale steering command");
                                 if let Some(st) = req_states.get_mut(&ev.req_id) {
@@ -912,8 +928,20 @@ pub(crate) async fn run_streaming_task(
                                 inner.lock().await.telemetry.deduped_commands += 1;
                                 continue;
                             }
+                            if cmd.is_global_target() && cfg.control_mode == "local" {
+                                let label = cmd.short_label();
+                                debug!(cmd = %label, "Ignored global target command in local velocity mode");
+                                let mut g = inner.lock().await;
+                                g.telemetry.dropped_invalid += 1;
+                                g.telemetry.update_tick(ev.tick_id, |t| {
+                                    if t.invalid_lines.len() < 4 {
+                                        t.invalid_lines.push(format!("{label} (当前为局部速度模式)"));
+                                    }
+                                });
+                                continue;
+                            }
                             let dispatch_t0 = Instant::now();
-                            let label = cmd.short_label();
+                            let mut label = cmd.short_label();
                             let is_mut = cmd.is_state_mutating();
 
                             // Track stuck repetition on non-keep commands
@@ -948,12 +976,146 @@ pub(crate) async fn run_streaming_task(
                             let rpc_timeout = Duration::from_millis(DISCRETE_RPC_TIMEOUT_MS);
                             let mut executed = true;
                             match &cmd {
+                                StreamCommand::Go { x, y, yaw_deg } => {
+                                    let (ox, oy, _) = core.odom_xy_yaw().await;
+                                    let dx = (*x as f64) - ox;
+                                    let dy = (*y as f64) - oy;
+                                    let raw_dist = dx.hypot(dy);
+                                    let (tx, ty, dist) = if raw_dist > MAX_GLOBAL_STEP_M {
+                                        let r = MAX_GLOBAL_STEP_M / raw_dist;
+                                        (ox + dx * r, oy + dy * r, MAX_GLOBAL_STEP_M)
+                                    } else {
+                                        (*x as f64, *y as f64, raw_dist)
+                                    };
+                                    let wp_ttl_ms = ((dist / 0.15) * 1000.0 + 3000.0)
+                                        .clamp(3500.0, 12_000.0)
+                                        as u64;
+                                    current_axes.forward = 0.0;
+                                    current_axes.turn = 0.0;
+                                    current_axes.gimbal_yaw = 0.0;
+                                    last_motion_was_global = true;
+                                    if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                        st.wrote_motion_this_tick = true;
+                                        st.drove_this_tick = true;
+                                    }
+                                    executed = core
+                                        .apply_stream_lease(StreamMotionLease {
+                                            task_id: task_id.clone(),
+                                            body_epoch: ev.body_epoch,
+                                            task_epoch,
+                                            forward: 0.0,
+                                            turn: 0.0,
+                                            gimbal_yaw: 0.0,
+                                            pitch: current_axes.pitch,
+                                            speed_scale: cfg.speed_scale,
+                                            expires_at: Instant::now() + Duration::from_millis(wp_ttl_ms),
+                                            ramp_down_ms: cfg.ramp_down_ms,
+                                            target: Some(StreamOdomTarget::Waypoint {
+                                                x: tx,
+                                                y: ty,
+                                                yaw_deg: yaw_deg.map(|d| d as f64),
+                                                pos_reached: false,
+                                            }),
+                                        })
+                                        .await;
+                                }
+                                StreamCommand::Face { yaw_deg } => {
+                                    current_axes.forward = 0.0;
+                                    current_axes.turn = 0.0;
+                                    current_axes.gimbal_yaw = 0.0;
+                                    last_motion_was_global = true;
+                                    if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                        st.wrote_motion_this_tick = true;
+                                        st.drove_this_tick = true;
+                                    }
+                                    executed = core
+                                        .apply_stream_lease(StreamMotionLease {
+                                            task_id: task_id.clone(),
+                                            body_epoch: ev.body_epoch,
+                                            task_epoch,
+                                            forward: 0.0,
+                                            turn: 0.0,
+                                            gimbal_yaw: 0.0,
+                                            pitch: current_axes.pitch,
+                                            speed_scale: cfg.speed_scale,
+                                            expires_at: Instant::now() + Duration::from_millis(5000),
+                                            ramp_down_ms: cfg.ramp_down_ms,
+                                            target: Some(StreamOdomTarget::Heading {
+                                                yaw_deg: *yaw_deg as f64,
+                                            }),
+                                        })
+                                        .await;
+                                }
+                                StreamCommand::MoveRel { dist_m, turn_deg } => {
+                                    let anchor = req_states
+                                        .get(&ev.req_id)
+                                        .and_then(|st| st.capture_pose);
+                                    let (ax, ay, ayaw_rad) = if let Some(p) = anchor {
+                                        (p.x_m as f64, p.y_m as f64, (p.yaw_deg as f64).to_radians())
+                                    } else {
+                                        core.odom_xy_yaw().await
+                                    };
+                                    // `turn_deg` is right-positive (`-left / +right`); odom yaw is CCW/left.
+                                    let target_yaw_rad = ayaw_rad - (*turn_deg as f64).to_radians();
+                                    let target_yaw_deg = wrap_deg_180(target_yaw_rad.to_degrees()) as f64;
+                                    let dist = (*dist_m as f64).clamp(-2.0, 4.0);
+                                    let (target, wp_ttl_ms, resolved) = if dist.abs() < 0.05 {
+                                        (
+                                            StreamOdomTarget::Heading {
+                                                yaw_deg: target_yaw_deg,
+                                            },
+                                            5000u64,
+                                            format!("face {target_yaw_deg:.0}"),
+                                        )
+                                    } else {
+                                        let tx = ax + dist * target_yaw_rad.cos();
+                                        let ty = ay + dist * target_yaw_rad.sin();
+                                        let ttl_ms = ((dist.abs() / 0.15) * 1000.0 + 3000.0)
+                                            .clamp(3500.0, 12_000.0)
+                                            as u64;
+                                        (
+                                            StreamOdomTarget::Waypoint {
+                                                x: tx,
+                                                y: ty,
+                                                yaw_deg: None,
+                                                pos_reached: false,
+                                            },
+                                            ttl_ms,
+                                            format!("go {tx:.2} {ty:.2}"),
+                                        )
+                                    };
+                                    label = format!("{label} -> {resolved}");
+                                    current_axes.forward = 0.0;
+                                    current_axes.turn = 0.0;
+                                    current_axes.gimbal_yaw = 0.0;
+                                    last_motion_was_global = true;
+                                    if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                        st.wrote_motion_this_tick = true;
+                                        st.drove_this_tick = true;
+                                    }
+                                    executed = core
+                                        .apply_stream_lease(StreamMotionLease {
+                                            task_id: task_id.clone(),
+                                            body_epoch: ev.body_epoch,
+                                            task_epoch,
+                                            forward: 0.0,
+                                            turn: 0.0,
+                                            gimbal_yaw: 0.0,
+                                            pitch: current_axes.pitch,
+                                            speed_scale: cfg.speed_scale,
+                                            expires_at: Instant::now() + Duration::from_millis(wp_ttl_ms),
+                                            ramp_down_ms: cfg.ramp_down_ms,
+                                            target: Some(target),
+                                        })
+                                        .await;
+                                }
                                 StreamCommand::Drive {
                                     forward,
                                     turn,
                                     gimbal_yaw,
                                     pitch,
                                 } => {
+                                    last_motion_was_global = false;
                                     current_axes.forward = *forward;
                                     current_axes.turn = *turn;
                                     let driving = forward.abs() > 0.05 || turn.abs() > 0.05;
@@ -988,10 +1150,12 @@ pub(crate) async fn run_streaming_task(
                                             speed_scale: cfg.speed_scale,
                                             expires_at: Instant::now() + lease_ttl,
                                             ramp_down_ms: cfg.ramp_down_ms,
+                                            target: None,
                                         })
                                         .await;
                                 }
                                 StreamCommand::Head { gimbal_yaw, pitch } => {
+                                    last_motion_was_global = false;
                                     let driving = (current_axes.forward.abs() > 0.05
                                         || current_axes.turn.abs() > 0.05)
                                         && core.has_active_stream_motion();
@@ -1021,40 +1185,61 @@ pub(crate) async fn run_streaming_task(
                                             speed_scale: cfg.speed_scale,
                                             expires_at: Instant::now() + lease_ttl,
                                             ramp_down_ms: cfg.ramp_down_ms,
+                                            target: None,
                                         })
                                         .await;
                                 }
                                 StreamCommand::Keep => {
-                                    // `k` renews chassis drive & pitch only; never keeps spinning the head.
+                                    // `k` renews the active lease (preserving any global odom target);
+                                    // never keeps spinning the head.
                                     current_axes.gimbal_yaw = 0.0;
                                     if phase == StreamingPhase::Running {
-                                        executed = core
-                                            .apply_stream_lease(StreamMotionLease {
-                                                task_id: task_id.clone(),
-                                                body_epoch: ev.body_epoch,
+                                        let renewed = core
+                                            .renew_stream_lease_if_active(
+                                                &task_id,
+                                                ev.body_epoch,
                                                 task_epoch,
-                                                forward: current_axes.forward,
-                                                turn: current_axes.turn,
-                                                gimbal_yaw: 0.0,
-                                                pitch: current_axes.pitch,
-                                                speed_scale: cfg.speed_scale,
-                                                expires_at: Instant::now() + ttl,
-                                                ramp_down_ms: cfg.ramp_down_ms,
-                                            })
+                                                ttl,
+                                                Duration::from_millis(4000),
+                                            )
                                             .await;
+                                        if !renewed
+                                            && (!last_motion_was_global
+                                                || current_axes.forward.abs() > 0.02
+                                                || current_axes.turn.abs() > 0.02)
+                                        {
+                                            executed = core
+                                                .apply_stream_lease(StreamMotionLease {
+                                                    task_id: task_id.clone(),
+                                                    body_epoch: ev.body_epoch,
+                                                    task_epoch,
+                                                    forward: current_axes.forward,
+                                                    turn: current_axes.turn,
+                                                    gimbal_yaw: 0.0,
+                                                    pitch: current_axes.pitch,
+                                                    speed_scale: cfg.speed_scale,
+                                                    expires_at: Instant::now() + ttl,
+                                                    ramp_down_ms: cfg.ramp_down_ms,
+                                                    target: None,
+                                                })
+                                                .await;
+                                        }
                                     }
                                 }
                                 StreamCommand::Stop => {
                                     current_axes = ActiveAxes::default();
+                                    last_motion_was_global = false;
                                     core.clear_stream_lease(false).await;
                                 }
                                 StreamCommand::Stand => {
                                     current_axes = ActiveAxes::default();
+                                    last_motion_was_global = false;
                                     core.clear_stream_lease(true).await;
                                     let _ = tokio::time::timeout(rpc_timeout, core.stand_or_sit(true)).await;
                                 }
                                 StreamCommand::Sit => {
                                     current_axes = ActiveAxes::default();
+                                    last_motion_was_global = false;
                                     core.clear_stream_lease(true).await;
                                     let _ = tokio::time::timeout(rpc_timeout, core.stand_or_sit(false)).await;
                                 }
@@ -1068,6 +1253,7 @@ pub(crate) async fn run_streaming_task(
                                         continue;
                                     }
                                     current_axes = ActiveAxes::default();
+                                    last_motion_was_global = false;
                                     core.trigger_gesture_curve(kind, 1100).await;
                                 }
                                 StreamCommand::Led { preset } => {
@@ -1075,6 +1261,7 @@ pub(crate) async fn run_streaming_task(
                                 }
                                 StreamCommand::Track { id, start } => {
                                     current_axes = ActiveAxes::default();
+                                    last_motion_was_global = false;
                                     core.clear_stream_lease(true).await;
                                     let _ = tokio::time::timeout(
                                         rpc_timeout,
@@ -1905,6 +2092,7 @@ pub(crate) async fn run_streaming_task(
                     let st = req_states.entry(req_id).or_default();
                     st.pending_max_id = pending_max_id;
                     st.had_pending_user = pending_max_id > 0;
+                    st.capture_pose = latest_meta.and_then(|m| m.pose);
                 }
 
                 let started_ms = now_ms();

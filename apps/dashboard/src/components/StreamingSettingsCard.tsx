@@ -5,6 +5,7 @@ import {
   updateStreamingConfig,
   type ChangeGateSensitivity,
   type StreamingConfig,
+  type StreamingControlMode,
   type StreamingModelOption,
   type StreamingReasoningEffort,
   type StreamingStatusSnapshot,
@@ -61,6 +62,7 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
     max_frame_age_ms: 1500,
     continuous_watch: true,
     watch_tick_ms: 2500,
+    control_mode: "global",
     change_gate_enabled: true,
     change_gate_sensitivity: "medium",
     change_gate_heartbeat_ms: 20000,
@@ -141,6 +143,18 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
             <option value="minimal">minimal</option>
             <option value="low">low ({t("较慢", "slower")})</option>
             <option value="medium">medium ({t("最慢", "slowest")})</option>
+          </select>
+        </div>
+
+        <div className="field">
+          <span className="field-label">{t("输出控制模式", "Output control mode")}</span>
+          <select
+            value={cfg.control_mode ?? "global"}
+            disabled={saving || !canEdit}
+            onChange={(e) => void patchCfg({ control_mode: e.target.value as StreamingControlMode })}
+          >
+            <option value="global">{t("全局坐标优先（推荐）", "Global odom (recommended)")}</option>
+            <option value="local">{t("局部速度（仅 d）", "Local velocity (d only)")}</option>
           </select>
         </div>
 

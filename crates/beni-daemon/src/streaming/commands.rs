@@ -1,15 +1,28 @@
 //! Ultra-compact line-based DSL parser for the streaming visual-motor sub-loop.
 //!
 //! Each line is a single command with no JSON braces or quotes overhead. Both crisp
-//! single/short aliases (`d`, `h`, `k`, `x`, `up`, `dn`, `g`, `l`, `trk`, `w`, `ok`,
-//! `err`) and full readable verbs (`drive`, `head`, `keep`, `stop`, `stand`, `sit`,
-//! `gesture`, `led`, `track`, `wait`, `done`, `ask`, `fail`, `note`) are accepted.
+//! single/short aliases (`go`, `mv`, `face`, `d`, `h`, `k`, `x`, `up`, `dn`, `g`, `l`, `trk`,
+//! `w`, `ok`, `err`) and full readable verbs (`goto`, `wp`, `heading`, `drive`, `head`, `keep`,
+//! `stop`, `stand`, `sit`, `gesture`, `led`, `track`, `wait`, `done`, `ask`, `fail`, `note`) are
+//! accepted.
 //! Adapted from OpenSpaceDive's incremental line-command parser concept (MIT).
 
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamCommand {
+    /// Drive to a fixed global `odom` coordinate `(x, y)` in meters (REP-103), with optional final
+    /// chassis heading `yaw_deg` (deg, CCW/left-positive). Tracked at 50 Hz; auto-stops on arrival.
+    Go {
+        x: f32,
+        y: f32,
+        yaw_deg: Option<f32>,
+    },
+    /// Turn chassis in place to a global `odom` heading `yaw_deg` (deg, CCW/left-positive).
+    Face { yaw_deg: f32 },
+    /// Polar step anchored to the latest attached image's capture pose (`dist_m` in meters,
+    /// `turn_deg` right-positive `-left/+right`), converted into a global `odom` target in Rust.
+    MoveRel { dist_m: f32, turn_deg: f32 },
     /// Drive chassis (and optionally head/pitch) in normalized `[-1.0, 1.0]` right-positive axes.
     Drive {
         forward: f32,
@@ -74,9 +87,22 @@ impl StreamCommand {
         }
     }
 
-    /// Velocity-lease writes: only meaningful for the frame they were decided on.
+    /// Motion-lease writes (both global odom targets and local velocity leases).
     pub fn is_steering(&self) -> bool {
-        matches!(self, Self::Drive { .. } | Self::Head { .. } | Self::Keep)
+        matches!(
+            self,
+            Self::Go { .. }
+                | Self::Face { .. }
+                | Self::MoveRel { .. }
+                | Self::Drive { .. }
+                | Self::Head { .. }
+                | Self::Keep
+        )
+    }
+
+    /// Pose-invariant global odom target commands (tolerates longer model latency than raw velocity).
+    pub fn is_global_target(&self) -> bool {
+        matches!(self, Self::Go { .. } | Self::Face { .. } | Self::MoveRel { .. })
     }
 
     /// Commands that physically move Beni (or commit it to moving) and so need a live robot link.
@@ -84,6 +110,9 @@ impl StreamCommand {
         matches!(
             self,
             Self::Goal { text: Some(_) }
+                | Self::Go { .. }
+                | Self::Face { .. }
+                | Self::MoveRel { .. }
                 | Self::Drive { .. }
                 | Self::Head { .. }
                 | Self::Stand
@@ -107,6 +136,12 @@ impl StreamCommand {
     /// Compact single-line representation for history folding and UI badges.
     pub fn short_label(&self) -> String {
         match self {
+            Self::Go { x, y, yaw_deg } => match yaw_deg {
+                Some(yaw) => format!("go {x:.2} {y:.2} {yaw:.0}"),
+                None => format!("go {x:.2} {y:.2}"),
+            },
+            Self::Face { yaw_deg } => format!("face {yaw_deg:.0}"),
+            Self::MoveRel { dist_m, turn_deg } => format!("mv {dist_m:.2} {turn_deg:.0}"),
             Self::Drive {
                 forward,
                 turn,
@@ -156,6 +191,17 @@ impl StreamCommand {
             | Self::Note { .. }
             | Self::Led { .. }
             | Self::Wait { .. } => None,
+            Self::Go { x, y, yaw_deg } => {
+                let qm = |v: f32| (v * 10.0).round() as i32;
+                let qd = yaw_deg.map(|d| (d / 5.0).round() as i32).unwrap_or(999);
+                Some(format!("go:{}:{}:{qd}", qm(*x), qm(*y)))
+            }
+            Self::Face { yaw_deg } => Some(format!("face:{}", (*yaw_deg / 5.0).round() as i32)),
+            Self::MoveRel { dist_m, turn_deg } => Some(format!(
+                "mv:{}:{}",
+                (*dist_m * 10.0).round() as i32,
+                (*turn_deg / 5.0).round() as i32
+            )),
             Self::Drive {
                 forward,
                 turn,
@@ -248,7 +294,17 @@ impl StreamCommandParser {
 fn is_known_verb(tok: &str) -> bool {
     matches!(
         tok.to_ascii_lowercase().as_str(),
-        "d" | "drive"
+        "go" | "goto"
+            | "wp"
+            | "to"
+            | "face"
+            | "heading"
+            | "yaw"
+            | "mv"
+            | "rel"
+            | "step"
+            | "d"
+            | "drive"
             | "h"
             | "head"
             | "k"
@@ -378,6 +434,31 @@ fn parse_axis(tok: &str, name: &str) -> Result<f32, String> {
     Ok(val.clamp(-1.0, 1.0))
 }
 
+fn parse_scalar(tok: &str, name: &str, unit_suffixes: &[&str]) -> Result<f32, String> {
+    let mut cleaned = tok.trim().trim_start_matches('(').trim_end_matches([',', ')']);
+    for suf in unit_suffixes {
+        if cleaned.len() > suf.len() && cleaned[cleaned.len() - suf.len()..].eq_ignore_ascii_case(suf) {
+            cleaned = &cleaned[..cleaned.len() - suf.len()];
+            break;
+        }
+    }
+    let val: f32 = cleaned
+        .parse()
+        .map_err(|_| format!("invalid {name} value `{tok}`"))?;
+    if !val.is_finite() {
+        return Err(format!("non-finite {name} value `{tok}`"));
+    }
+    Ok(val)
+}
+
+fn wrap_deg(deg: f32) -> f32 {
+    let mut d = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if d <= -180.0 {
+        d += 360.0;
+    }
+    d
+}
+
 fn unquote_rest(raw: &str) -> String {
     let t = raw.trim();
     if t.len() >= 2 {
@@ -410,6 +491,50 @@ pub fn parse_single_command(line: &str) -> Result<StreamCommand, String> {
     let rest = trimmed[split_idx..].trim();
 
     match verb.as_str() {
+        "go" | "goto" | "wp" | "to" => {
+            let toks: Vec<&str> = rest
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .collect();
+            if toks.len() < 2 {
+                return Err("go requires <x_m> <y_m> [yaw_deg]".into());
+            }
+            let x = parse_scalar(toks[0], "x", &["m"])?;
+            let y = parse_scalar(toks[1], "y", &["m"])?;
+            if x.abs() > 200.0 || y.abs() > 200.0 {
+                return Err(format!("go coordinate out of range ({x}, {y})"));
+            }
+            let yaw_deg = if toks.len() >= 3 {
+                Some(wrap_deg(parse_scalar(toks[2], "yaw", &["deg", "°"])?))
+            } else {
+                None
+            };
+            Ok(StreamCommand::Go { x, y, yaw_deg })
+        }
+        "face" | "heading" | "yaw" => {
+            let first = rest.split_whitespace().next().unwrap_or("");
+            if first.is_empty() {
+                return Err("face requires <yaw_deg>".into());
+            }
+            let yaw_deg = wrap_deg(parse_scalar(first, "yaw", &["deg", "°"])?);
+            Ok(StreamCommand::Face { yaw_deg })
+        }
+        "mv" | "rel" | "step" => {
+            let toks: Vec<&str> = rest
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .collect();
+            if toks.is_empty() {
+                return Err("mv requires <dist_m> [turn_deg]".into());
+            }
+            let dist_m = parse_scalar(toks[0], "dist", &["m"])?.clamp(-2.0, 4.0);
+            let turn_deg = if toks.len() >= 2 {
+                wrap_deg(parse_scalar(toks[1], "turn", &["deg", "°"])?)
+            } else {
+                0.0
+            };
+            Ok(StreamCommand::MoveRel { dist_m, turn_deg })
+        }
         "d" | "drive" => {
             let toks: Vec<&str> = rest.split_whitespace().collect();
             if toks.len() < 2 {
@@ -637,5 +762,36 @@ mod tests {
             })
         );
         assert_eq!(out[2], ParseOutcome::Command(StreamCommand::Stop));
+    }
+
+    #[test]
+    fn parses_global_odom_and_relative_step_commands() {
+        assert_eq!(
+            parse_single_command("go 1.25 -0.40 270").unwrap(),
+            StreamCommand::Go { x: 1.25, y: -0.40, yaw_deg: Some(-90.0) }
+        );
+        assert_eq!(
+            parse_single_command("wp (0.5m, 0.8m)").unwrap(),
+            StreamCommand::Go { x: 0.5, y: 0.8, yaw_deg: None }
+        );
+        assert_eq!(
+            parse_single_command("face -180deg").unwrap(),
+            StreamCommand::Face { yaw_deg: 180.0 }
+        );
+        assert_eq!(
+            parse_single_command("mv 1.2m -35deg").unwrap(),
+            StreamCommand::MoveRel { dist_m: 1.2, turn_deg: -35.0 }
+        );
+        assert_eq!(
+            parse_single_command("mv 9.0").unwrap(),
+            StreamCommand::MoveRel { dist_m: 4.0, turn_deg: 0.0 }
+        );
+        assert!(parse_single_command("go 1.0").is_err());
+        assert!(parse_single_command("go 500 0").is_err());
+        assert!(parse_single_command("face").is_err());
+        assert!(parse_single_command("mv").is_err());
+        assert!(StreamCommand::Go { x: 1.0, y: 0.0, yaw_deg: None }.is_global_target());
+        assert!(StreamCommand::MoveRel { dist_m: 1.0, turn_deg: 0.0 }.requires_robot());
+        assert!(!StreamCommand::Drive { forward: 0.3, turn: 0.0, gimbal_yaw: None, pitch: None }.is_global_target());
     }
 }

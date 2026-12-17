@@ -531,8 +531,27 @@ pub enum StreamingGateState {
     Yielded,
 }
 
-/// Short-lived velocity/head lease written by the Rust streaming sub-loop and renewed only by
-/// fresh valid model output lines.
+/// Global odom-frame target tracked at 50 Hz by the joystick mixer (`BENI-55`).
+/// Coordinates follow ROS REP-103 (`+x` fwd at yaw=0, `+y` left, `+yaw` CCW/left).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamOdomTarget {
+    Waypoint {
+        x: f64,
+        y: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        yaw_deg: Option<f64>,
+        #[serde(default)]
+        pos_reached: bool,
+    },
+    Heading {
+        yaw_deg: f64,
+    },
+}
+
+/// Short-lived motion lease written by the Rust streaming sub-loop and renewed only by
+/// fresh valid model output lines. When `target` is `Some`, the 50 Hz joystick mixer runs
+/// a closed-loop odom tracker and writes the live normalized `forward`/`turn` back each tick.
 #[derive(Debug, Clone)]
 pub struct StreamMotionLease {
     pub task_id: String,
@@ -545,6 +564,7 @@ pub struct StreamMotionLease {
     pub speed_scale: f32,
     pub expires_at: Instant,
     pub ramp_down_ms: u64,
+    pub target: Option<StreamOdomTarget>,
 }
 
 /// Public snapshot of the active streaming lease for live Dashboard monitoring.
@@ -558,6 +578,13 @@ pub struct StreamLeaseSnapshot {
     pub remaining_ms: u64,
     pub ramp_down_ms: u64,
     pub gate: StreamingGateState,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<StreamOdomTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dist_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaw_err_deg: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -867,10 +894,16 @@ impl BeniCore {
     }
 
     pub async fn stream_lease_snapshot(&self) -> Option<StreamLeaseSnapshot> {
+        let odom = self.odometry.lock().await.estimate();
         let j = self.joystick.lock().await;
         let now = Instant::now();
         if let Some(ref l) = j.stream_lease {
             let remaining_ms = l.expires_at.saturating_duration_since(now).as_millis() as u64;
+            let (dist_m, yaw_err_deg) = l
+                .target
+                .as_ref()
+                .map(|t| stream_target_metrics(t, odom.x, odom.y, odom.yaw))
+                .unwrap_or((None, None));
             return Some(StreamLeaseSnapshot {
                 forward: l.forward,
                 turn: l.turn,
@@ -880,9 +913,58 @@ impl BeniCore {
                 remaining_ms,
                 ramp_down_ms: l.ramp_down_ms,
                 gate: j.stream_gate,
+                mode: if l.target.is_some() { "global" } else { "local" }.into(),
+                target: l.target,
+                dist_m,
+                yaw_err_deg,
             });
         }
         None
+    }
+
+    /// Current odometry `(x_m, y_m, yaw_rad)` in REP-103 `odom` frame.
+    pub async fn odom_xy_yaw(&self) -> (f64, f64, f64) {
+        let odom = self.odometry.lock().await.estimate();
+        (odom.x, odom.y, odom.yaw)
+    }
+
+    /// Extend an existing live streaming lease (preserving any active global odom target while
+    /// keeping `gimbal_yaw` centered). Returns `true` if a live lease was renewed.
+    pub async fn renew_stream_lease_if_active(
+        &self,
+        task_id: &str,
+        body_epoch: u64,
+        task_epoch: u64,
+        local_ttl: Duration,
+        global_min_ttl: Duration,
+    ) -> bool {
+        if self.body_epoch() != body_epoch || *self.mode.read().await != BodyMode::Ready {
+            return false;
+        }
+        let mut j = self.joystick.lock().await;
+        if j.stream_gate != StreamingGateState::Open {
+            return false;
+        }
+        let now = Instant::now();
+        if let Some(ref mut lease) = j.stream_lease {
+            if lease.task_id == task_id
+                && lease.body_epoch == body_epoch
+                && lease.task_epoch == task_epoch
+                && now <= lease.expires_at
+            {
+                let ttl = if lease.target.is_some() {
+                    local_ttl.max(global_min_ttl)
+                } else {
+                    local_ttl
+                };
+                lease.gimbal_yaw = 0.0;
+                lease.expires_at = lease.expires_at.max(now + ttl);
+                j.stream_ramp_start = None;
+                self.stream_motion_active.store(true, Ordering::Relaxed);
+                return true;
+            }
+        }
+        false
     }
 
     pub async fn is_connected(&self) -> bool {
@@ -1046,12 +1128,28 @@ impl BeniCore {
         let (islock_joy, lease_summary) = {
             let j = self.joystick.lock().await;
             let ls = j.stream_lease.as_ref().map(|l| {
-                json!({
+                let (dist_m, yaw_err_deg) = l
+                    .target
+                    .as_ref()
+                    .map(|t| stream_target_metrics(t, odom.x, odom.y, odom.yaw))
+                    .unwrap_or((None, None));
+                let mut obj = json!({
                     "f": (l.forward * 100.0).round() / 100.0,
                     "t": (l.turn * 100.0).round() / 100.0,
                     "g": (l.gimbal_yaw * 100.0).round() / 100.0,
                     "p": (l.pitch * 100.0).round() / 100.0,
-                })
+                    "mode": if l.target.is_some() { "global" } else { "local" },
+                });
+                if let Some(t) = l.target {
+                    obj["target"] = json!(t);
+                    if let Some(d) = dist_m {
+                        obj["dist_m"] = json!(d);
+                    }
+                    if let Some(e) = yaw_err_deg {
+                        obj["yaw_err_deg"] = json!(e);
+                    }
+                }
+                obj
             });
             (j.islock, ls)
         };
@@ -2167,6 +2265,17 @@ impl BeniCore {
             0.0
         };
 
+        let odom_pose = {
+            let odom = self.odometry.lock().await.estimate();
+            StreamOdomPose {
+                x: odom.x,
+                y: odom.y,
+                yaw: odom.yaw,
+                vx: odom.vx,
+                wz: odom.wz,
+            }
+        };
+
         let (frame, is_neutral_or_estop, should_tx) = {
             let mut j = self.joystick.lock().await;
             if !j.tx_armed {
@@ -2223,7 +2332,7 @@ impl BeniCore {
                     } else {
                         j.manual_intent = None;
                     }
-                } else if let Some(axes) = compute_stream_axes(&mut j, Instant::now()) {
+                } else if let Some(axes) = compute_stream_axes(&mut j, Instant::now(), odom_pose) {
                     clear_speech_sway = true;
                     f.nav_flag = 1; // Keep onboard obstacle avoidance active; no extra hard clamps.
                     f.channel0 = ((CH_NEUTRAL as f32) + axes[0] * 1000.0).clamp(0.0, 2000.0) as u16;
@@ -5456,7 +5565,7 @@ fn parse_imu_sample(v: &Value) -> Option<ImuSampleInput> {
 }
 
 /// Wrap an angle in degrees to `(-180.0, 180.0]`.
-fn wrap_deg_180(deg: f64) -> f32 {
+pub(crate) fn wrap_deg_180(deg: f64) -> f32 {
     let mut d = (deg + 180.0).rem_euclid(360.0) - 180.0;
     if d <= -180.0 {
         d += 360.0;
@@ -5661,10 +5770,154 @@ pub(crate) fn map_move_stick(raw: f32, deadzone_floor: f32, max_stick: f32) -> f
     sign * mapped.min(max_stick)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct StreamOdomPose {
+    x: f64,
+    y: f64,
+    yaw: f64,
+    vx: f64,
+    wz: f64,
+}
+
+const STREAM_WP_POS_TOL_M: f64 = 0.08;
+const STREAM_WP_YAW_TOL_DEG: f64 = 6.0;
+/// Matches the ~11° empirical yaw brake lead at ~58 deg/s (`1.01 rad/s`).
+const STREAM_WP_YAW_LEAD_S: f64 = 0.18;
+const STREAM_WP_TURN_IN_PLACE_RAD: f64 = 0.65;
+const STREAM_WP_DRIVE_YAW_DEADBAND_DEG: f64 = 4.0;
+const STREAM_WP_KP_DIST: f64 = 1.15;
+const STREAM_WP_KP_YAW: f64 = 1.25;
+
+fn wrap_rad_pi(rad: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    let pi = std::f64::consts::PI;
+    let mut r = (rad + pi).rem_euclid(tau) - pi;
+    if r <= -pi {
+        r += tau;
+    }
+    r
+}
+
+fn stream_target_metrics(
+    target: &StreamOdomTarget,
+    x: f64,
+    y: f64,
+    yaw: f64,
+) -> (Option<f64>, Option<f64>) {
+    match target {
+        StreamOdomTarget::Waypoint {
+            x: tx,
+            y: ty,
+            yaw_deg,
+            pos_reached,
+        } => {
+            let dx = tx - x;
+            let dy = ty - y;
+            let dist = dx.hypot(dy);
+            let yaw_err = if *pos_reached {
+                yaw_deg.map(|d| wrap_rad_pi(d.to_radians() - yaw).to_degrees())
+            } else {
+                Some(wrap_rad_pi(dy.atan2(dx) - yaw).to_degrees())
+            };
+            (
+                Some((dist * 100.0).round() / 100.0),
+                yaw_err.map(|e| (e * 10.0).round() / 10.0),
+            )
+        }
+        StreamOdomTarget::Heading { yaw_deg } => {
+            let yaw_err = wrap_rad_pi(yaw_deg.to_radians() - yaw).to_degrees();
+            (None, Some((yaw_err * 10.0).round() / 10.0))
+        }
+    }
+}
+
+fn eval_heading_target(target_deg: f64, pose: StreamOdomPose) -> Option<(f32, f32)> {
+    if !target_deg.is_finite() || !pose.yaw.is_finite() {
+        return None;
+    }
+    let wz = if pose.wz.is_finite() { pose.wz } else { 0.0 };
+    let err_rad = wrap_rad_pi(target_deg.to_radians() - pose.yaw);
+    let pred_err = wrap_rad_pi(err_rad - wz * STREAM_WP_YAW_LEAD_S);
+    let tol_rad = STREAM_WP_YAW_TOL_DEG.to_radians();
+    if err_rad.abs() <= tol_rad && (wz.abs() < 0.25 || pred_err.abs() <= tol_rad) {
+        return None;
+    }
+    if pred_err.abs() < (STREAM_WP_YAW_TOL_DEG * 0.75).to_radians() {
+        return Some((0.0, 0.0));
+    }
+    // Odom yaw is CCW/left-positive; joystick turn is right-positive (`-left / +right`).
+    let turn = (-STREAM_WP_KP_YAW * pred_err).clamp(-1.0, 1.0) as f32;
+    Some((0.0, turn))
+}
+
+/// Evaluate a global odom-frame target into normalized `[-1, 1]` `(forward, turn)` commands.
+/// Returns `None` once the target is reached (or invalid).
+fn eval_odom_target(target: &mut StreamOdomTarget, pose: StreamOdomPose) -> Option<(f32, f32)> {
+    if !pose.x.is_finite() || !pose.y.is_finite() || !pose.yaw.is_finite() {
+        return None;
+    }
+    let vx = if pose.vx.is_finite() { pose.vx } else { 0.0 };
+    let wz = if pose.wz.is_finite() { pose.wz } else { 0.0 };
+    match target {
+        StreamOdomTarget::Heading { yaw_deg } => eval_heading_target(*yaw_deg, pose),
+        StreamOdomTarget::Waypoint {
+            x,
+            y,
+            yaw_deg,
+            pos_reached,
+        } => {
+            if !x.is_finite() || !y.is_finite() {
+                return None;
+            }
+            if !*pos_reached {
+                let dx = *x - pose.x;
+                let dy = *y - pose.y;
+                let dist = dx.hypot(dy);
+                let bearing = dy.atan2(dx);
+                let err_rad = wrap_rad_pi(bearing - pose.yaw);
+                let vel_toward = (vx * err_rad.cos()).max(0.0);
+                let brake_lead = (vel_toward * 0.35).clamp(0.0, 0.22);
+                let stop_dist = STREAM_WP_POS_TOL_M.max(brake_lead);
+                if dist <= stop_dist {
+                    *pos_reached = true;
+                } else {
+                    let pred_err = wrap_rad_pi(err_rad - wz * STREAM_WP_YAW_LEAD_S);
+                    if err_rad.abs() > STREAM_WP_TURN_IN_PLACE_RAD {
+                        let turn = if pred_err.abs() < STREAM_WP_DRIVE_YAW_DEADBAND_DEG.to_radians()
+                        {
+                            0.0
+                        } else {
+                            (-STREAM_WP_KP_YAW * pred_err).clamp(-1.0, 1.0) as f32
+                        };
+                        return Some((0.0, turn));
+                    }
+                    let fwd = ((dist - STREAM_WP_POS_TOL_M * 0.4).max(0.0) * STREAM_WP_KP_DIST)
+                        .clamp(0.0, 1.0)
+                        * err_rad.cos().max(0.0);
+                    let turn = if pred_err.abs() < STREAM_WP_DRIVE_YAW_DEADBAND_DEG.to_radians() {
+                        0.0
+                    } else {
+                        (-STREAM_WP_KP_YAW * pred_err).clamp(-1.0, 1.0) as f32
+                    };
+                    return Some((fwd as f32, turn));
+                }
+            }
+            match *yaw_deg {
+                Some(deg) => eval_heading_target(deg, pose),
+                None => None,
+            }
+        }
+    }
+}
+
 /// Evaluate the streaming lease / smooth ramp-down slot for the 50 Hz joystick mixer.
 /// Returns `Some([forward, turn, gimbal_yaw, pitch])` in scaled stick units when active,
 /// or `None` when idle/yielded/finished ramping.
-fn compute_stream_axes(j: &mut JoystickControlState, now: Instant) -> Option<[f32; 4]> {
+fn compute_stream_axes(
+    j: &mut JoystickControlState,
+    now: Instant,
+    odom: StreamOdomPose,
+) -> Option<[f32; 4]> {
     if j.stream_gate == StreamingGateState::Yielded {
         j.stream_lease = None;
         j.stream_ramp_start = None;
@@ -5672,34 +5925,52 @@ fn compute_stream_axes(j: &mut JoystickControlState, now: Instant) -> Option<[f3
         return None;
     }
     if j.stream_gate == StreamingGateState::Open {
-        if let Some(ref lease) = j.stream_lease {
+        let mut arrived = false;
+        if let Some(ref mut lease) = j.stream_lease {
             if now <= lease.expires_at {
-                let scale = lease.speed_scale.clamp(0.15, 1.0);
-                let fwd = map_move_stick(lease.forward.clamp(-1.0, 1.0), 0.32f32.min(scale), scale);
-                let turn = map_move_stick(lease.turn.clamp(-1.0, 1.0), 0.28f32.min(scale), scale);
-                let gim = if lease.gimbal_yaw.is_finite() {
-                    // Scale gimbal yaw gently with `speed_scale` so brief stationary nudges never
-                    // whip the camera far ahead of the chassis (`BENI-54`).
-                    lease.gimbal_yaw.clamp(-1.0, 1.0) * (0.35 * scale)
-                } else {
-                    0.0
-                };
-                let pitch = if lease.pitch.is_finite() {
-                    lease.pitch.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                let axes = [fwd, turn, gim, pitch];
-                j.stream_last_axes = axes;
-                j.stream_ramp_ms = lease.ramp_down_ms.max(40);
-                j.stream_ramp_start = None;
-                return Some(axes);
+                if let Some(ref mut target) = lease.target {
+                    match eval_odom_target(target, odom) {
+                        Some((fwd_norm, turn_norm)) => {
+                            lease.forward = fwd_norm;
+                            lease.turn = turn_norm;
+                            lease.gimbal_yaw = 0.0;
+                        }
+                        None => {
+                            arrived = true;
+                        }
+                    }
+                }
+                if !arrived {
+                    let scale = lease.speed_scale.clamp(0.15, 1.0);
+                    let fwd =
+                        map_move_stick(lease.forward.clamp(-1.0, 1.0), 0.32f32.min(scale), scale);
+                    let turn =
+                        map_move_stick(lease.turn.clamp(-1.0, 1.0), 0.28f32.min(scale), scale);
+                    let gim = if lease.gimbal_yaw.is_finite() {
+                        // Scale gimbal yaw gently with `speed_scale` so brief stationary nudges never
+                        // whip the camera far ahead of the chassis (`BENI-54`).
+                        lease.gimbal_yaw.clamp(-1.0, 1.0) * (0.35 * scale)
+                    } else {
+                        0.0
+                    };
+                    let pitch = if lease.pitch.is_finite() {
+                        lease.pitch.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let axes = [fwd, turn, gim, pitch];
+                    j.stream_last_axes = axes;
+                    j.stream_ramp_ms = lease.ramp_down_ms.max(40);
+                    j.stream_ramp_start = None;
+                    return Some(axes);
+                }
             }
         }
-        // Lease expired — drop it and transition smoothly to neutral over `stream_ramp_ms`.
-        if let Some(expired) = j.stream_lease.take() {
+        // Lease arrived or expired — drop it and transition smoothly to neutral over `stream_ramp_ms`.
+        if let Some(ended) = j.stream_lease.take() {
             if j.stream_last_axes.iter().any(|a| a.abs() > 0.005) {
-                j.stream_ramp_start.get_or_insert(expired.expires_at.min(now));
+                let start = if arrived { now } else { ended.expires_at.min(now) };
+                j.stream_ramp_start.get_or_insert(start);
             }
         }
     } else if j.stream_gate == StreamingGateState::SoftPaused {
@@ -6201,16 +6472,18 @@ mod led_tests {
             speed_scale: 0.6,
             expires_at: t0 + Duration::from_millis(200),
             ramp_down_ms: 200,
+            target: None,
         });
-        let active = compute_stream_axes(&mut j, t0 + Duration::from_millis(50)).unwrap();
+        let z = StreamOdomPose::default();
+        let active = compute_stream_axes(&mut j, t0 + Duration::from_millis(50), z).unwrap();
         assert!(active[0] > 0.4, "active forward={}", active[0]);
 
         // Halfway through ramp-down after TTL expiry (no renewal received)
-        let mid = compute_stream_axes(&mut j, t0 + Duration::from_millis(300)).unwrap();
+        let mid = compute_stream_axes(&mut j, t0 + Duration::from_millis(300), z).unwrap();
         assert!(mid[0] > 0.05 && mid[0] < active[0], "mid={}", mid[0]);
 
         // After ramp finishes, cleanly zero/None
-        assert!(compute_stream_axes(&mut j, t0 + Duration::from_millis(450)).is_none());
+        assert!(compute_stream_axes(&mut j, t0 + Duration::from_millis(450), z).is_none());
         assert!(j.stream_lease.is_none());
     }
 
@@ -6241,6 +6514,7 @@ mod led_tests {
                 speed_scale: 0.65,
                 expires_at: Instant::now() + Duration::from_secs(2),
                 ramp_down_ms: 200,
+                target: None,
             })
             .await
         );
@@ -6285,8 +6559,87 @@ mod led_tests {
             speed_scale: 0.65,
             expires_at: t0 + Duration::from_millis(200),
             ramp_down_ms: 100,
+            target: None,
         });
-        let axes = compute_stream_axes(&mut j, t0 + Duration::from_millis(20)).unwrap();
+        let axes =
+            compute_stream_axes(&mut j, t0 + Duration::from_millis(20), StreamOdomPose::default())
+                .unwrap();
         assert!((axes[2] - 0.35 * 0.65).abs() < 1e-4, "gim={}", axes[2]);
+    }
+
+    #[test]
+    fn global_odom_target_tracks_signs_latches_and_stops_on_arrival() {
+        let mut j = JoystickControlState::default();
+        let t0 = Instant::now();
+        let origin = StreamOdomPose::default();
+
+        // Target straight ahead (+x)
+        j.stream_lease = Some(StreamMotionLease {
+            task_id: "t1".into(),
+            body_epoch: 1,
+            task_epoch: 1,
+            forward: 0.0,
+            turn: 0.0,
+            gimbal_yaw: 0.5,
+            pitch: 0.0,
+            speed_scale: 0.65,
+            expires_at: t0 + Duration::from_secs(5),
+            ramp_down_ms: 150,
+            target: Some(StreamOdomTarget::Waypoint {
+                x: 1.0,
+                y: 0.0,
+                yaw_deg: Some(90.0),
+                pos_reached: false,
+            }),
+        });
+        let a = compute_stream_axes(&mut j, t0 + Duration::from_millis(20), origin).unwrap();
+        assert!(a[0] > 0.5 && a[1].abs() < 1e-4 && a[2] == 0.0, "fwd={a:?}");
+        assert!(j.stream_lease.as_ref().unwrap().forward > 0.8);
+
+        // Once position is reached, latch `pos_reached` and turn LEFT (negative turn stick) to +90 deg.
+        let at_wp = StreamOdomPose { x: 0.96, y: 0.0, yaw: 0.0, vx: 0.0, wz: 0.0 };
+        let b = compute_stream_axes(&mut j, t0 + Duration::from_millis(40), at_wp).unwrap();
+        assert_eq!(b[0], 0.0, "must stop driving while aligning final yaw: {b:?}");
+        assert!(b[1] < -0.4, "REP-103 +90 deg left must produce negative turn stick: {b:?}");
+
+        // Small backward drift (0.12 m) after latch does NOT re-trigger driving while aligning yaw.
+        let drifted = StreamOdomPose { x: 0.88, y: 0.0, yaw: 30f64.to_radians(), vx: 0.0, wz: 0.0 };
+        let c = compute_stream_axes(&mut j, t0 + Duration::from_millis(60), drifted).unwrap();
+        assert_eq!(c[0], 0.0, "pos_reached must stay latched: {c:?}");
+        assert!(c[1] < -0.3, "{c:?}");
+
+        // Once final yaw is within tolerance, lease is dropped and ramp-down starts.
+        let aligned = StreamOdomPose { x: 0.98, y: 0.0, yaw: 88f64.to_radians(), vx: 0.0, wz: 0.0 };
+        let _ = compute_stream_axes(&mut j, t0 + Duration::from_millis(80), aligned);
+        assert!(j.stream_lease.is_none(), "lease must drop on arrival");
+        assert!(compute_stream_axes(&mut j, t0 + Duration::from_millis(300), aligned).is_none());
+
+        // Heading target to the RIGHT (-45 deg) produces positive turn stick; predictive lead coasts.
+        j.stream_lease = Some(StreamMotionLease {
+            task_id: "t1".into(),
+            body_epoch: 1,
+            task_epoch: 1,
+            forward: 0.0,
+            turn: 0.0,
+            gimbal_yaw: 0.0,
+            pitch: 0.0,
+            speed_scale: 0.65,
+            expires_at: t0 + Duration::from_secs(5),
+            ramp_down_ms: 100,
+            target: Some(StreamOdomTarget::Heading { yaw_deg: -45.0 }),
+        });
+        let r = compute_stream_axes(&mut j, t0 + Duration::from_millis(320), origin).unwrap();
+        assert_eq!(r[0], 0.0);
+        assert!(r[1] > 0.3, "right turn (-45 deg) must produce positive turn stick: {r:?}");
+        let coasting = StreamOdomPose {
+            x: 0.0,
+            y: 0.0,
+            yaw: -35f64.to_radians(),
+            vx: 0.0,
+            wz: -1.0, // rotating right toward -45 deg; 0.18s lead ~= -10.3 deg
+        };
+        let co = compute_stream_axes(&mut j, t0 + Duration::from_millis(340), coasting).unwrap();
+        assert_eq!(co[1], 0.0, "predictive lead should coast instead of overshooting: {co:?}");
+        assert!(j.stream_lease.is_some());
     }
 }
