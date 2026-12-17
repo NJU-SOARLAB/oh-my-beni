@@ -475,6 +475,13 @@ export const App: React.FC = () => {
   const isLocked = Number(sched.is_locked ?? snap?.joystick.islock ?? 1) === 1;
   const dshPopoutUrl = resolveSameSiteIframeUrl(dshStatus?.embed_url);
   const firstWakeWord = omni?.wake_words?.[0] || "Beni";
+  const aec = handsFree.aecTelemetry;
+  const duplex = aec?.aec_mode === "full_duplex";
+  const effSupp = Math.max(aec?.erle_db ?? 0, aec?.suppression_db ?? 0);
+  const canInterrupt =
+    duplex &&
+    ((aec.delay_locked && effSupp >= 8) || Boolean(aec.nl_ready)) &&
+    ["Idle", "FarSingle", "NearCand", "EchoTail", "OnsetBlank"].includes(aec.dtd_state);
   const liveSubtitleSnippet = handsFree.liveTranscript
     ? handsFree.liveTranscript.length > 16
       ? `…${handsFree.liveTranscript.slice(-15)}`
@@ -488,21 +495,21 @@ export const App: React.FC = () => {
       ? t("点页面启麦", "Click to enable mic")
       : liveSubtitleSnippet && (handsFree.phase === "capturing" || handsFree.phase === "processing")
         ? `「${liveSubtitleSnippet}」`
-        : handsFree.playbackStopHint
-          ? handsFree.playbackStopHint
-          : handsFree.phase === "checking_wake"
-            ? t("正在检测唤醒词…", "Checking for the wake word…")
+        : duplex && aec.dtd_state === "Barge"
+          ? t("聆听插话…", "Listening for interruption…")
           : handsFree.phase === "capturing"
             ? t("收音中…", "Listening…")
             : handsFree.phase === "processing"
               ? t("识别中…", "Transcribing…")
-              : handsFree.phase === "muted_echo"
-                ? t("麦克风暂时静音", "Mic temporarily muted")
-                : handsFree.phase === "awake"
-                  ? omni?.wake_mode === "continuous"
-                    ? t("连续免提", "Continuous listening")
-                    : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
-                  : fmt("喊「{0}」", "Say “{0}”", firstWakeWord);
+              : canInterrupt && snap?.audio.speaking
+                ? t("可随时插话", "Ready for interruptions")
+                : handsFree.phase === "muted_echo"
+                  ? t("防回声", "Echo guard")
+                  : handsFree.phase === "awake"
+                    ? omni?.wake_mode === "continuous"
+                      ? t("连续免提", "Continuous listening")
+                      : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
+                    : fmt("喊「{0}」", "Say “{0}”", firstWakeWord);
 
   const isMacNative = getRuntimePlatform() === "macos";
   const isPhoneLockedView = viewport.layoutClass === "phone" && tab === "voice";

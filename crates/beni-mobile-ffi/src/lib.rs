@@ -13,7 +13,7 @@ use beni_daemon::{
     core::{BeniCore, DaemonConfig},
     dsh::{DshInitialConfig, DshManager},
     http_api::{build_router, AppState},
-    omni_realtime::{ConversationLanguage, OmniRealtimeManager},
+    omni_realtime::OmniRealtimeManager,
     ros2::Ros2Manager,
     uds_server::RunningUdsServer,
     video::ExternalH265Sink,
@@ -54,14 +54,6 @@ pub type BeniSystemTtsCallback = Option<
         voice: *const c_char,
     ),
 >;
-
-pub type BeniLocalizedTtsCallback = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    req_id: u64,
-    text: *const c_char,
-    voice: *const c_char,
-    locale: *const c_char,
-);
 
 pub type BeniSystemAsrCallback = Option<
     unsafe extern "C" fn(
@@ -120,15 +112,9 @@ impl ExternalH265Sink for FfiH265Sink {
     }
 }
 
-#[derive(Clone, Copy)]
-enum TtsCallback {
-    Legacy(unsafe extern "C" fn(*mut c_void, u64, *const c_char, *const c_char)),
-    Localized(BeniLocalizedTtsCallback),
-}
-
 struct FfiSystemTts {
     ctx_addr: usize,
-    cb: TtsCallback,
+    cb: unsafe extern "C" fn(*mut c_void, u64, *const c_char, *const c_char),
     next_id: AtomicU64,
     pending: PendingTtsMap,
 }
@@ -150,15 +136,6 @@ impl SystemTtsProvider for FfiSystemTts {
         text: &'a str,
         voice: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
-        self.synthesize_pcm48k_in_language(text, voice, None)
-    }
-
-    fn synthesize_pcm48k_in_language<'a>(
-        &'a self,
-        text: &'a str,
-        voice: Option<&'a str>,
-        language: Option<ConversationLanguage>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
         Box::pin(async move {
             let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = oneshot::channel();
@@ -174,15 +151,13 @@ impl SystemTtsProvider for FfiSystemTts {
                 .as_ref()
                 .map(|v| v.as_ptr())
                 .unwrap_or(std::ptr::null());
-            let ctx = self.ctx_addr as *mut c_void;
             unsafe {
-                match self.cb {
-                    TtsCallback::Legacy(cb) => cb(ctx, req_id, c_text.as_ptr(), voice_ptr),
-                    TtsCallback::Localized(cb) => {
-                        let locale = language.map_or(std::ptr::null(), speech_locale);
-                        cb(ctx, req_id, c_text.as_ptr(), voice_ptr, locale);
-                    }
-                }
+                (self.cb)(
+                    self.ctx_addr as *mut c_void,
+                    req_id,
+                    c_text.as_ptr(),
+                    voice_ptr,
+                );
             }
             match tokio::time::timeout(Duration::from_secs(25), rx).await {
                 Ok(Ok(res)) => res,
@@ -321,19 +296,6 @@ pub unsafe extern "C" fn beni_mobile_start_ex(
     auto_start_ros2: bool,
     error_out: *mut *mut c_char,
 ) -> *mut BeniMobileHandle {
-    unsafe { beni_mobile_start_with_tts_locale(cfg, bind_lan, auto_start_ros2, None, error_out) }
-}
-
-// Keep the original config layout and callbacks usable by existing hosts.
-// Warmup can synthesize both languages before the caller has a daemon handle.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
-    cfg: *const BeniMobileConfig,
-    bind_lan: bool,
-    auto_start_ros2: bool,
-    localized_tts: Option<BeniLocalizedTtsCallback>,
-    error_out: *mut *mut c_char,
-) -> *mut BeniMobileHandle {
     init_tracing();
 
     if cfg.is_null() {
@@ -375,9 +337,7 @@ pub unsafe extern "C" fn beni_mobile_start_with_tts_locale(
 
     let ctx_addr = cfg.callback_ctx as usize;
     let on_h265 = cfg.on_h265;
-    let on_tts = localized_tts
-        .map(TtsCallback::Localized)
-        .or_else(|| cfg.on_tts.map(TtsCallback::Legacy));
+    let on_tts = cfg.on_tts;
     let on_asr = cfg.on_asr;
     let on_log = cfg.on_log;
     let listen_port = cfg.listen_port;
@@ -657,13 +617,9 @@ pub unsafe extern "C" fn beni_mobile_speech_locale(handle: *const BeniMobileHand
     let Some(h) = (unsafe { handle.as_ref() }) else { return c"zh-CN".as_ptr() };
     // Native speech callbacks can run on a worker of this multi-threaded runtime.
     let language = tokio::task::block_in_place(|| h.runtime.block_on(h.omni.conversation_language()));
-    speech_locale(language)
-}
-
-fn speech_locale(language: ConversationLanguage) -> *const c_char {
     match language {
-        ConversationLanguage::En => c"en-US".as_ptr(),
-        ConversationLanguage::Zh => c"zh-CN".as_ptr(),
+        beni_daemon::omni_realtime::ConversationLanguage::En => c"en-US".as_ptr(),
+        beni_daemon::omni_realtime::ConversationLanguage::Zh => c"zh-CN".as_ptr(),
     }
 }
 
@@ -910,28 +866,18 @@ mod tests {
 
     struct TestCtx {
         handle_ptr: StdMutex<usize>,
-        tts_locales: tokio::sync::mpsc::UnboundedSender<(String, Option<String>)>,
+        tts_called: AtomicBool,
         asr_called: AtomicBool,
     }
 
     unsafe extern "C" fn mock_tts_cb(
         ctx: *mut c_void,
         req_id: u64,
-        text: *const c_char,
-        voice: *const c_char,
-    ) {
-        unsafe { mock_localized_tts_cb(ctx, req_id, text, voice, std::ptr::null()) };
-    }
-
-    unsafe extern "C" fn mock_localized_tts_cb(
-        ctx: *mut c_void,
-        req_id: u64,
-        text: *const c_char,
+        _text: *const c_char,
         _voice: *const c_char,
-        locale: *const c_char,
     ) {
         let tc = unsafe { &*(ctx as *const TestCtx) };
-        let _ = tc.tts_locales.send((c_str_opt(text).unwrap_or_default(), c_str_opt(locale)));
+        tc.tts_called.store(true, Ordering::SeqCst);
         let h = *tc.handle_ptr.lock().unwrap() as *const BeniMobileHandle;
         let samples = vec![0i16; 960];
         unsafe {
@@ -956,15 +902,6 @@ mod tests {
 
     #[test]
     fn boots_embedded_daemon_and_bridges_system_voice_video_and_dsh() {
-        check_embedded_bridge(false);
-    }
-
-    #[test]
-    fn native_receipt_warmup_uses_both_locales_without_switching_the_dashboard() {
-        check_embedded_bridge(true);
-    }
-
-    fn check_embedded_bridge(localized: bool) {
         let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
         let tmp = PathBuf::from(format!("/tmp/beni-mob-{short_id}"));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -972,10 +909,9 @@ mod tests {
 
         let c_data = CString::new(tmp.to_string_lossy().as_ref()).unwrap();
         let c_uds = CString::new(uds.to_string_lossy().as_ref()).unwrap();
-        let (tts_locales, mut calls) = tokio::sync::mpsc::unbounded_channel();
         let ctx = Box::new(TestCtx {
             handle_ptr: StdMutex::new(0),
-            tts_locales,
+            tts_called: AtomicBool::new(false),
             asr_called: AtomicBool::new(false),
         });
         let ctx_ptr = &*ctx as *const TestCtx as *mut c_void;
@@ -996,13 +932,7 @@ mod tests {
         };
 
         let mut err_ptr: *mut c_char = std::ptr::null_mut();
-        let handle = if localized {
-            unsafe {
-                beni_mobile_start_with_tts_locale(&cfg, false, false, Some(mock_localized_tts_cb), &mut err_ptr)
-            }
-        } else {
-            unsafe { beni_mobile_start(&cfg, &mut err_ptr) }
-        };
+        let handle = unsafe { beni_mobile_start(&cfg, &mut err_ptr) };
         if handle.is_null() {
             let err = if !err_ptr.is_null() {
                 let s = unsafe { CStr::from_ptr(err_ptr) }.to_string_lossy().to_string();
@@ -1050,17 +980,7 @@ mod tests {
         let h_ref = unsafe { &*handle };
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            // The two banks warm concurrently and may start before a handle is available.
-            tokio::time::timeout(Duration::from_secs(2), async {
-                let (mut heard_en, mut heard_zh) = (false, false);
-                while !heard_en || !heard_zh {
-                    let (text, locale) = calls.recv().await.unwrap();
-                    heard_en |= text.is_ascii();
-                    heard_zh |= !text.is_ascii();
-                    let expected = if text.is_ascii() { "en-US" } else { "zh-CN" };
-                    assert_eq!(locale.as_deref(), localized.then_some(expected), "{text}");
-                }
-            }).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
             let text = h_ref.core.audio.transcribe_system_asr(&vec![0u8; 3200]).await.unwrap();
             assert_eq!(text, "你好班尼");
 

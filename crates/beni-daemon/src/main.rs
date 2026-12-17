@@ -1,8 +1,5 @@
 //! OhMyBeni Cross-Platform Rust Daemon & Day-1 Hardware Bring-up CLI (`beni-daemon`).
 
-#[cfg(has_macos_cli_asr)]
-mod macos_cli_asr;
-
 use anyhow::{Context, Result};
 use beni_daemon::{
     audio::{generate_sine_tone_pcm, AudioEngine, TtsConfig},
@@ -167,8 +164,6 @@ async fn main() -> Result<()> {
             let daemon_http_url = format!("http://{internal_host}:{port}");
             let omni_manager = OmniRealtimeManager::load(repo_root.join("secrets/bailian_realtime.json"));
             core.attach_omni(omni_manager.clone()).await;
-            #[cfg(has_macos_cli_asr)]
-            macos_cli_asr::attach(&core, omni_manager.clone()).await;
             let voiceprint_manager = VoiceprintManager::load(repo_root.join("secrets/voiceprints.json"));
 
             let ros2_manager = Ros2Manager::load(

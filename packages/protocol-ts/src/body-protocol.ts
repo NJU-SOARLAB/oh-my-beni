@@ -169,7 +169,7 @@ export interface SpeechCancelResult {
 }
 
 export interface SpeechChannel {
-  begin(options?: { turnId?: string; emotion?: string; voice?: string; replyLanguage?: "en" | "zh" }): Promise<{ streamId: string }>;
+  begin(options?: { turnId?: string; emotion?: string; voice?: string }): Promise<{ streamId: string }>;
   push(streamId: string, textDelta: string): Promise<void>;
   end(streamId: string): Promise<{ spokenText: string }>;
   cancel(streamId?: string, reason?: string): Promise<SpeechCancelResult>;

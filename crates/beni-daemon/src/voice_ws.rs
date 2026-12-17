@@ -1,7 +1,7 @@
 //! Browser PCM ingress. Each connection owns its clock, echo model, capture and ASR queue.
 use crate::http_api::{
-    AppState, TranscriptOptions, VoiceAudioQuery, attach_speaker_meta, echoes,
-    local_wake, motion_stop_command, parse_speech_stop_utterance, process_voice_transcript, resolve_role, robot_is_moving, SpeechStopMatch,
+    AppState, SpeechStopMatch, TranscriptOptions, VoiceAudioQuery, attach_speaker_meta, echoes,
+    local_wake, parse_speech_stop_utterance, process_voice_transcript, resolve_role,
     speaker_blocked_response, transcribe_pcm16k_routed,
 };
 use crate::omni_realtime::{
@@ -196,15 +196,10 @@ struct Capture {
     quiet: usize,
     blocks: usize,
     spoken: Option<[String; 2]>,
-    overlapped_reply: bool,
     via_aec: bool,
     id: u64,
     kws_hit: Option<(String, usize)>,
     kws_bare_hit: Option<(String, usize, u64)>,
-    stop_candidate: bool,
-    stop_checked: bool,
-    fast_stopped: bool,
-    hud_woke: bool,
 }
 impl Capture {
     fn active(&self) -> bool {
@@ -216,22 +211,10 @@ impl Capture {
         self.blocks = 0;
         self.quiet = 0;
         self.spoken = None;
-        self.overlapped_reply = false;
-        self.stop_candidate = false;
-        self.stop_checked = false;
-        self.hud_woke = false;
-        self.fast_stopped = false;
         self.kws_hit = None;
         self.kws_bare_hit = None;
     }
 }
-// 120 seconds at 10 ms/block bounds buffering per microphone connection.
-const MAX_ONE_SHOT_BLOCKS: usize = 12_000;
-
-fn capture_ended(quiet_blocks: usize, silence_ms: usize, blocks: usize, one_shot: bool) -> bool {
-    quiet_blocks * 10 >= silence_ms || (!one_shot && blocks >= 1400)
-}
-
 struct ActiveStream {
     handle: RealtimeAsrStreamHandle,
     pending_pcm: Vec<f32>,
@@ -286,9 +269,8 @@ impl ActiveStream {
 
 /// Gate mid-utterance partial-delta fast-stop so crisp urgent stops ("停下"/"别动"/"stop") fire
 /// immediately without waiting for speech_end, while single-frame noisy stash flickers never false-fire.
-fn is_mid_utterance_fast_stop(partial: &str, moving: bool, streak: &mut u8) -> bool {
-    let plain_motion_stop = moving && crate::core::BeniCore::is_real_fast_stop_utterance(partial);
-    if !plain_motion_stop && !crate::core::BeniCore::is_partial_emergency_stop(partial) {
+fn is_mid_utterance_fast_stop(partial: &str, streak: &mut u8) -> bool {
+    if !crate::core::BeniCore::is_real_fast_stop_utterance(partial) {
         *streak = 0;
         return false;
     }
@@ -297,7 +279,7 @@ fn is_mid_utterance_fast_stop(partial: &str, moving: bool, streak: &mut u8) -> b
         .filter(|c| c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(c))
         .count();
     *streak = streak.saturating_add(1);
-    plain_motion_stop || clean_len <= 6 || partial.eq_ignore_ascii_case("emergency stop") || *streak >= 2
+    clean_len <= 6 || *streak >= 2
 }
 
 /// Condition the model input during quiet standby. The peak envelope falls over
@@ -366,14 +348,22 @@ async fn finish_local_wake(
     } else {
         None
     };
-    if let Some(vp) = vp_opt.as_ref().filter(|vp| !vp.allowed) {
-        let mut msg = speaker_blocked_response(&label, vp);
+    if let Some(ref vp) = vp_opt {
+        if !vp.allowed {
+            let mut msg = speaker_blocked_response(&label, vp);
+            msg["type"] = json!("result");
+            msg["utter_id"] = json!(utter_id);
+            return msg;
+        }
+        let mut msg = local_wake(st).await.0;
+        attach_speaker_meta(&mut msg, Some(vp));
         msg["type"] = json!("result");
+        msg["transcript"] = json!(label);
+        msg["kws_engine"] = json!(kws_src);
         msg["utter_id"] = json!(utter_id);
         return msg;
     }
     let mut msg = local_wake(st).await.0;
-    attach_speaker_meta(&mut msg, vp_opt.as_ref());
     msg["type"] = json!("result");
     msg["transcript"] = json!(label);
     msg["kws_engine"] = json!(kws_src);
@@ -384,7 +374,6 @@ async fn finish_local_wake(
 struct Utterance {
     samples: Vec<f32>,
     spoken: Option<[String; 2]>,
-    overlapped_reply: bool,
     via_aec: bool,
     id: u64,
     stream: Option<RealtimeAsrStreamHandle>,
@@ -394,180 +383,6 @@ struct Utterance {
     kws_woke: bool,
     standby_verify: bool,
     kws_bare_keyword: Option<String>,
-    local_spotter: bool,
-    stop_candidate: bool,
-    /// No local stop recognizer was running while playback or motion was active.
-    needs_stop_check: bool,
-}
-
-/// These ASR spellings are *candidates* for the opening sound of Beni, never wake
-/// evidence in themselves. Keep the rest of the transcript for addressee judgment.
-fn english_wake_candidate(text: &str) -> Option<&str> {
-    let end = text.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(text.len());
-    let head = text.get(..end)?;
-    ["many", "penny", "any", "benny", "beni"].iter()
-        .any(|name| head.eq_ignore_ascii_case(name)).then_some(&text[end..])
-}
-
-/// Apple Speech may omit the first segment after a pause. Keep independent
-/// acoustic evidence with this capture, even if only the question survived.
-pub(crate) fn correct_local_wake(
-    st: &AppState, cfg: &crate::omni_realtime::OmniConfig, raw: String, samples: &[f32],
-) -> (String, bool) {
-    let verified = cfg.robot_name.eq_ignore_ascii_case("Beni")
-        && st.core.kws.verify_leading_beni(samples);
-    if verified {
-        if let Some(rest) = english_wake_candidate(raw.trim()) {
-            return (format!("{}{rest}", cfg.robot_name), true);
-        }
-    }
-    (raw, verified)
-}
-
-/// Local ASR may have just one installed locale and can omit or mistranscribe a
-/// command in another language. Only a verified opening call *and subsequent
-/// speech* may select DeepSeek for a fresh transcript. The daemon still judges
-/// the actual provider transcript before admitting the command.
-pub(crate) async fn deepseek_wake_command(
-    st: &AppState, cfg: &crate::omni_realtime::OmniConfig, local_text: &str, pcm: &[f32],
-) -> bool {
-    if cfg.asr_provider != "deepseek" || st.core.audio.use_system_asr() || st.core.audio.reply_in_progress() {
-        return false;
-    }
-    // An implicit DeepSeek default must not bypass a configured BENI_ASR_URL.
-    if !cfg.asr_provider_explicit && st.core.config.read().await.asr_url.is_some() {
-        return false;
-    }
-    let wakes = cfg.effective_wake_words();
-    permits_bilingual_recognition(local_text, &cfg.robot_name, &wakes)
-        && st.core.kws.spoken_command_after_wake(&cfg.robot_name, &wakes, pcm)
-}
-
-fn permits_bilingual_recognition(local_text: &str, name: &str, wakes: &[String]) -> bool {
-    let text = local_text.trim();
-    if text.is_empty() { return true; }
-    if motion_stop_command(text, wakes).is_some()
-        || parse_speech_stop_utterance(text, wakes, true) != SpeechStopMatch::None {
-        return false;
-    }
-    match match_wake_word(text, wakes) {
-        WakeMatch::WakeWithCommand(command) =>
-            return crate::gatekeeper::is_robot_directed(text, &command, name, wakes, true),
-        WakeMatch::WakeOnly => {
-            // "I met Beni" can be parsed as a bare wake after normalization.
-            // Check the original lead-in as a vocative, retaining all of its words.
-            return crate::gatekeeper::is_robot_directed(&format!("{text}, please"), "please", name, wakes, true);
-        }
-        WakeMatch::NoMatch => {}
-    }
-    // A later named reference such as "Did you hear Beni?" is incidental,
-    // even when part of the recording resembles a leading name acoustically.
-    let lower = text.to_lowercase();
-    if wakes.iter().filter(|w| !w.is_empty()).any(|wake| if wake.is_ascii() {
-        lower.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case(wake))
-    } else {
-        lower.contains(&wake.to_lowercase())
-    }) { return false; }
-    // Test for an explicit human addressee or reported speech even when the
-    // local recognizer dropped the wake. The prefix is for this veto alone.
-    let addressed = format!("{name}, {text}");
-    crate::gatekeeper::is_robot_directed(&addressed, text, name, wakes, true)
-}
-
-/// Resolve activation using evidence from this recording only. A safety spot permits
-/// recognition for stopping, but never grants permission to send a normal command.
-async fn recognize_single_command(
-    st: &AppState,
-    mut job: Utterance,
-    cfg: &crate::omni_realtime::OmniConfig,
-    tz: Option<String>,
-    template_label: Option<String>,
-    has_templates: bool,
-) -> Option<Value> {
-    let ignored = json!({"type":"result","ok":true,"action":"ignored_no_wake",
-        "utter_id":job.id,"offline_rejected":true,"dsh_dispatched":false});
-    let wakes = cfg.effective_wake_words();
-    if st.core.audio.has_system_asr().await {
-        let pcm = normalize_pcm16k_for_offline_asr(&job.samples);
-        match st.core.audio.transcribe_system_asr(&pcm).await {
-            Ok(raw) => {
-                let (raw, verified_name) = correct_local_wake(st, cfg, raw, &job.samples);
-                let text = raw.trim();
-                let heard_name = match_wake_word(text, &wakes);
-                if !job.overlapped_reply && !crate::http_api::locally_directed_wake(cfg, text)
-                    && deepseek_wake_command(st, cfg, text, &job.samples).await {
-                    job.kws_woke = true;
-                    return recognize(st, job, "wake_word", tz, false, TranscriptSource::SelectedProvider).await;
-                }
-                let corroborated = job.kws_bare_keyword.as_ref().map(|name| {
-                    corroborate_bare_kws_with_stage2(name, text)
-                }).unwrap_or(WakeMatch::NoMatch);
-                let english_bare = verified_name && short_beni_fragment(text) && job.samples.len() <= 32_000;
-                if heard_name == WakeMatch::WakeOnly || corroborated == WakeMatch::WakeOnly || english_bare {
-                    return Some(finish_local_wake(st, &job.samples, job.id, raw, "system-asr").await);
-                }
-                let named = verified_name || job.kws_woke || matches!(heard_name, WakeMatch::WakeWithCommand(_))
-                    || matches!(corroborated, WakeMatch::WakeWithCommand(_));
-                let stop = motion_stop_command(text, &wakes).is_some()
-                    || parse_speech_stop_utterance(text, &wakes, true) != SpeechStopMatch::None;
-                if !named && !stop {
-                    return Some(ignored);
-                }
-                job.kws_woke = named;
-                // Preserve the original words, including mentions of other people and the name,
-                // for the daemon's addressee decision. Prefer the selected command ASR after wake.
-                if stop || job.overlapped_reply || st.core.audio.reply_in_progress() || cfg.asr_provider == "system" || st.core.audio.use_system_asr()
-                    || !crate::http_api::locally_directed_wake(cfg, text) {
-                    return recognize(st, job, "wake_word", tz, false, TranscriptSource::Local(raw)).await;
-                }
-                let source = if cfg.asr_provider == "deepseek" && cfg.asr_provider_explicit {
-                    TranscriptSource::SelectedProvider
-                } else {
-                    TranscriptSource::RoutedOrLocal(raw)
-                };
-                return recognize(st, job, "wake_word", tz, false, source).await;
-            }
-            Err(_) => {
-                // If the local recognizer failed, a strong acoustic opening can
-                // still establish this recording as a candidate. Hosts without
-                // an installed local recognizer retain their usual wake path.
-                if cfg.asr_provider == "deepseek" && !job.overlapped_reply && !job.stop_candidate
-                    && deepseek_wake_command(st, cfg, "", &job.samples).await {
-                    job.kws_woke = true;
-                    return recognize(st, job, "wake_word", tz, false, TranscriptSource::SelectedProvider).await;
-                }
-                if !job.kws_woke && !job.stop_candidate && template_label.is_none() {
-                    return Some(ignored);
-                }
-            }
-        }
-    }
-    if let Some(label) = job.kws_only_keyword.take() {
-        return Some(finish_local_wake(st, &job.samples, job.id, label, "sherpa-onnx").await);
-    }
-    if !job.kws_woke && cfg.robot_name.eq_ignore_ascii_case("Beni") {
-        job.kws_woke = st.core.kws.verify_leading_beni(&job.samples);
-    }
-    if (job.local_spotter || has_templates) && !job.kws_woke && !job.stop_candidate && template_label.is_none() {
-        // A wake template cannot recognize a stop and is deliberately suppressed
-        // during playback. Only check a missed wake while there is something to
-        // stop and no local detector. Keep standby audio off the ASR route.
-        if !job.needs_stop_check {
-            return Some(ignored);
-        }
-        return recognize(st, job, "wake_word", tz, false, TranscriptSource::StopOnly).await;
-    }
-    // A browser template can start command transcription but cannot authorize wake on the
-    // server. The transcript must still contain a call to Beni.
-    recognize(st, job, "wake_word", tz, false, TranscriptSource::Routed).await
-}
-
-enum TranscriptSource {
-    Local(String),
-    Routed,
-    StopOnly,
-    RoutedOrLocal(String),
-    SelectedProvider,
 }
 
 async fn recognize(
@@ -576,7 +391,8 @@ async fn recognize(
     mode: &str,
     tz: Option<String>,
     awake: bool,
-    source: TranscriptSource,
+    pre_transcript: Option<String>,
+    fallback_transcript: Option<String>,
 ) -> Option<Value> {
     if u.fast_stopped
         .as_ref()
@@ -624,8 +440,7 @@ async fn recognize(
         None
     };
 
-    let stop_only = matches!(source, TranscriptSource::StopOnly);
-    let text = if let TranscriptSource::Local(pre) = source {
+    let text = if let Some(pre) = pre_transcript {
         if let Some(t) = u.delta_task.take() {
             t.abort();
         }
@@ -670,15 +485,11 @@ async fn recognize(
                 }
             }
         }
-    } else if matches!(source, TranscriptSource::SelectedProvider) {
-        // A single-locale standby transcript can be incomplete. Never use it
-        // as a multilingual command if the selected recognizer is unavailable.
-        st.omni.transcribe_pcm16k(&bytes).await
     } else {
         match transcribe_pcm16k_routed(st, &bytes).await {
             Ok(t) if !t.trim().is_empty() => Ok(t),
             other => {
-                if let TranscriptSource::RoutedOrLocal(fb) = source && !fb.trim().is_empty() {
+                if let Some(fb) = fallback_transcript.filter(|s| !s.trim().is_empty()) {
                     Ok(fb)
                 } else {
                     other
@@ -698,12 +509,9 @@ async fn recognize(
                     mode: Some(mode.into()),
                     awake: Some(awake),
                     tz,
-                    overlapped_reply: false,
                 },
-                local_wake: u.kws_woke,
-                stop_only,
                 via_aec: u.via_aec,
-                overlapped_reply: u.overlapped_reply,
+                was_speaking: u.spoken.is_some(),
                 spoken: u.spoken.as_ref(),
                 bytes: len,
                 speaker,
@@ -806,7 +614,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                     match_tx.send_replace((id, label));
                                 }
                             }
-                            Some("awake_window") if !st.omni.snapshot_config().await.single_command_wake() => {
+                            Some("awake_window") => {
                                 let ms = v["remaining_ms"].as_u64().unwrap_or(0).min(120000);
                                 if ms == 0 {
                                     awake_deadline_read.store(0, Ordering::Relaxed);
@@ -838,28 +646,22 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
     let awake_deadline_asr = awake_deadline_ms.clone();
     let asr = async {
         while let Some(mut job) = utterances.recv().await {
-            let current_cfg = st.omni.snapshot_config().await;
-            let one_shot = current_cfg.single_command_wake();
             let m = match h.mode.as_deref() {
-                Some("continuous") if !one_shot => "continuous",
+                Some("continuous") => "continuous",
                 _ => "wake_word",
             };
             let now_rel = session_start.elapsed().as_millis() as u64;
             // A barge-in utterance or KWS-spotted utterance is an active conversational turn.
-            let awake = !one_shot && (job.spoken.is_some() || job.kws_woke
-                || now_rel < awake_deadline_asr.load(Ordering::Relaxed));
+            let awake = job.spoken.is_some()
+                || job.kws_woke
+                || now_rel < awake_deadline_asr.load(Ordering::Relaxed);
 
             // Offline Sherpa-ONNX KWS wake-only hit (Stage 1A -> zero cloud ASR call!)
-            let protect_reply = job.overlapped_reply || st.core.audio.reply_in_progress();
-            let local_label = if protect_reply {
-                None
-            } else if !one_shot && job.kws_only_keyword.is_some() {
-                let kw = job.kws_only_keyword.take().unwrap();
+            let local_label = if let Some(kw) = job.kws_only_keyword.take() {
                 Some((kw, "sherpa-onnx"))
             } else if h.local_templates == Some(true)
                 && m == "wake_word"
-                && !awake && !job.kws_woke
-                && (!one_shot || (!job.local_spotter && !st.core.audio.has_system_asr().await))
+                && !awake
                 && job.spoken.is_none()
             {
                 // Ask only while in standby; cloud ASR remains available to older clients.
@@ -878,10 +680,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
             } else {
                 None
             };
-            let msg_opt = if one_shot {
-                recognize_single_command(&st, job, &current_cfg, h.tz.clone(), local_label.map(|(l, _)| l),
-                    h.local_templates == Some(true)).await
-            } else if let Some((label, kws_src)) = local_label {
+            let msg_opt = if let Some((label, kws_src)) = local_label {
                 if let Some(t) = job.delta_task.take() {
                     t.abort();
                 }
@@ -889,7 +688,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     s.abort();
                 }
                 Some(finish_local_wake(&st, &job.samples, job.id, label, kws_src).await)
-            } else if job.standby_verify && !awake && !protect_reply {
+            } else if job.standby_verify && !awake {
                 // Stage 2 (BENI-34 Two-Stage Offline Wake Cascade):
                 // Run Apple Neural Engine on-device SpeechAnalyzer (~70-130 ms, 0 cloud ASR tokens!)
                 // to verify bare calls, diverse accents, and one-breath wake+commands cleanly.
@@ -953,7 +752,8 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                         m,
                                         h.tz.clone(),
                                         true,
-                                        TranscriptSource::Local(trimmed),
+                                        Some(trimmed),
+                                        None,
                                     )
                                     .await
                                 } else {
@@ -963,7 +763,8 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                         m,
                                         h.tz.clone(),
                                         true,
-                                        TranscriptSource::RoutedOrLocal(trimmed),
+                                        None,
+                                        Some(trimmed),
                                     )
                                     .await
                                 }
@@ -1014,9 +815,9 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                             || st.core.audio.use_system_asr();
                                         let full_clean = format!("{bare_kw} {cmd_text}");
                                         if use_local_directly {
-                                            recognize(&st, job, m, h.tz.clone(), true, TranscriptSource::Local(full_clean)).await
+                                            recognize(&st, job, m, h.tz.clone(), true, Some(full_clean), None).await
                                         } else {
-                                            recognize(&st, job, m, h.tz.clone(), true, TranscriptSource::RoutedOrLocal(full_clean)).await
+                                            recognize(&st, job, m, h.tz.clone(), true, None, Some(full_clean)).await
                                         }
                                     } else if (non_punct_chars <= 2 && job.samples.len() <= 20_000)
                                         || corrob == WakeMatch::WakeOnly
@@ -1093,7 +894,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     }
                 }
             } else {
-                recognize(&st, job, m, h.tz.clone(), awake, TranscriptSource::Routed).await
+                recognize(&st, job, m, h.tz.clone(), awake, None, None).await
             };
             let Some(msg) = msg_opt else {
                 awake_deadline_asr.store(0, Ordering::Relaxed);
@@ -1101,7 +902,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
             };
             match msg["action"].as_str() {
                 Some("fast_stop") => awake_deadline_asr.store(0, Ordering::Relaxed),
-                Some("woke_up" | "dispatched" | "stopped_speaking") if !one_shot => {
+                Some("woke_up" | "dispatched" | "stopped_speaking") => {
                     let secs = msg["awake_secs"].as_u64().unwrap_or(30);
                     let target =
                         session_start.elapsed().as_millis() as u64 + secs.saturating_mul(1000);
@@ -1120,10 +921,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
         let mut clock = beni_aec::MicClock::default();
         let mut cap = Capture::default();
         let mut active_stream: Option<ActiveStream> = None;
-        let mut prefix_probe: Option<(u64, tokio::task::JoinHandle<bool>)> = None;
-        let mut stop_probe: Option<(u64, tokio::task::JoinHandle<Option<String>>)> = None;
         let mut kws_stream = st.core.kws.create_kws_stream(&cfg.robot_name, &cfg.wake_words);
-        let mut stop_stream = None;
         let mut neural_vad = st.core.kws.create_neural_vad(0.45, 0.20);
         let mut rec = (debug && h.role.as_deref() == Some("debug") && h.dump == Some(true))
             .then(Triplet::new);
@@ -1164,9 +962,6 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     || (kws_stream.is_none() && st.core.kws.is_kws_ready())
                 {
                     kws_stream = st.core.kws.create_kws_stream(&cfg.robot_name, &cfg.wake_words);
-                }
-                if cfg.single_command_wake() && stop_stream.is_none() && st.core.kws.is_kws_ready() {
-                    stop_stream = st.core.kws.create_stop_stream();
                 }
                 let bs = st.core.body_state().await;
                 let vel = bs
@@ -1244,12 +1039,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                 if far > 3.16e-6 {
                     previous_far = t;
                 }
-                let one_shot = cfg.single_command_wake();
                 let recent = st.core.audio.speaking_or_recently_spoke(850);
-                let reply_in_progress = st.core.audio.reply_in_progress();
-                if cap.active() {
-                    cap.overlapped_reply |= reply_in_progress;
-                }
                 let mut onset = None;
                 if let Some(pre) = b.barge {
                     if !l1 {
@@ -1282,7 +1072,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     matches!(b.state, Dtd::SfxBlank | Dtd::Realign)
                         || (mode == "shadow" && b.state == Dtd::Barge)
                 };
-                if gated && !(one_shot && cap.active()) {
+                if gated {
                     standby_level = StandbyLevel::default();
                     idle_silence_blocks = 0;
                     if let Some(ref mut nv) = neural_vad {
@@ -1316,11 +1106,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 None => (None, None, None),
                             };
                             let job = Utterance {
-                                local_spotter: kws_stream.is_some(),
-                                stop_candidate: cap.stop_candidate,
-                                needs_stop_check: stop_stream.is_none() && (cap.overlapped_reply || motion),
                                 samples: std::mem::take(&mut cap.samples),
-                                overlapped_reply: cap.overlapped_reply,
                                 spoken: cap.spoken.take(),
                                 via_aec: cap.via_aec,
                                 id: cap.id,
@@ -1352,10 +1138,10 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     }
                     cap.clear();
                 } else {
-                    let clean = if gated { &[0.0; B] } else if l1 { mic } else { &b.clean };
-                    let is_wake_mode = one_shot || h.mode.as_deref() != Some("continuous");
+                    let clean = if l1 { mic } else { &b.clean };
+                    let is_wake_mode = h.mode.as_deref() != Some("continuous");
                     let now_rel_ms = session_start.elapsed().as_millis() as u64;
-                    let awake_now = !one_shot && now_rel_ms < awake_deadline_dsp.load(Ordering::Relaxed);
+                    let awake_now = now_rel_ms < awake_deadline_dsp.load(Ordering::Relaxed);
 
                     let energy = beni_aec::power(clean).sqrt();
                     let energy_voiced = energy >= cfg.vad_threshold as f32;
@@ -1394,11 +1180,8 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
 
                     // BENI-34 Stage-1A: Offline Sherpa-ONNX streaming acoustic KWS runs directly on
                     // AEC-cleaned 16 kHz PCM during standby (<100 ms wake latency, zero cloud ASR cost!).
-                    let safety_hit = one_shot && !cap.stop_candidate && stop_stream.as_mut()
-                        .is_some_and(|stream| stream.accept_pcm(model_input).is_some());
-                    cap.stop_candidate |= safety_hit;
                     let mut kws_just_triggered = false;
-                    if is_wake_mode && !awake_now && !reply_in_progress && !cap.overlapped_reply && cap.kws_hit.is_none() {
+                    if is_wake_mode && !awake_now && cap.kws_hit.is_none() {
                         if let Some(ref mut ks) = kws_stream {
                             if let Some(hit) = ks.accept_pcm(model_input) {
                                 let hit_block = if cap.active() { cap.blocks } else { 0 };
@@ -1409,14 +1192,12 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 if hit.high_confidence || !has_sys_asr {
                                     kws_just_triggered = true;
                                     let wake_ms = cfg.awake_window_secs.saturating_mul(1000);
-                                    if !one_shot {
-                                        awake_deadline_dsp.fetch_max(now_rel_ms + wake_ms, Ordering::Relaxed);
-                                        let core_cue = st.core.clone();
-                                        tokio::spawn(async move {
-                                            core_cue.trigger_led_cue(crate::core::LedCueKind::Wake).await;
-                                            core_cue.set_led_auto_preset("listening_cyan").await;
-                                        });
-                                    }
+                                    awake_deadline_dsp.fetch_max(now_rel_ms + wake_ms, Ordering::Relaxed);
+                                    let core_cue = st.core.clone();
+                                    tokio::spawn(async move {
+                                        core_cue.trigger_led_cue(crate::core::LedCueKind::Wake).await;
+                                        core_cue.set_led_auto_preset("listening_cyan").await;
+                                    });
                                     let utter_preview_id = if cap.active() { cap.id } else { cap.id + 1 };
                                     tracing::info!(
                                         utter_id = utter_preview_id,
@@ -1424,17 +1205,14 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                         high_confidence = hit.high_confidence,
                                         "Offline Sherpa-ONNX KWS Stage-1A spotted wake word"
                                     );
-                                    if !one_shot || !cap.hud_woke {
-                                        let _ = out
-                                            .send(json!({
-                                                "type": "kws_wake",
-                                                "keyword": hit.keyword,
-                                                "awake_secs": cfg.awake_window_secs,
-                                                "utter_id": utter_preview_id
-                                            }))
-                                            .await;
-                                        cap.hud_woke = true;
-                                    }
+                                    let _ = out
+                                        .send(json!({
+                                            "type": "kws_wake",
+                                            "keyword": hit.keyword,
+                                            "awake_secs": cfg.awake_window_secs,
+                                            "utter_id": utter_preview_id
+                                        }))
+                                        .await;
                                     cap.kws_hit = Some((hit.keyword, hit_block));
                                 } else if cap.kws_bare_hit.is_none() {
                                     tracing::debug!(
@@ -1450,15 +1228,12 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                     // A short bare-name hit can arrive after the final voiced frame.
                     // Preserve its audio for the local verifier even when VAD missed onset.
                     let verify_candidate = quiet_standby && cap.kws_bare_hit.is_some();
-                    let can_start = matches!(b.state, Dtd::Idle | Dtd::EchoTail)
-                        && (voiced || (one_shot && quiet_standby && has_sys_asr && energy_voiced));
-                    let start_capture = !cap.active() && (can_start || onset.is_some() || kws_just_triggered || verify_candidate || safety_hit);
-                    if start_capture {
+                    let can_start = matches!(b.state, Dtd::Idle | Dtd::EchoTail) && voiced;
+                    if !cap.active() && (can_start || onset.is_some() || kws_just_triggered || verify_candidate) {
                         cap.id += 1;
                         cap.blocks = 0;
                         cap.quiet = 0;
                         cap.via_aec = !l1;
-                        cap.overlapped_reply = reply_in_progress;
                         cap.spoken = if recent || onset.is_some() {
                             let s = st.core.audio.status().await;
                             Some([s.current_text, s.spoken_text])
@@ -1474,39 +1249,17 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                             .send(json!({"type":"vad","event":"speech_start","utter_id":cap.id}))
                             .await;
 
-                    } else if cap.active() {
-                        // Bound memory under a stuck-open microphone. Oversized recordings are
-                        // discarded at silence instead of dispatching a truncated instruction.
-                        if !one_shot || cap.blocks < MAX_ONE_SHOT_BLOCKS {
-                            cap.samples.extend(clean);
-                        }
-                        if let Some(ref mut s) = active_stream {
-                            s.pending_pcm.extend(clean);
-                            if s.pending_pcm.len() >= 2560 {
-                                s.flush_pending();
-                            }
-                        }
-                    } else {
-                        cap.pre.extend(clean);
-                        let pre_roll = if quiet_standby { 12_800 } else { 5_600 };
-                        while cap.pre.len() > pre_roll { cap.pre.pop_front(); }
-                    }
-                    if start_capture || (one_shot && (kws_just_triggered || safety_hit) && active_stream.is_none()) {
                         // Skip cloud streaming ASR during local offline standby (Stage-1A KWS or
                         // Stage-2 Apple Neural Engine verifier) so background chatter spends ZERO
                         // cloud ASR tokens.
                         let offline_standby_available = kws_stream.is_some() || has_sys_asr;
-                        let standby_kws_gated = if one_shot {
-                            has_sys_asr || ((kws_stream.is_some() || h.local_templates == Some(true))
-                                && cap.kws_hit.is_none() && !cap.stop_candidate)
-                        } else { is_wake_mode
+                        let standby_kws_gated = is_wake_mode
                             && !awake_now
-                            && !cap.overlapped_reply
                             && !kws_just_triggered
                             && offline_standby_available
                             && !motion
                             && !recent
-                            && cap.spoken.is_none() };
+                            && cap.spoken.is_none();
 
                         // True VAD-gated incremental streaming: only active while speaking when
                         // Bailian `realtime_stream` is selected (zero idle streaming/cost during silence!).
@@ -1531,9 +1284,9 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 let utter_id = cap.id;
                                 let via_aec = cap.via_aec;
                                 let spoken_guard = cap.spoken.clone();
-                                let stop_wakes = cfg.effective_wake_words();
                                 tokio::spawn(async move {
                                     let mut stop_streak: u8 = 0;
+                                    let mut speech_stopped_mid = false;
                                     while let Some(partial) = delta_rx.recv().await {
                                         let _ = out_delta.try_send(json!({
                                             "type": "asr_delta",
@@ -1547,15 +1300,51 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                         {
                                             continue;
                                         }
-                                        // Final ASR and voiceprint decide speech-only stops. A partial
-                                        // "stop" can become "stopwatch" or "stop by the store".
-                                        let Some(stop) = motion_stop_command(&partial, &stop_wakes) else {
-                                            stop_streak = 0;
+                                        // BENI-33: If Beni is actively speaking and STATIONARY, saying
+                                        // "停下"/"停止"/"stop" cancels speech immediately (<150 ms)
+                                        // WITHOUT triggering emergency_stop / PAUSED lock!
+                                        let body_snap = st_delta.core.body_state().await;
+                                        let vel = body_snap
+                                            .digest
+                                            .get("velocity_cms")
+                                            .and_then(Value::as_i64)
+                                            .unwrap_or(0);
+                                        let moving_now = vel.abs() > 2
+                                            || body_snap.active_goals.iter().any(|g| {
+                                                g.resources.iter().any(|r| {
+                                                    matches!(
+                                                        r.as_str(),
+                                                        "drive" | "motion" | "gimbal" | "legs" | "base"
+                                                    )
+                                                })
+                                            });
+                                        let speaking_now = spoken_guard.is_some()
+                                            || st_delta.core.audio.speaking_or_recently_spoke(850)
+                                            || st_delta.core.audio.has_active_stream().await;
+                                        let eff_wakes =
+                                            st_delta.omni.snapshot_config().await.effective_wake_words();
+                                        if speaking_now
+                                            && !moving_now
+                                            && parse_speech_stop_utterance(&partial, &eff_wakes, true)
+                                                != SpeechStopMatch::None
+                                        {
+                                            if !speech_stopped_mid {
+                                                speech_stopped_mid = true;
+                                                let _ = st_delta.core.audio.cancel(None).await;
+                                                st_delta
+                                                    .core
+                                                    .trigger_led_cue(crate::core::LedCueKind::BargeIn)
+                                                    .await;
+                                                tracing::info!(
+                                                    utter_id,
+                                                    transcript = %partial,
+                                                    "Mid-utterance speech-stop cancelled audio without PAUSED lock"
+                                                );
+                                            }
                                             continue;
-                                        };
-                                        let moving = robot_is_moving(&st_delta.core.body_state().await);
+                                        }
                                         if st_delta.voiceprint.allows_unverified_fast_stop()
-                                            && is_mid_utterance_fast_stop(stop, moving, &mut stop_streak)
+                                            && is_mid_utterance_fast_stop(&partial, &mut stop_streak)
                                             && !fs_flag.swap(true, Ordering::SeqCst)
                                         {
                                             tracing::info!(
@@ -1566,7 +1355,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                             match st_delta
                                                 .core
                                                 .handle_voice_utterance(
-                                                    stop,
+                                                    &partial,
                                                     "child-mic",
                                                     ClientRole::ChildSurface,
                                                 )
@@ -1609,17 +1398,28 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 agc_gain: init_gain,
                             });
                         }
+                    } else if cap.active() {
+                        cap.samples.extend(clean);
+                        if let Some(ref mut s) = active_stream {
+                            s.pending_pcm.extend(clean);
+                            // Stream every ~160 ms (2560 samples @ 16 kHz) incrementally while speaking
+                            if s.pending_pcm.len() >= 2560 {
+                                s.flush_pending();
+                            }
+                        }
+                    } else {
+                        cap.pre.extend(clean);
+                        let pre_roll = if quiet_standby { 12_800 } else { 5_600 };
+                        while cap.pre.len() > pre_roll {
+                            cap.pre.drain(..B);
+                        }
                     }
                     if cap.active() {
                         cap.blocks += 1;
                         // While Beni keeps playing during semantic barge-in capture, AEC residual
                         // suppression attenuates near-end speech slightly; allow relaxed energy
                         // continuation when `near_active`, `neural_speech`, or `Dtd::Barge` is active.
-                        let still_speaking = if gated { false } else if one_shot && far <= 3.16e-6 {
-                            // Silero holds its decision after the last speech block. Only voiced
-                            // energy resets this clock so its hangover does not extend the endpoint.
-                            energy_voiced || (energy >= neural_energy_floor && neural_speech == Some(true))
-                        } else if far > 3.16e-6 && !l1 {
+                        let still_speaking = if far > 3.16e-6 && !l1 {
                             let barge_voiced = energy >= (cfg.vad_threshold as f32 * 0.50);
                             (barge_voiced && (b.near_active || neural_speech.unwrap_or(false)))
                                 || (b.state == Dtd::Barge && voiced)
@@ -1629,61 +1429,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                             voiced
                         };
                         cap.quiet = if still_speaking { 0 } else { cap.quiet + 1 };
-                        // Run native recognition without blocking the microphone clock;
-                        // results belong only to the capture that launched them.
-                        if one_shot && !cap.hud_woke && !cap.overlapped_reply
-                            && (cap.blocks == 55 || cap.blocks == 95) && cfg.robot_name.eq_ignore_ascii_case("Beni")
-                            && st.core.kws.has_english_verifier() && prefix_probe.is_none()
-                        {
-                            let engine = st.core.kws.clone();
-                            let opening = cap.samples.clone();
-                            prefix_probe = Some((cap.id, tokio::task::spawn_blocking(move || {
-                                engine.verify_leading_beni(&opening)
-                            })));
-                        }
-                        if prefix_probe.as_ref().is_some_and(|(_, task)| task.is_finished()) {
-                            let (id, finished) = prefix_probe.take().unwrap();
-                            if finished.await.unwrap_or(false) && one_shot && cap.id == id
-                                && !cap.hud_woke && !cap.overlapped_reply {
-                                cap.hud_woke = true;
-                                // A provisional HUD indication grants no ASR or dispatch permission.
-                                let _ = out.try_send(json!({"type":"kws_wake","keyword":cfg.robot_name,
-                                    "source":"english-kws","awake_secs":0,"utter_id":id}));
-                            }
-                        }
-                        // A short pause permits an early *local* physical-stop check. A keyword
-                        // alone ("stop" inside "stopwatch") never pauses the robot.
-                        if one_shot && has_sys_asr && cap.stop_candidate && !cap.stop_checked
-                            && cap.quiet >= 10 && cap.blocks < 500 && stop_probe.is_none()
-                            && st.voiceprint.allows_unverified_fast_stop()
-                        {
-                            cap.stop_checked = true;
-                            let audio = st.core.audio.clone();
-                            let pcm = normalize_pcm16k_for_offline_asr(&cap.samples);
-                            stop_probe = Some((cap.id, tokio::spawn(async move {
-                                tokio::time::timeout(Duration::from_millis(500), audio.transcribe_system_asr(&pcm))
-                                    .await.ok().and_then(Result::ok)
-                            })));
-                        }
-                        if stop_probe.as_ref().is_some_and(|(_, task)| task.is_finished()) {
-                            let (id, finished) = stop_probe.take().unwrap();
-                            if let Some(text) = finished.await.ok().flatten().filter(|_| id == cap.id && one_shot) {
-                                let wakes = cfg.effective_wake_words();
-                                if let Some(stop) = motion_stop_command(&text, &wakes) {
-                                    if st.voiceprint.allows_unverified_fast_stop()
-                                        && (motion || crate::core::BeniCore::is_partial_emergency_stop(stop)) {
-                                        if let Ok(data) = st.core.handle_voice_utterance(stop, "child-mic", ClientRole::ChildSurface).await {
-                                            cap.fast_stopped = true;
-                                            crate::http_api::spawn_cancel_dsh_mailbox(st.dsh.clone());
-                                            let _ = out.send(json!({"type":"result","action":"fast_stop",
-                                                "ok":true,"utter_id":cap.id,"transcript":text,"data":data,
-                                                "streaming":true,"dsh_dispatched":false})).await;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let silence_limit_ms = if one_shot { cfg.vad_silence_ms as usize } else if cap.spoken.is_some() {
+                        let silence_limit_ms = if cap.spoken.is_some() {
                             (cfg.vad_silence_ms as usize).max(650)
                         } else if neural_vad.is_some() {
                             // Compensate for Silero's internal 200 ms holdover so endpointing stays crisp
@@ -1691,7 +1437,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                         } else {
                             cfg.vad_silence_ms as usize
                         };
-                        if capture_ended(cap.quiet, silence_limit_ms, cap.blocks, one_shot) {
+                        if cap.quiet * 10 >= silence_limit_ms || cap.blocks >= 1400 {
                             let mut finished_stream = active_stream.take();
                             let already_fast_stopped = finished_stream
                                 .as_ref()
@@ -1705,7 +1451,6 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                             let is_idle_standby = is_wake_mode
                                 && !awake_now
                                 && !motion
-                                && !cap.overlapped_reply
                                 && !recent
                                 && cap.spoken.is_none();
                             let standby_verify =
@@ -1714,8 +1459,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 && is_idle_standby
                                 && !has_sys_asr
                                 && kws_stream.is_some();
-                            let oversized = one_shot && cap.blocks >= MAX_ONE_SHOT_BLOCKS;
-                            let should_dispatch = !cap.fast_stopped && !oversized && (one_shot || !standby_kws_drop)
+                            let should_dispatch = !standby_kws_drop
                                 && !already_fast_stopped
                                 && (cap.blocks >= 20
                                     || kws_hit.is_some()
@@ -1726,8 +1470,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                     "event": "speech_end",
                                     "utter_id": cap.id,
                                     "discarded": !should_dispatch,
-                                    "kws_rejected": !one_shot && standby_kws_drop,
-                                    "oversized": oversized,
+                                    "kws_rejected": standby_kws_drop,
                                     "standby_verify": standby_verify
                                 }))
                                 .await;
@@ -1738,7 +1481,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                             .blocks
                                             .saturating_sub(hit_block)
                                             .saturating_sub(cap.quiet);
-                                        if trailing_voiced < if one_shot { 3 } else { 20 } {
+                                        if trailing_voiced < 20 {
                                             // User said wake word only -> 0 cloud ASR local wake!
                                             (Some(kw), true)
                                         } else {
@@ -1755,18 +1498,8 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                     }
                                     None => (None, None, None),
                                 };
-                                if one_shot {
-                                    // Drop trailing silence except a 100 ms ASR tail. Short-name
-                                    // verification and local ASR must see the utterance duration.
-                                    let trim = cap.quiet.saturating_sub(10) * B;
-                                    cap.samples.truncate(cap.samples.len().saturating_sub(trim));
-                                }
                                 let job = Utterance {
-                                    local_spotter: kws_stream.is_some(),
-                                    stop_candidate: cap.stop_candidate,
-                                    needs_stop_check: stop_stream.is_none() && (cap.overlapped_reply || motion),
                                     samples: std::mem::take(&mut cap.samples),
-                                    overlapped_reply: cap.overlapped_reply,
                                     spoken: cap.spoken.take(),
                                     via_aec: cap.via_aec,
                                     id: cap.id,
@@ -1794,10 +1527,6 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                                 s.abort();
                             }
                             cap.clear();
-                            if one_shot {
-                                if let Some(ks) = &mut kws_stream { ks.reset(); }
-                                if let Some(ss) = &mut stop_stream { ss.reset(); }
-                            }
                             if !l1 && mode != "shadow" {
                                 a.rearm_barge();
                             }
@@ -1827,35 +1556,6 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn one_shot_endpoint_waits_for_two_seconds_after_the_last_voice() {
-        let mut quiet = 0;
-        for block in 0..900 {
-            let voice = block == 0 || block % 150 == 0;
-            quiet = if voice { 0 } else { quiet + 1 };
-            assert!(!capture_ended(quiet, 2000, 4000 + block, true));
-        }
-        assert!(!capture_ended(199, 2000, 8000, true));
-        assert!(capture_ended(200, 2000, 8001, true));
-        assert!(capture_ended(0, 500, 1400, false));
-        assert_eq!(english_wake_candidate("Many, what time is it?"), Some(", what time is it?"));
-        assert_eq!(english_wake_candidate("How many colors?"), None);
-        assert_eq!(english_wake_candidate("Mom, can you help?"), None);
-    }
-
-    #[test]
-    fn bilingual_standby_keeps_local_stops_and_side_conversations_off_cloud() {
-        let wakes = vec!["Beni".to_owned(), "班尼".to_owned()];
-        for text in ["", "Beni", "班尼", "she aw shung chi", "给我讲个笑话"] {
-            assert!(permits_bilingual_recognition(text, "Beni", &wakes), "{text}");
-        }
-        for text in ["stop talking", "Beni, stop", "Beni was charging", "I told Beni to come here",
-            "Mom, can you help?", "Beni, Mom, can you help?", "妈妈，帮我一下", "班尼昨天没电了",
-            "Did you hear Beni?", "I met Beni", "Did you ever meet Beni yesterday?"] {
-            assert!(!permits_bilingual_recognition(text, "Beni", &wakes), "{text}");
-        }
-    }
-
     #[test]
     fn standby_verifier_requires_short_name_evidence() {
         for s in ["安妮。", "Any", "嗨，丹迪。"] {
@@ -1903,24 +1603,17 @@ mod tests {
     #[test]
     fn mid_utterance_fast_stop_fires_on_crisp_stops_and_resists_long_flickers() {
         let mut streak = 0u8;
-        assert!(!is_mid_utterance_fast_stop("嘿，班尼", false, &mut streak));
+        assert!(!is_mid_utterance_fast_stop("嘿，班尼", &mut streak));
         assert_eq!(streak, 0);
         // Crisp urgent stop fires immediately
-        assert!(is_mid_utterance_fast_stop("急停！", false, &mut streak));
-        assert!(is_mid_utterance_fast_stop("emergency stop", false, &mut streak));
-        for fragment in ["stop", "stopwatch", "stop talking", "停", "停下", "停车场"] {
-            assert!(!is_mid_utterance_fast_stop(fragment, false, &mut streak), "{fragment}");
-        }
-        assert!(is_mid_utterance_fast_stop("Stop!", true, &mut streak));
-        assert!(is_mid_utterance_fast_stop("停下！", true, &mut streak));
-        assert!(!is_mid_utterance_fast_stop("stopwatch", true, &mut streak));
+        assert!(is_mid_utterance_fast_stop("停下！", &mut streak));
         // Longer sentence containing stop word requires 2 consecutive matching deltas
         let mut streak2 = 0u8;
-        assert!(!is_mid_utterance_fast_stop("班尼前面有桌子快停下", false, &mut streak2));
+        assert!(!is_mid_utterance_fast_stop("班尼前面有桌子快停下", &mut streak2));
         assert_eq!(streak2, 1);
-        assert!(is_mid_utterance_fast_stop("班尼前面有桌子快停下吧", false, &mut streak2));
+        assert!(is_mid_utterance_fast_stop("班尼前面有桌子快停下吧", &mut streak2));
         // Resets if next delta is not a stop
-        assert!(!is_mid_utterance_fast_stop("前面有桌子", false, &mut streak2));
+        assert!(!is_mid_utterance_fast_stop("前面有桌子", &mut streak2));
         assert_eq!(streak2, 0);
     }
 

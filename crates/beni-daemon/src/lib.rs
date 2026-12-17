@@ -13,6 +13,5 @@ pub mod ros2;
 pub mod tx_scheduler;
 pub mod uds_server;
 pub mod video;
-mod voice_receipts;
 pub mod voice_ws;
 pub mod voiceprint;

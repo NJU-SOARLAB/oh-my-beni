@@ -873,15 +873,6 @@ export interface MailboxPromptAck {
   droppedExpired?: number;
 }
 
-export function ignoredVoiceRecordingMessage(action?: string): string | undefined {
-  if (action === "ignored_while_speaking") {
-    return t("Beni 还在说话。请等播报结束后再说。", "Beni is still speaking. Try again after playback.");
-  }
-  if (action?.startsWith("ignored_")) {
-    return t("这段录音未作为指令发送给 Beni。", "This recording was filtered before reaching Beni.");
-  }
-}
-
 export interface VoiceAudioUploadResult {
   ok: boolean;
   action?:
@@ -889,7 +880,6 @@ export interface VoiceAudioUploadResult {
     | "stopped_speaking"
     | "ignored_no_wake"
     | "ignored_echo"
-    | "ignored_while_speaking"
     | "ignored_noise"
     | "ignored_backchannel"
     | "ignored_side_chat"
@@ -922,7 +912,6 @@ export async function uploadVoiceAudio(
     role?: UiRole;
     mode?: WakeMode;
     awake?: boolean;
-    overlappedReply?: boolean;
     contentType?: string;
   } = {},
 ): Promise<VoiceAudioUploadResult> {
@@ -934,7 +923,6 @@ export async function uploadVoiceAudio(
   if (options.dispatchToDsh) params.set("dispatch", "dsh");
   if (options.mode) params.set("mode", options.mode);
   if (options.awake !== undefined) params.set("awake", options.awake ? "true" : "false");
-  if (options.overlappedReply) params.set("overlapped_reply", "true");
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (tz) params.set("tz", tz);

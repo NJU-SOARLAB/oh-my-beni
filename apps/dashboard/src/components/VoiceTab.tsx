@@ -3,7 +3,6 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { createPortal } from "react-dom";
 import {
   apiRequest,
-  ignoredVoiceRecordingMessage,
   HEIGHT_CROUCH,
   HEIGHT_STAND,
   type DashboardSnapshot,
@@ -1259,7 +1258,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     }
   };
 
-  const sendUtterance = async (text: string, fromMicrophone = false) => {
+  const sendUtterance = async (text: string) => {
     const clean = text.trim();
     if (!clean || sendingUtterance) return;
     setSendingUtterance(true);
@@ -1273,14 +1272,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       const res = await apiRequest<{ data: { action: string } }>("/api/voice/utterance", {
         method: "POST",
         role,
-        body: { text: clean, speaker: "child", role: "child-surface", tz, ...(fromMicrophone && { from_microphone: true }) },
+        body: { text: clean, speaker: "child", role: "child-surface", tz },
       });
       setChildInput("");
-      const ignoredMessage = ignoredVoiceRecordingMessage(res.data.action);
-      if (ignoredMessage && (fromMicrophone || res.data.action === "ignored_while_speaking")) {
-        notify(ignoredMessage);
-        return;
-      }
       notify(
         res.data.action === "fast_stop"
           ? t("触发本地语音快停（<10 ms），机器人已进入 PAUSED", "Local voice stop triggered (<10 ms). Beni is now PAUSED.")
@@ -1314,7 +1308,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     rec.continuous = false;
     rec.onresult = (ev) => {
       const transcript = ev.results?.[0]?.[0]?.transcript;
-      if (transcript) void sendUtterance(transcript, true);
+      if (transcript) void sendUtterance(transcript);
     };
     rec.onerror = (ev) => {
       notify(fmt("麦克风识别错误: {0}", "Microphone recognition error: {0}", ev.error));

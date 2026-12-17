@@ -33,7 +33,6 @@
   <a href="README.zh.md">简体中文</a> &nbsp;·&nbsp;
   <a href="https://github.com/NJU-SOARLAB/oh-my-beni/releases/latest"><b>Download Release (macOS v0.1.1)</b></a> &nbsp;·&nbsp;
   <a href="#2-build-by-your-own-iphone--ipad--macos--android">Build by Your Own</a> &nbsp;·&nbsp;
-  <a href="#voice-chat-in-english-and-chinese">English / Chinese voice</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/">Project Website</a> &nbsp;·&nbsp;
   <a href="https://www.soar-lab.org/oh-my-beni/docs/en/">Docs</a>
 </p>
@@ -125,40 +124,6 @@ cargo build --release -p beni-daemon
 # Run full verification suite
 TMPDIR=/tmp make verify
 ```
-
----
-
-## Voice chat in English and Chinese
-
-Use a build from this source tree for these features. The **v0.1.1** download predates them.
-
-**Set the default language.** Next to the microphone in the top bar, select **EN** for English or **CN** for Chinese. The dashboard saves your choice and reloads. This sets the interface and typed chat language.
-
-**Switch spoken languages.** With a recognizer that understands both languages, just ask the next question in English or Mandarin. Beni checks each transcript and replies in English for English requests, otherwise in Mandarin. You can keep the dashboard in either language.
-
-| Say | Expected spoken reply |
-| --- | --- |
-| “Beni, what time is it?” | English |
-| “班尼，现在几点了？” | Mandarin |
-
-- **Wrong transcript?** Local recognition on Mac and iPhone follows **CN / EN**. Select the language you speak and install its speech resources. To alternate languages without changing the dashboard, select a bilingual recognizer under **Settings → Hands-free and wake words**.
-- **Want to check the reply language?** Try “Beni, battery level?” followed by “班尼，还有多少电？” A number alone, such as “42”, defaults to Mandarin.
-
-### Set up the microphone and speaker
-
-1. In **Settings → Hands-free and wake words**, choose **Wake word (recommended) → Listen for one command**, set the pause to **2000 ms**, and select **Save hands-free settings**. Turn on hands-free listening. Say the wake word before each request. Two seconds of silence end the recording. Push-to-talk skips the wake word.
-2. In **Settings → Speech synthesis and voices**, turn on **Play through Beni’s speaker**. To use DeepSeek for both languages, select **DeepSeek**, configure its API key, choose a voice and click **Preview**. The short acknowledgments use a local voice and may sound different.
-3. Beni checks who you’re addressing and can say “I got it” or “收到” while waiting for the model. Ordinary speech during playback is ignored. Click **Interrupt** to stop a reply. Full-duplex listening can also recognize “Stop talking” or “别说了” when spoken stops are enabled. Without a local stop detector, Beni may send a clip to the selected recognizer to check for a stop while speaking or moving.
-
-### Choose ChatGPT or DeepSeek
-
-On the computer running the daemon and its managed DeepSeek Harness (DSH), open the local dashboard URL printed by the daemon and use the **Debug** role. Go to **Settings → Agent and models → ChatGPT account → Sign in with ChatGPT**. Complete sign-in in the browser, wait for **Signed in** on the dashboard, select an available model and click **Use GPT**.
-
-**Use GPT** applies the model to text and voice and switches the voice filter to local rules. OpenAI receives conversation context and spoken command transcripts. To switch text and voice back to DeepSeek, choose a configured DeepSeek model in the Agent console’s model picker. Switching back to DeepSeek keeps the current filter. Selecting a ChatGPT model for text and voice in the picker also switches the filter to local rules.
-
-Speech recognition and synthesis are separate from the chat model. You can use DeepSeek speech with ChatGPT. On supported Macs, **Use local speech** selects on-device recognition and synthesis.
-
-See the [quickstart](docs/site/en/guide/quickstart.md) for sign-in troubleshooting, model availability and speech setup.
 
 ---
 

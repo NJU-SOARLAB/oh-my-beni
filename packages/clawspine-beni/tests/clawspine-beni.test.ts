@@ -3,7 +3,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { consoleRequestId, VoiceReplyTurns } from "../src/voice-reply-language.js";
 import {
   applyAgent,
   applyConsoleBridge,
@@ -34,8 +33,6 @@ function makeTempSock(): string {
 
 function startMockUdsServer(sockPath: string, opts?: { rejectHello?: boolean }) {
   const spokenChunks: string[] = [];
-  const speechBegins: Record<string, unknown>[] = [];
-  const sayGoals: unknown[] = [];
   let paused = false;
   const sockets = new Set<net.Socket>();
 
@@ -103,14 +100,8 @@ function startMockUdsServer(sockPath: string, opts?: { rejectHello?: boolean }) 
           } else if (req.method === "attention") {
             reply = { id: req.id, ok: true, result: { ok: true } };
           } else if (req.method === "speech.begin") {
-            speechBegins.push(req.params);
             spokenChunks.length = 0;
             reply = { id: req.id, ok: true, result: { streamId: "sp-1" } };
-          } else if (req.method === "startGoal" && req.params.skill === "say") {
-            sayGoals.push(req.params.params);
-            reply = { id: req.id, ok: true, result: { id: "say-test" } };
-          } else if (req.method === "awaitGoal") {
-            reply = { id: req.id, ok: true, result: { id: "say-test", status: "succeeded" } };
           } else if (req.method === "speech.push") {
             spokenChunks.push(String(req.params.textDelta ?? ""));
             reply = { id: req.id, ok: true, result: { ok: true } };
@@ -127,15 +118,11 @@ function startMockUdsServer(sockPath: string, opts?: { rejectHello?: boolean }) 
   });
 
   return new Promise<{
-    speechBegins: Record<string, unknown>[];
-    sayGoals: unknown[];
     close: () => Promise<void>;
     pushEvent: (ev: BodyEvent) => void;
   }>((resolve) => {
     server.listen(sockPath, () => {
       resolve({
-        speechBegins,
-        sayGoals,
         pushEvent(ev) {
           const line = JSON.stringify({ event: ev }) + "\n";
           for (const s of sockets) s.write(line);
@@ -365,7 +352,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
 
     const services = new Map<string, unknown>();
     const fetchRoutes = new Map<string, DshExactFetchRoute>();
-    const registeredTools: Array<{ name: string; execute: (args: unknown, context?: unknown) => Promise<unknown> }> = [];
+    const registeredTools: Array<{ name: string; execute: (args: unknown) => Promise<unknown> }> = [];
     const promptSections: Array<{ name: string; text: string | ((ctx: unknown) => string) }> = [];
     const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>();
     const effectCleanups: Array<() => void | Promise<void>> = [];
@@ -429,7 +416,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       },
     };
 
-    applyHost(ctx, { udsPath: sock, autoReconnect: false, daemonHttpUrl: "test://offline" });
+    applyHost(ctx, { udsPath: sock, autoReconnect: false });
     await new Promise((r) => setTimeout(r, 80));
 
     expect(services.has("beniHost")).toBe(true);
@@ -504,41 +491,12 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
     };
     for (const fn of listeners.get("agent/created") ?? []) fn({ agent: fakeAgent });
 
-    // The same agent receives English/Chinese mic input then a typed turn. Enqueued future
-    // input and runtime context have no effect on the language of the current model step.
-    const fire = (event: string, payload: Record<string, unknown>) => {
-      for (const fn of listeners.get(event) ?? []) fn({ agent: fakeAgent, ...payload });
-    };
-    for (const [index, selected] of (["en", "zh", undefined] as const).entries()) {
-      const turn = index + 1;
-      const source = index === 1
-        ? { kind: "beni-child-utterance", replyLanguage: selected }
-        : { kind: "user", rpcId: consoleRequestId("test", selected ? "voice" : "typed", selected) };
-      fire("agent/inbox/claimed", { turn, message: { source } });
-      fire("agent/inbox/inserted", { message: { source: { kind: "user", rpcId: "queued-typed" } } });
-      fire("agent/inbox/claimed", { turn, message: { source: { kind: "runtime-context" } } });
-      const fetchLanguage = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: { language: "zh" } }));
-      try {
-        const prompt = await assemble({}, { agent: fakeAgent }, async () => ({ sections: [] })) as {
-          sections: Array<{ name: string; text: string }>;
-        };
-        expect(prompt.sections.find((s) => s.name === "ohmybeni:conversation-language")?.text)
-          .toContain(selected === "en" ? "English" : "Mandarin Chinese");
-        expect(fetchLanguage).toHaveBeenCalledTimes(selected ? 0 : 1);
-      } finally {
-        fetchLanguage.mockRestore();
-      }
-      const sayTool = registeredTools.find((tool) => tool.name === "beni_say")!;
-      await sayTool.execute({ text: "Announcement" }, { agent: fakeAgent, toolStep: {} });
-      expect(srv.sayGoals.at(-1)).toEqual({ text: "Announcement", ...(selected && { replyLanguage: selected }) });
-      await sayTool.execute({ text: "Diagnostic" }, { agent: fakeAgent });
-      expect(srv.sayGoals.at(-1)).toEqual({ text: "Diagnostic" });
-      fire("agent/assistant-stream", { frame: { type: "chunk", turn, chunk: { type: "text-delta", text: "Reply." } } });
-      fire("agent/assistant-stream", { frame: { type: "end", turn } });
-      fire("agent/status", { status: "idle" });
-      await vi.waitFor(() => expect(srv.speechBegins).toHaveLength(turn));
-      expect(srv.speechBegins[index]).toEqual({ turnId: String(turn), ...(selected && { replyLanguage: selected }) });
+    // Stream assistant text delta -> triggers speech.begin/push/end on mock UDS daemon
+    for (const fn of listeners.get("agent/assistant-stream") ?? []) {
+      fn({ agent: fakeAgent, frame: { type: "chunk", turn: 1, chunk: { type: "text-delta", text: "你好呀！" } } });
+      fn({ agent: fakeAgent, frame: { type: "end", turn: 1 } });
     }
+    await new Promise((r) => setTimeout(r, 60));
 
     // Fast-stop regex via `agent/inbox/inserted`
     for (const fn of listeners.get("agent/inbox/inserted") ?? []) {
@@ -1159,7 +1117,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
   });
 
   it("ConsoleBridge HTTP routes wire UtteranceMailbox (/prompt, /mailbox, /mailbox/config, /state, /cancel)", async () => {
-    const sentPrompts: Array<{ text: string; mode: string; requestId: string }> = [];
+    const sentPrompts: Array<{ text: string; mode: string }> = [];
     let cancelCalls = 0;
     let pushFrame: ((frame: { type: string; event?: Record<string, unknown> }) => void) | null = null;
     let seq = 1;
@@ -1171,7 +1129,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       },
       async prompt(input: Record<string, unknown>) {
         const content = (input.content as Array<{ text?: string }>) ?? [];
-        sentPrompts.push({ text: content[0]?.text ?? "", mode: String(input.mode ?? ""), requestId: String(input.requestId) });
+        sentPrompts.push({ text: content[0]?.text ?? "", mode: String(input.mode ?? "") });
         return { ok: true };
       },
       cancel() {
@@ -1276,14 +1234,11 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       const p1 = await fetch(`${consoleUrl}/prompt`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ text: "往前走一米", requestId: "ohmybeni:mic:en:spoof", replyLanguage: "en" }),
+        body: JSON.stringify({ text: "往前走一米" }),
       });
       expect(p1.status).toBe(200);
       expect(sentPrompts).toHaveLength(1);
       expect(sentPrompts[0].text).toBe("往前走一米");
-      const admitted = new VoiceReplyTurns();
-      admitted.claim("s", 1, { kind: "user", rpcId: sentPrompts[0].requestId });
-      expect(admitted.language("s")).toBeUndefined();
 
       // Simulate DSH turn/start + user/assistant events
       pushFrame?.({ type: "event", event: { seq: seq++, type: "turn/start", data: { turn: 1 } } });
@@ -1301,7 +1256,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       const v1 = await fetch(`${consoleUrl}/prompt`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ text: "向左转一点", speaker: "爸爸", source: "voice", replyLanguage: "en" }),
+        body: JSON.stringify({ text: "向左转一点", speaker: "爸爸", source: "voice" }),
       });
       const v1Json = (await v1.json()) as { queued: boolean; pendingCount: number };
       expect(v1Json.queued).toBe(true);
@@ -1310,7 +1265,7 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       const v2 = await fetch(`${consoleUrl}/prompt`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ text: "算了别转了，直接坐下", speaker: "爸爸", tone: "催促", source: "voice", replyLanguage: "zh" }),
+        body: JSON.stringify({ text: "算了别转了，直接坐下", speaker: "爸爸", tone: "催促", source: "voice" }),
       });
       const v2Json = (await v2.json()) as { queued: boolean; pendingCount: number; coalesced: boolean };
       expect(v2Json.queued).toBe(true);
@@ -1335,9 +1290,6 @@ describe("@ohmybeni/clawspine-beni RFC v2.1 gates", () => {
       expect(sentPrompts).toHaveLength(2);
       expect(sentPrompts[1].text).toContain("[[beni-coalesced:2]]");
       expect(sentPrompts[1].text).toContain("算了别转了，直接坐下");
-      expect(sentPrompts[1].text).not.toContain("ohmybeni:mic:");
-      admitted.claim("s", 2, { kind: "user", rpcId: sentPrompts[1].requestId });
-      expect(admitted.language("s", 2)).toBe("zh");
 
       // 5. POST /cancel clears buffered utterances too
       pushFrame?.({ type: "event", event: { seq: seq++, type: "turn/start", data: { turn: 2 } } });
