@@ -26,10 +26,12 @@ import {
   type UiRole,
 } from "../api";
 import { fmt, t } from "../i18n";
+import { BeniBadge } from "./AgentConsole";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { Icon, Segmented, StatusDot, type ColorMode, type Tone } from "./ui";
 
-type FeedFilter = "all" | "dialog" | "ticks" | "context";
+/** Which slice of the streaming Agent page is shown (lifted to `App` so the home console can deep-link). */
+export type StreamingView = "all" | "dialog" | "ticks" | "context";
 type SidecarVisual = "camera" | "twin";
 
 interface StreamingTabProps {
@@ -39,9 +41,10 @@ interface StreamingTabProps {
   colorMode: ColorMode;
   demoMode: boolean;
   sidecarOpen: boolean;
+  view: StreamingView;
+  onViewChange: (view: StreamingView) => void;
   onStreamingChange: (next: StreamingStatusSnapshot) => void;
   onOpenSettings: () => void;
-  onOpenAgent: () => void;
   notify: (msg: string) => void;
 }
 
@@ -165,6 +168,135 @@ function messageKindLabel(kind: string): { label: string; tone: Tone } {
       return { label: kind, tone: "neutral" };
   }
 }
+
+/**
+ * Model list + guarded config patching shared by the streaming Agent page and the home Agent console,
+ * so both surfaces tune the exact same streaming model, reasoning effort, and mode switch.
+ */
+function useStreamingConfigControls(
+  streaming: StreamingStatusSnapshot,
+  role: UiRole,
+  onStreamingChange: (next: StreamingStatusSnapshot) => void,
+  notify: (msg: string) => void,
+) {
+  const cfg = streaming.config;
+  const [models, setModels] = useState<StreamingModelOption[]>([]);
+  const [cfgBusy, setCfgBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getStreamingModels()
+      .then((list) => {
+        if (!cancelled) setModels(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const patchConfig = useCallback(
+    async (patch: Partial<StreamingConfig>): Promise<boolean> => {
+      setCfgBusy(true);
+      try {
+        onStreamingChange(await updateStreamingConfig(patch, role));
+        return true;
+      } catch (err) {
+        notify(
+          fmt(
+            "更新流式配置失败：{0}",
+            "Failed to update streaming config: {0}",
+            err instanceof Error ? err.message : String(err),
+          ),
+        );
+        return false;
+      } finally {
+        setCfgBusy(false);
+      }
+    },
+    [notify, onStreamingChange, role],
+  );
+
+  const modelValue = `${cfg.provider}::${cfg.model}`;
+  const modelOptions = useMemo(() => {
+    if (models.some((m) => `${m.provider}::${m.model}` === modelValue)) return models;
+    return [
+      { provider: cfg.provider, model: cfg.model, label: cfg.model, via: cfg.provider, available: true },
+      ...models,
+    ];
+  }, [cfg.model, cfg.provider, modelValue, models]);
+
+  return { cfgBusy, patchConfig, modelValue, modelOptions };
+}
+
+/** Streaming model + reasoning effort pickers (same controls on the Agent page and the home console). */
+const StreamingModelSelects: React.FC<{
+  cfg: StreamingConfig;
+  modelValue: string;
+  modelOptions: StreamingModelOption[];
+  disabled: boolean;
+  onPatch: (patch: Partial<StreamingConfig>) => void;
+}> = ({ cfg, modelValue, modelOptions, disabled, onPatch }) => (
+  <>
+    <select
+      className="ac-select st-model-select"
+      aria-label={t("流式模型", "Streaming model")}
+      value={modelValue}
+      disabled={disabled}
+      onChange={(e) => {
+        const [provider, model] = e.target.value.split("::");
+        if (provider && model) onPatch({ provider, model });
+      }}
+    >
+      {modelOptions.map((m) => {
+        const val = `${m.provider}::${m.model}`;
+        return (
+          <option key={val} value={val} disabled={!m.available && val !== modelValue}>
+            {m.label}
+            {!m.available ? ` (${t("未配置", "unavailable")})` : ""}
+          </option>
+        );
+      })}
+    </select>
+    <select
+      className="ac-select ac-select-narrow"
+      aria-label={t("思考深度", "Reasoning effort")}
+      value={cfg.reasoning_effort}
+      disabled={disabled}
+      title={t("推理思考深度（建议不思考以压低延迟）", "Reasoning effort (none recommended for lowest latency)")}
+      onChange={(e) => onPatch({ reasoning_effort: e.target.value as StreamingReasoningEffort })}
+    >
+      {EFFORT_OPTIONS.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  </>
+);
+
+/** "Streaming mode" identity + live phase, shown next to the Agent title wherever streaming replaces Agent. */
+const StreamingModeBadge: React.FC<{ streaming: StreamingStatusSnapshot }> = ({ streaming }) => {
+  const meta = phaseMeta(streaming.phase, streaming.stats.live_hz, streaming.config.enabled);
+  return (
+    <span
+      className="st-mode"
+      title={t(
+        "流式模式已接管 Agent：直接对话并持续监控上下文，原 Agent 已暂停",
+        "Streaming mode has taken over Agent: direct chat with continuous context monitoring. The regular Agent is paused.",
+      )}
+    >
+      <span className="st-mode-tag">
+        <Icon name="waveform" size={12} />
+        {t("流式模式", "Streaming mode")}
+      </span>
+      <span className={`st-mode-phase st-tone-${meta.tone}`}>
+        <StatusDot tone={meta.tone} />
+        <span className="st-mode-phase-text">{meta.label}</span>
+      </span>
+    </span>
+  );
+};
 
 const FrameLightbox: React.FC<{
   tick: StreamingTickRecord;
@@ -366,9 +498,10 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   colorMode,
   demoMode,
   sidecarOpen,
+  view: filter,
+  onViewChange: setFilter,
   onStreamingChange,
   onOpenSettings,
-  onOpenAgent,
   notify,
 }) => {
   const cfg = streaming.config;
@@ -379,12 +512,15 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const canControl = role === "debug" || role === "guardian";
   const robotConnected = Boolean(snap.body_state.link?.connected);
 
-  const [models, setModels] = useState<StreamingModelOption[]>([]);
-  const [filter, setFilter] = useState<FeedFilter>("all");
+  const { cfgBusy, patchConfig, modelValue, modelOptions } = useStreamingConfigControls(
+    streaming,
+    role,
+    onStreamingChange,
+    notify,
+  );
   const [visual, setVisual] = useState<SidecarVisual>(demoMode ? "twin" : "camera");
   const [inputText, setInputText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [cfgBusy, setCfgBusy] = useState(false);
   const [lightboxTick, setLightboxTick] = useState<StreamingTickRecord | null>(null);
   const [highlightedTickId, setHighlightedTickId] = useState<number | null>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
@@ -416,14 +552,9 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
     [notify],
   );
 
-  // Refresh status & model list once when opening the tab so cached ticks/frames are current.
+  // Refresh status once when opening the page so cached ticks/frames are current.
   useEffect(() => {
     let cancelled = false;
-    void getStreamingModels()
-      .then((list) => {
-        if (!cancelled) setModels(list);
-      })
-      .catch(() => {});
     void getStreamingStatus()
       .then((fresh) => {
         if (!cancelled) onStreamingChange(fresh);
@@ -478,28 +609,11 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
       ? clamp(streaming.lease.ramp_down_ms / cfg.lease_ttl_ms, 0, 1)
       : 0;
 
-  // Config updates
-  const patchConfig = useCallback(
-    async (patch: Partial<StreamingConfig>) => {
-      if (!canControl) return;
-      setCfgBusy(true);
-      try {
-        const next = await updateStreamingConfig(patch, role);
-        onStreamingChange(next);
-      } catch (err) {
-        notify(
-          fmt(
-            "更新流式配置失败：{0}",
-            "Failed to update streaming config: {0}",
-            err instanceof Error ? err.message : String(err),
-          ),
-        );
-      } finally {
-        setCfgBusy(false);
-      }
-    },
-    [canControl, notify, onStreamingChange, role],
-  );
+  const handleExitStreaming = async () => {
+    if (await patchConfig({ enabled: false })) {
+      notify(t("流式模式已关闭，已恢复普通 Agent", "Streaming mode is off. The regular Agent is back."));
+    }
+  };
 
   // Task actions
   const handleStart = async (mode: "continuous" | "once") => {
@@ -570,7 +684,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const handleStop = async () => {
     setBusy(true);
     try {
-      const next = await stopStreamingTask(t("用户在流式监控面板停止", "Stopped from streaming monitor"));
+      const next = await stopStreamingTask(t("用户在 Agent 流式页面停止", "Stopped from the streaming Agent page"));
       onStreamingChange(next);
     } catch (err) {
       notify(
@@ -747,22 +861,6 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const velocityNum = velocityRaw !== null && velocityRaw !== undefined ? Number(velocityRaw) : NaN;
   const mainFps = snap.video.main_fps;
 
-  const modelValue = `${cfg.provider}::${cfg.model}`;
-  const modelOptions = useMemo(() => {
-    const exists = models.some((m) => `${m.provider}::${m.model}` === modelValue);
-    if (exists) return models;
-    return [
-      {
-        provider: cfg.provider,
-        model: cfg.model,
-        label: cfg.model,
-        via: cfg.provider,
-        available: true,
-      },
-      ...models,
-    ];
-  }, [cfg.model, cfg.provider, modelValue, models]);
-
   const pMeta = phaseMeta(streaming.phase, stats.live_hz, cfg.enabled);
   const supersededTotal = stats.dropped_stale_req + stats.dropped_stale_epoch;
   const hasHistory =
@@ -797,54 +895,23 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
     <div className={`agent-page-layout ${sidecarOpen ? "with-sidecar" : ""}`}>
       <div className="agent-frame-pane">
         <section className="st-console" aria-label={t("流式视觉子环监控台", "Streaming vision loop monitor")}>
-          {/* Header */}
+          {/* Header: the Agent page itself, clearly marked as running in streaming mode */}
           <header className="st-head">
             <div className="st-head-left">
-              <StatusDot tone={pMeta.tone} />
-              <h2 className="st-title">{t("流式直连", "Streaming direct")}</h2>
-              <span className={`st-phase st-tone-${pMeta.tone} mono`}>{pMeta.label}</span>
+              <h2 className="st-title">Agent</h2>
+              <StreamingModeBadge streaming={streaming} />
             </div>
 
             <div className="st-head-tools">
-              <select
-                className="ac-select st-model-select"
-                aria-label={t("流式模型", "Streaming model")}
-                value={modelValue}
+              <StreamingModelSelects
+                cfg={cfg}
+                modelValue={modelValue}
+                modelOptions={modelOptions}
                 disabled={cfgBusy || !canControl}
-                onChange={(e) => {
-                  const [provider, model] = e.target.value.split("::");
-                  if (provider && model) void patchConfig({ provider, model });
-                }}
-              >
-                {modelOptions.map((m) => {
-                  const val = `${m.provider}::${m.model}`;
-                  return (
-                    <option key={val} value={val} disabled={!m.available && val !== modelValue}>
-                      {m.label}
-                      {!m.available ? ` (${t("未配置", "unavailable")})` : ""}
-                    </option>
-                  );
-                })}
-              </select>
+                onPatch={(patch) => void patchConfig(patch)}
+              />
 
-              <select
-                className="ac-select ac-select-narrow"
-                aria-label={t("思考深度", "Reasoning effort")}
-                value={cfg.reasoning_effort}
-                disabled={cfgBusy || !canControl}
-                title={t("推理思考深度（建议不思考以压低延迟）", "Reasoning effort (none recommended for lowest latency)")}
-                onChange={(e) =>
-                  void patchConfig({ reasoning_effort: e.target.value as StreamingReasoningEffort })
-                }
-              >
-                {EFFORT_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-
-              <Segmented<FeedFilter>
+              <Segmented<StreamingView>
                 compact
                 ariaLabel={t("视图切换", "View switch")}
                 value={filter}
@@ -857,49 +924,38 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 ]}
               />
 
-              <label className="st-switch-wrap" title={cfg.enabled ? t("关闭流式模式", "Disable streaming") : t("开启流式模式", "Enable streaming")}>
-                <span className="st-switch-text">{cfg.enabled ? t("已开", "On") : t("已关", "Off")}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={cfg.enabled}
-                  aria-label={t("切换流式模式", "Toggle streaming mode")}
-                  className={`mini-switch st-mini-switch ${cfg.enabled ? "on" : ""}`}
-                  disabled={cfgBusy || !canControl}
-                  onClick={() => void patchConfig({ enabled: !cfg.enabled })}
-                />
-              </label>
-
-              <button
-                type="button"
-                className="ac-head-btn"
-                disabled={busy || !hasHistory || !canControl}
-                onClick={() => void handleClear()}
-                title={t("清空历史帧与通信记录", "Clear tick and message history")}
-              >
-                <Icon name="refresh" size={13} />
-                <span className="st-btn-label">{t("清空", "Clear")}</span>
-              </button>
-              {!cfg.enabled && (
+              <div className="st-head-actions">
                 <button
                   type="button"
                   className="ac-head-btn"
-                  onClick={onOpenAgent}
-                  title={t("切换到 Agent 对话页", "Switch to Agent tab")}
+                  disabled={busy || !hasHistory || !canControl}
+                  onClick={() => void handleClear()}
+                  title={t("清空历史帧与通信记录", "Clear tick and message history")}
+                  aria-label={t("清空", "Clear")}
                 >
-                  <Icon name="sparkle" size={13} />
-                  <span className="st-btn-label">Agent</span>
+                  <Icon name="refresh" size={13} />
+                  <span className="st-btn-label">{t("清空", "Clear")}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                className="ac-head-btn"
-                onClick={onOpenSettings}
-                title={t("打开流式与 Agent 设置", "Open streaming and agent settings")}
-              >
-                <Icon name="settings" size={13} />
-                <span className="st-btn-label">{t("设置", "Settings")}</span>
-              </button>
+                <button
+                  type="button"
+                  className="ac-head-btn"
+                  onClick={onOpenSettings}
+                  title={t("打开流式与 Agent 设置", "Open streaming and agent settings")}
+                  aria-label={t("设置", "Settings")}
+                >
+                  <Icon name="settings" size={13} />
+                  <span className="st-btn-label">{t("设置", "Settings")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ac-head-btn st-exit-btn"
+                  disabled={cfgBusy || !canControl}
+                  onClick={() => void handleExitStreaming()}
+                  title={t("关闭流式模式，恢复普通 Agent", "Turn off streaming mode and return to the regular Agent")}
+                >
+                  {t("退出流式", "Exit streaming")}
+                </button>
+              </div>
             </div>
           </header>
 
@@ -1062,7 +1118,11 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 </div>
                 <span className="st-gantt-axis-note mono">
                   {t("窗口", "Window")} {(ganttWindow.span / 1000).toFixed(0)}s
-                  {ganttWindow.isLive ? ` · ${t("实时", "live")}` : ""}
+                  {ganttWindow.isLive
+                    ? ` · ${t("实时", "live")}`
+                    : isWatching
+                      ? ` · ${fmt("每 {0}s 观察一帧", "one frame every {0}s", ((cfg.watch_tick_ms ?? 2500) / 1000).toFixed(1))}`
+                      : ""}
                 </span>
               </div>
             </div>
@@ -1125,7 +1185,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
 
               <section className="st-ctx-section">
                 <div className="st-ctx-sec-head">
-                  <h3>DIALOG ({dialogEntries.length})</h3>
+                  <h3>{fmt("对话记忆 DIALOG（{0}）", "Dialog memory, DIALOG ({0})", dialogEntries.length)}</h3>
                 </div>
                 {dialogEntries.length === 0 ? (
                   <p className="muted text-sm">{t("暂无对话记录", "No dialog entries yet")}</p>
@@ -1146,7 +1206,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
 
               <section className="st-ctx-section">
                 <div className="st-ctx-sec-head">
-                  <h3>MEMORY ({memoryEntries.length})</h3>
+                  <h3>{fmt("场景记忆 MEMORY（{0}）", "Scene memory, MEMORY ({0})", memoryEntries.length)}</h3>
                 </div>
                 {memoryEntries.length === 0 ? (
                   <p className="muted text-sm">{t("暂无场景或事件记忆", "No memory entries yet")}</p>
@@ -1166,7 +1226,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
               {(ctxSnap?.recent_actions.length ?? 0) > 0 && (
                 <section className="st-ctx-section">
                   <div className="st-ctx-sec-head">
-                    <h3>PREV</h3>
+                    <h3>{t("最近动作 PREV", "Recent actions, PREV")}</h3>
                   </div>
                   <div className="st-ctx-pre mono">{ctxSnap!.recent_actions.join(" | ")}</div>
                 </section>
@@ -1206,7 +1266,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                       </div>
                     )}
                     <pre className="st-ctx-pre mono">
-                      {ctxSnap?.system_prompt || t("开启流式模式后加载", "Loaded when streaming is enabled")}
+                      {ctxSnap?.system_prompt || t("首帧触发后加载", "Loaded after the first frame")}
                     </pre>
                   </div>
                 </details>
@@ -1217,23 +1277,14 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
             <div className="st-feed" ref={feedRef} onScroll={handleFeedScroll} data-allow-scroll="true">
               {feedItems.length === 0 ? (
                 <div className="st-empty">
-                  <h3>{hasHistory ? t("当前过滤条件下无记录", "No entries match this filter") : t("尚无流式记录", "No streaming activity yet")}</h3>
+                  <h3>{hasHistory ? t("当前视图下暂无记录", "Nothing in this view yet") : t("流式模式已接管 Agent", "Streaming mode has taken over Agent")}</h3>
                   <p className="muted">
                     {hasHistory
-                      ? t("切换上方「全部」即可查看完整对话、帧流与状态记录。", "Switch back to All to inspect every turn and tick.")
-                      : t("开启流式后原 Agent 模式将自动禁用；直接语音对 Beni 说话或在下方输入消息，即可直接对话、下发任务并持续监控上下文。", "When enabled, the original Agent mode is paused. Speak to Beni or type below to chat directly while streaming continuously tracks context.")}
+                      ? t("切换到上方「全部」即可查看完整对话、帧流与状态记录。", "Switch to All above to see every turn, frame, and status entry.")
+                      : (cfg.continuous_watch ?? true)
+                        ? t("原 Agent 已暂停。直接对 Beni 说话，或在下方输入消息；Beni 会持续观察画面并记住上下文。", "The regular Agent is paused. Speak to Beni or type below. Beni keeps watching the camera and remembers context.")
+                        : t("原 Agent 已暂停。直接对 Beni 说话，或在下方输入消息即可对话与下达任务。", "The regular Agent is paused. Speak to Beni or type below to chat or give a goal.")}
                   </p>
-                  {!cfg.enabled && !hasHistory && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={cfgBusy || !canControl}
-                      onClick={() => void patchConfig({ enabled: true })}
-                    >
-                      <Icon name="play" size={14} />
-                      {t("开启流式模式", "Enable streaming mode")}
-                    </button>
-                  )}
                 </div>
               ) : (
                 feedItems.map((item) => {
@@ -1242,10 +1293,10 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                     const isUser = d.role === "user";
                     return (
                       <div key={item.key} className={`st-msg-row ${isUser ? "is-out" : "is-in"}`}>
-                        <div className={`st-msg-bubble ${isUser ? "is-out" : "is-in is-dialog"}`}>
+                        <div className={`st-msg-bubble ${isUser ? "is-out is-user" : "is-in is-dialog"}`}>
                           <div className="st-msg-meta">
                             <span className="st-msg-route">{d.speaker || actorLabel(d.role)}</span>
-                            <span className="muted">{d.source === "voice" ? t("语音", "Voice") : d.source === "ui" ? t("文本", "Text") : t("直连", "Direct")}</span>
+                            <span className="st-msg-source">{d.source === "voice" ? t("语音", "Voice") : d.source === "ui" ? t("文本", "Text") : t("直连", "Direct")}</span>
                             <span className="st-msg-time mono">{formatClockMs(d.ts_ms)}</span>
                           </div>
                           <div className="st-msg-text">{d.text}</div>
@@ -1449,92 +1500,70 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
             className="st-composer"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!cfg.enabled) return;
               void handleChat(false);
             }}
           >
-            {!cfg.enabled && isIdle ? (
-              <div className="st-composer-off">
-                <span className="muted text-sm">
-                  {t("流式模式当前已关闭。开启后将禁用原 Agent，支持直接对话与持续上下文监控。", "Streaming mode is off. Enable it to pause Agent and chat directly with live context monitoring.")}
-                </span>
+            <input
+              type="text"
+              className="st-composer-input"
+              value={inputText}
+              disabled={busy || !canControl}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={(e) => e.stopPropagation()}
+              placeholder={
+                streaming.phase === "asking"
+                  ? t("直接回复 Beni 的提问…", "Reply to Beni's question…")
+                  : hasGoal
+                    ? t("直接和 Beni 对话、补充引导，或点击替换目标…", "Chat, guide, or replace the active goal…")
+                    : t("直接和 Beni 对话，或下达任务（如：帮我找红杯子）…", "Chat directly with Beni, or give a goal…")
+              }
+            />
+            <button type="submit" className="ac-send" disabled={busy || !canControl || !inputText.trim()}>
+              <Icon name="send" size={13} />
+              {streaming.phase === "asking" ? t("回复", "Reply") : t("发送", "Send")}
+            </button>
+            {hasGoal ? (
+              <>
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={cfgBusy || !canControl}
-                  onClick={() => void patchConfig({ enabled: true })}
-                >
-                  {t("开启流式", "Enable")}
-                </button>
-              </div>
-            ) : (
-              <>
-                <input
-                  type="text"
-                  className="st-composer-input"
-                  value={inputText}
-                  disabled={busy || !canControl}
-                  onChange={(e) => setInputText(e.target.value)}
-                  placeholder={
-                    streaming.phase === "asking"
-                      ? t("直接回复 Beni 的提问…", "Reply to Beni's question…")
-                      : hasGoal
-                        ? t("直接和 Beni 对话、补充引导，或点击替换目标…", "Chat, guide, or replace the active goal…")
-                        : t("直接和 Beni 对话，或下达任务（如：帮我找红杯子）…", "Chat directly with Beni, or give a goal…")
-                  }
-                />
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-subtle btn-sm"
                   disabled={busy || !canControl || !inputText.trim()}
+                  onClick={() => void handleChat(true)}
                 >
-                  <Icon name="send" size={13} />
-                  {streaming.phase === "asking" ? t("回复", "Reply") : t("发送", "Send")}
+                  {t("替换目标", "Replace")}
                 </button>
-                {hasGoal ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-subtle btn-sm"
-                      disabled={busy || !canControl || !inputText.trim()}
-                      onClick={() => void handleChat(true)}
-                    >
-                      {t("替换目标", "Replace")}
-                    </button>
-                    {(streaming.phase === "yielded" || streaming.phase === "soft_paused") && (
-                      <button
-                        type="button"
-                        className="btn btn-subtle btn-sm"
-                        disabled={busy || !canControl}
-                        onClick={() => void handleResume()}
-                      >
-                        <Icon name="play" size={13} />
-                        {t("继续", "Resume")}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm st-btn-danger"
-                      disabled={busy}
-                      onClick={() => void handleStop()}
-                      title={t("停止当前运动并返回持续监控", "Stop motion and return to watching")}
-                    >
-                      <Icon name="stop" size={13} />
-                      {t("停止任务", "Stop")}
-                    </button>
-                  </>
-                ) : (
+                {(streaming.phase === "yielded" || streaming.phase === "soft_paused") && (
                   <button
                     type="button"
                     className="btn btn-subtle btn-sm"
                     disabled={busy || !canControl}
-                    onClick={() => void handleStart("once")}
-                    title={t("立即执行一帧观察", "Run one immediate observation")}
+                    onClick={() => void handleResume()}
                   >
-                    {t("单步观察", "Observe")}
+                    <Icon name="play" size={13} />
+                    {t("继续", "Resume")}
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="ac-send ac-stop"
+                  disabled={busy}
+                  onClick={() => void handleStop()}
+                  title={t("停止当前运动并返回持续监控", "Stop motion and return to watching")}
+                >
+                  <Icon name="stop" size={11} />
+                  {t("停止任务", "Stop")}
+                </button>
               </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                disabled={busy || !canControl}
+                onClick={() => void handleStart("once")}
+                title={t("立即执行一帧观察", "Run one immediate observation")}
+              >
+                {t("单步观察", "Observe")}
+              </button>
             )}
           </form>
         </section>
@@ -1581,7 +1610,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 </div>
               )
             ) : (
-              <Beni3DViewport snap={snap} colorMode={colorMode} height={220} onOpenSettings={onOpenSettings} />
+              <Beni3DViewport snap={snap} colorMode={colorMode} height={220} compact onOpenSettings={onOpenSettings} />
             )}
           </div>
 
@@ -1842,23 +1871,39 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   );
 };
 
-/** Compact embedded direct-chat console shown in VoiceTab when exclusive streaming mode is active. */
+/**
+ * The home page's Agent console while streaming mode is on: same header, message rhythm, and composer
+ * as `AgentConsole`, but talking straight to the streaming loop (the regular Agent is paused).
+ */
 export const StreamingDirectPane: React.FC<{
   streaming: StreamingStatusSnapshot;
   role: UiRole;
   compact?: boolean;
   onStreamingChange: (next: StreamingStatusSnapshot) => void;
-  onOpenMonitor?: () => void;
+  /** Open the full Agent page (already in streaming mode), optionally on a specific view. */
+  onOpenAgent?: (view?: StreamingView) => void;
+  onOpenSettings?: () => void;
   onCollapse?: () => void;
   notify: (msg: string) => void;
-}> = ({ streaming, role, compact, onStreamingChange, onOpenMonitor, onCollapse, notify }) => {
+}> = ({ streaming, role, compact, onStreamingChange, onOpenAgent, onOpenSettings, onCollapse, notify }) => {
+  const cfg = streaming.config;
+  const { cfgBusy, patchConfig, modelValue, modelOptions } = useStreamingConfigControls(
+    streaming,
+    role,
+    onStreamingChange,
+    notify,
+  );
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const composingRef = useRef(false);
   const logRef = useRef<HTMLDivElement | null>(null);
   const dialog = streaming.context?.dialog ?? [];
   const pending = streaming.context?.pending_user ?? [];
-  const meta = phaseMeta(streaming.phase, streaming.stats.live_hz, streaming.config.enabled);
-  const hasGoal = Boolean(streaming.goal && streaming.goal.trim()) && streaming.phase !== "idle" && streaming.phase !== "watching";
+  const meta = phaseMeta(streaming.phase, streaming.stats.live_hz, cfg.enabled);
+  const isWatching = streaming.phase === "watching";
+  const hasGoal = Boolean(streaming.goal && streaming.goal.trim()) && streaming.phase !== "idle" && !isWatching;
+  const watchOn = cfg.continuous_watch ?? true;
+  const watchSeconds = ((cfg.watch_tick_ms ?? 2500) / 1000).toFixed(1);
 
   useEffect(() => {
     const el = logRef.current;
@@ -1870,104 +1915,238 @@ export const StreamingDirectPane: React.FC<{
     if (!msg || busy) return;
     setBusy(true);
     try {
-      const next = await chatStreaming(msg, { role });
-      onStreamingChange(next);
+      onStreamingChange(await chatStreaming(msg, { role }));
       setText("");
     } catch (err) {
-      notify(String(err instanceof Error ? err.message : err));
+      notify(fmt("发送消息失败：{0}", "Failed to send message: {0}", err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
   };
 
+  const stopGoal = async () => {
+    setBusy(true);
+    try {
+      onStreamingChange(await stopStreamingTask(t("用户在主页 Agent 控制台停止任务", "Stopped from the home Agent console")));
+    } catch (err) {
+      notify(fmt("停止流式任务失败：{0}", "Failed to stop streaming task: {0}", err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const idleLine = isWatching
+    ? fmt(
+        "原 Agent 已暂停 · 持续监控中（已观察 {0} 帧）",
+        "Regular Agent paused · watching continuously ({0} frames seen)",
+        streaming.stats.ticks_completed,
+      )
+    : streaming.phase === "idle"
+      ? t("原 Agent 已暂停 · 待命中", "Regular Agent paused · standing by")
+      : `${t("原 Agent 已暂停", "Regular Agent paused")} · ${meta.label}`;
+
   return (
     <div className={`ac-root st-direct-root ${compact ? "is-compact" : ""}`}>
-      <div className="ac-head">
-        <StatusDot tone={meta.tone} />
-        <h2 className="ac-title">{t("流式直连", "Streaming direct")}</h2>
-        <span className={`st-phase st-tone-${meta.tone} mono`}>{meta.label}</span>
+      <header className="ac-head">
+        <h2 className="ac-title">{compact ? "Agent" : t("Agent 控制台", "Agent console")}</h2>
+        <StreamingModeBadge streaming={streaming} />
+
         <div className="ac-head-tools">
-          {onOpenMonitor && (
-            <button type="button" className="ac-head-btn" onClick={onOpenMonitor}>
-              <Icon name="waveform" size={13} />
-              <span className="ac-btn-label">{t("监控与上下文", "Monitor")}</span>
+          {!compact && onOpenAgent && (
+            <button
+              type="button"
+              className="ac-head-btn"
+              onClick={() => onOpenAgent("context")}
+              title={t("在 Agent 页面查看 Beni 当前掌握的完整上下文", "Inspect the full live context on the Agent page")}
+              aria-label={t("上下文", "Context")}
+            >
+              <Icon name="eye" size={13} />
+              <span className="ac-btn-label">{t("上下文", "Context")}</span>
+            </button>
+          )}
+          {!compact && onOpenAgent && (
+            <button
+              type="button"
+              className="ac-head-btn"
+              onClick={() => onOpenAgent()}
+              title={t("在 Agent 页面查看帧流、延迟与运动输出", "Open the Agent page with the frame timeline, latency, and motion output")}
+              aria-label={t("完整界面", "Full interface")}
+            >
+              <span className="ac-btn-label">{t("完整界面", "Full interface")}</span>
+              <Icon name="externalLink" size={13} />
             </button>
           )}
           {onCollapse && (
-            <button type="button" className="ac-icon-btn" onClick={onCollapse} aria-label={t("收起", "Collapse")}>
-              <Icon name="close" size={14} />
+            <button
+              type="button"
+              className="ac-head-btn ac-collapse-btn"
+              onClick={onCollapse}
+              title={t("关闭 Agent 浮窗", "Close agent overlay")}
+              aria-label={t("关闭 Agent 浮窗", "Close agent overlay")}
+            >
+              <Icon name="close" size={13} />
             </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {hasGoal && streaming.goal && (
-        <div className="st-banner">
-          <div className="st-banner-line">
-            <span className="st-banner-key">{t("目标", "Goal")}</span>
-            <span className="st-banner-val">{streaming.goal}</span>
-            <button
-              type="button"
-              className="st-copy-mini"
-              disabled={busy}
-              onClick={() => void stopStreamingTask(t("用户在主页停止任务", "Stopped")).then(onStreamingChange).catch(() => {})}
-            >
-              {t("停止", "Stop")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="st-feed st-direct-log" ref={logRef} data-allow-scroll="true">
-        {dialog.length === 0 ? (
-          <div className="st-empty">
-            <p className="muted">
-              {t("流式模式已接管（原 Agent 已禁用）。直接语音说话或在这里输入即可与 Beni 对话。", "Streaming mode is active (Agent disabled). Speak or type below to chat directly.")}
-            </p>
-          </div>
-        ) : (
-          dialog.map((d) => {
-            const isUser = d.role === "user";
-            return (
-              <div key={d.id} className={`st-msg-row ${isUser ? "is-out" : "is-in"}`}>
-                <div className={`st-msg-bubble ${isUser ? "is-out" : "is-in is-dialog"}`}>
-                  <div className="st-msg-meta">
-                    <span className="st-msg-route">{d.speaker || actorLabel(d.role)}</span>
-                    <span className="st-msg-time mono">{formatClockMs(d.ts_ms)}</span>
-                  </div>
-                  <div className="st-msg-text">{d.text}</div>
-                </div>
+      <div className="ac-body">
+        {(hasGoal || streaming.pending_question) && (
+          <div className={`st-banner st-goal-strip ${streaming.pending_question ? "is-warn" : ""}`}>
+            {hasGoal && streaming.goal && (
+              <div className="st-banner-line">
+                <span className="st-banner-key">
+                  {streaming.mode === "once" ? t("单步目标", "Single step") : t("当前目标", "Active goal")}
+                </span>
+                <span className="st-banner-val" title={streaming.goal}>
+                  {streaming.goal}
+                </span>
+                <button
+                  type="button"
+                  className="st-strip-stop"
+                  disabled={busy}
+                  onClick={() => void stopGoal()}
+                  title={t("停止当前运动并返回持续监控", "Stop motion and return to watching")}
+                >
+                  <Icon name="stop" size={10} />
+                  {t("停止", "Stop")}
+                </button>
               </div>
-            );
-          })
-        )}
-        {pending.length > 0 && (
-          <div className="st-msg-row is-in">
-            <div className="st-tick-note muted st-waiting">{t("Beni 正在结合画面思考回复…", "Thinking with live view…")}</div>
+            )}
+            {streaming.pending_question && (
+              <div className="st-banner-line">
+                <span className="st-banner-key">{t("待确认", "Question")}</span>
+                <span className="st-banner-val" title={streaming.pending_question}>
+                  {streaming.pending_question}
+                </span>
+              </div>
+            )}
           </div>
         )}
-      </div>
 
-      <form
-        className="st-composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send();
-        }}
-      >
-        <input
-          type="text"
-          className="st-composer-input"
-          value={text}
-          disabled={busy}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={t("直接和 Beni 对话或下达任务…", "Chat or give Beni a goal…")}
-        />
-        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !text.trim()}>
-          <Icon name="send" size={13} />
-          {t("发送", "Send")}
-        </button>
-      </form>
+        <div className="ac-log" ref={logRef} data-allow-scroll="true">
+          {dialog.length === 0 && pending.length === 0 ? (
+            <div className="ac-empty">
+              <BeniBadge />
+              <strong>{t("流式模式已接管，直接说话或输入即可对话", "Streaming mode is on. Speak or type to talk to Beni.")}</strong>
+              <span className="text-sm muted st-direct-status">{idleLine}</span>
+            </div>
+          ) : (
+            <>
+              {dialog.map((d) => {
+                const stamp = `${d.speaker || actorLabel(d.role)} · ${formatClockMs(d.ts_ms)}`;
+                if (d.role === "user") {
+                  return (
+                    <div key={d.id} className="ac-msg-user" title={stamp}>
+                      <div className="ac-bubble-user">{d.text}</div>
+                    </div>
+                  );
+                }
+                if (d.role !== "assistant") {
+                  return (
+                    <div key={d.id} className="ac-note st-direct-note" title={stamp}>
+                      {d.text}
+                    </div>
+                  );
+                }
+                return (
+                  <div key={d.id} className="ac-turn" title={stamp}>
+                    <div className="ac-say">
+                      <BeniBadge />
+                      <div className="ac-say-body">
+                        <div className="ac-assistant-text">{d.text}</div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {pending.length > 0 && (
+                <div className="ac-typing" aria-label={t("Beni 正在结合画面思考回复", "Beni is thinking with the live view")}>
+                  <BeniBadge />
+                  <span className="ac-typing-dots">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className={`ac-composer ${compact ? "is-compact" : ""}`}>
+          <div className="ac-inputbox">
+            <textarea
+              className="ac-input"
+              rows={compact ? 1 : 2}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              placeholder={
+                streaming.phase === "asking"
+                  ? t("直接回复 Beni 的提问…", "Reply to Beni's question…")
+                  : compact
+                    ? t("对 Beni 说话…", "Talk to Beni…")
+                    : t("对 Beni 说话或下达任务…", "Talk to Beni or give a goal…")
+              }
+            />
+            {compact && (
+              <button
+                type="button"
+                className="ac-send ac-send-inline"
+                disabled={busy || !text.trim()}
+                onClick={() => void send()}
+                aria-label={t("发送", "Send")}
+                title={t("发送", "Send")}
+              >
+                <Icon name="send" size={12} />
+              </button>
+            )}
+          </div>
+
+          {!compact && (
+            <div className="ac-toolbar">
+              <StreamingModelSelects
+                cfg={cfg}
+                modelValue={modelValue}
+                modelOptions={modelOptions}
+                disabled={cfgBusy}
+                onPatch={(patch) => void patchConfig(patch)}
+              />
+              <button
+                type="button"
+                className="st-watch-readout"
+                disabled={!onOpenSettings}
+                onClick={onOpenSettings}
+                title={t("持续上下文监控间隔，点击打开流式设置", "Continuous watch interval. Click to open streaming settings.")}
+              >
+                {watchOn
+                  ? fmt("持续监控 {0}s", "Watching every {0}s", watchSeconds)
+                  : t("持续监控已关", "Continuous watch off")}
+              </button>
+              <div className="ac-toolbar-end">
+                <button type="button" className="ac-send" disabled={busy || !text.trim()} onClick={() => void send()}>
+                  <Icon name="send" size={13} />
+                  {streaming.phase === "asking" ? t("回复", "Reply") : t("发送", "Send")}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

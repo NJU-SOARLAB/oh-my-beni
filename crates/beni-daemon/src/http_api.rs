@@ -203,8 +203,7 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
         .with_state(state);
 
     let router = if let Some(dir) = static_dir.filter(|d| d.exists()) {
-        let index = dir.join("index.html");
-        api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+        api.fallback_service(static_site_router(dir))
     } else {
         api
     };
@@ -215,6 +214,62 @@ pub fn build_router(state: Arc<AppState>, static_dir: Option<PathBuf>) -> Router
             .allow_methods(Any)
             .allow_headers(Any),
     )
+}
+
+/// HTML shell (`/`, `index.html`, SPA fallback): never stored, so a rebuilt dashboard is picked up
+/// on the very next load instead of being served from a heuristically cached copy.
+const CACHE_CONTROL_HTML: &str = "no-store, no-cache, must-revalidate";
+/// Content-hashed Vite bundles under `/assets/`: the file name changes whenever the content does.
+const CACHE_CONTROL_HASHED_ASSET: &str = "public, max-age=31536000, immutable";
+/// Other un-hashed static files (icons, models, fonts): cacheable, but revalidated on every use.
+const CACHE_CONTROL_REVALIDATE: &str = "no-cache";
+
+/// Dashboard static files + SPA fallback with explicit caching rules.
+///
+/// Without an explicit `Cache-Control`, browsers and `WKWebView` apply heuristic freshness to
+/// `index.html` and keep serving the previous build (old JS/CSS bundle names) after an app upgrade.
+fn static_site_router(dir: PathBuf) -> Router {
+    let index = dir.join("index.html");
+    Router::new()
+        .fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+        .layer(axum::middleware::from_fn(static_cache_headers))
+}
+
+async fn static_cache_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let mut res = next.run(req).await;
+    let content_type = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    if let Some(value) = static_cache_control(&path, res.status(), content_type.as_deref()) {
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static(value));
+    }
+    res
+}
+
+/// Pick the `Cache-Control` value for one static response (`None` leaves errors untouched).
+fn static_cache_control(path: &str, status: StatusCode, content_type: Option<&str>) -> Option<&'static str> {
+    if !(status.is_success() || status == StatusCode::NOT_MODIFIED) {
+        return None;
+    }
+    // A `304` carries no `Content-Type`, so fall back to the request path: `/`, `*.html`, and
+    // extension-less SPA routes all resolve to the HTML shell.
+    let last_segment = path.rsplit('/').next().unwrap_or("");
+    let is_html = match content_type {
+        Some(ct) => ct.trim_start().to_ascii_lowercase().starts_with("text/html"),
+        None => last_segment.is_empty() || last_segment.ends_with(".html") || !last_segment.contains('.'),
+    };
+    if is_html {
+        // Also covers a stale `/assets/<old-hash>.js` request answered by the SPA fallback.
+        Some(CACHE_CONTROL_HTML)
+    } else if path.starts_with("/assets/") {
+        Some(CACHE_CONTROL_HASHED_ASSET)
+    } else {
+        Some(CACHE_CONTROL_REVALIDATE)
+    }
 }
 
 pub(crate) async fn resolve_role(headers: &HeaderMap, core: &BeniCore) -> Result<ClientRole, (StatusCode, Json<Value>)> {
@@ -3283,7 +3338,7 @@ async fn proxy_dsh_console(
             StatusCode::CONFLICT,
             Json(json!({
                 "ok": false,
-                "error": "流式模式已开启，原 Agent 模式已禁用；请直接与机器人对话或在「流式」页发送消息。"
+                "error": "流式模式已开启，原 Agent 模式已禁用；请直接与机器人对话，或在已切换为流式模式的 Agent 页面发送消息。"
             })),
         )
             .into_response();
@@ -4013,6 +4068,73 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod static_cache_tests {
+    use super::*;
+
+    #[test]
+    fn html_shell_is_never_cached_and_hashed_assets_are_immutable() {
+        let ok = StatusCode::OK;
+        let html = Some("text/html");
+        for path in ["/", "/index.html", "/some/spa/route", "/assets/index-0ld.js"] {
+            assert_eq!(static_cache_control(path, ok, html), Some(CACHE_CONTROL_HTML), "{path}");
+        }
+        assert_eq!(static_cache_control("/", ok, Some("Text/HTML; charset=utf-8")), Some(CACHE_CONTROL_HTML));
+        assert_eq!(
+            static_cache_control("/assets/index-a1b2c3.js", ok, Some("text/javascript")),
+            Some(CACHE_CONTROL_HASHED_ASSET)
+        );
+        assert_eq!(
+            static_cache_control("/assets/index-a1b2c3.css", ok, Some("text/css")),
+            Some(CACHE_CONTROL_HASHED_ASSET)
+        );
+        assert_eq!(static_cache_control("/favicon.svg", ok, Some("image/svg+xml")), Some(CACHE_CONTROL_REVALIDATE));
+        // Conditional revalidation of a pre-upgrade cache entry must rewrite its freshness too.
+        let not_modified = StatusCode::NOT_MODIFIED;
+        assert_eq!(static_cache_control("/", not_modified, None), Some(CACHE_CONTROL_HTML));
+        assert_eq!(static_cache_control("/index.html", not_modified, None), Some(CACHE_CONTROL_HTML));
+        assert_eq!(static_cache_control("/assets/a-1.js", not_modified, None), Some(CACHE_CONTROL_HASHED_ASSET));
+        assert_eq!(static_cache_control("/models/beni.glb", not_modified, None), Some(CACHE_CONTROL_REVALIDATE));
+        assert_eq!(static_cache_control("/", StatusCode::INTERNAL_SERVER_ERROR, html), None);
+    }
+
+    #[tokio::test]
+    async fn static_site_serves_cache_control_headers() {
+        let root = std::env::temp_dir().join(format!("beni-static-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("index.html"), "<!doctype html><title>beni</title>").unwrap();
+        std::fs::write(root.join("assets/index-a1b2c3.js"), "console.log(1)").unwrap();
+        std::fs::write(root.join("favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, static_site_router(root.clone())).await.unwrap();
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cache_control = |path: &'static str| {
+            let (client, base) = (client.clone(), base.clone());
+            async move {
+                let res = client.get(format!("{base}{path}")).send().await.unwrap();
+                assert!(res.status().is_success(), "{path}: {}", res.status());
+                res.headers()
+                    .get(header::CACHE_CONTROL)
+                    .map(|v| v.to_str().unwrap().to_owned())
+            }
+        };
+        for path in ["/", "/index.html", "/deep/spa/route", "/assets/index-0ld-hash.js"] {
+            assert_eq!(cache_control(path).await.as_deref(), Some(CACHE_CONTROL_HTML), "{path}");
+        }
+        assert_eq!(
+            cache_control("/assets/index-a1b2c3.js").await.as_deref(),
+            Some(CACHE_CONTROL_HASHED_ASSET)
+        );
+        assert_eq!(cache_control("/favicon.svg").await.as_deref(), Some(CACHE_CONTROL_REVALIDATE));
+        server.abort();
     }
 }
 

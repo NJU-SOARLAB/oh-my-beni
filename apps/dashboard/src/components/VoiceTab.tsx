@@ -24,7 +24,7 @@ import {
   useViewportProfile,
 } from "../platformBridge";
 import { AgentConsole } from "./AgentConsole";
-import { StreamingDirectPane } from "./StreamingTab";
+import { StreamingDirectPane, type StreamingView } from "./StreamingTab";
 import { Beni3DViewport } from "./Beni3DViewport";
 import { LedRing } from "./LedRing";
 import { LiveCameraView } from "./LiveCameraView";
@@ -56,7 +56,8 @@ interface VoiceTabProps {
   safetyBusy?: boolean;
   streaming?: StreamingStatusSnapshot | null;
   onStreamingChange?: (next: StreamingStatusSnapshot) => void;
-  onOpenStreaming?: () => void;
+  /** Open the Agent page while it is in streaming mode, optionally on a specific view. */
+  onOpenStreaming?: (view?: StreamingView) => void;
 }
 
 interface BrowserSpeechRecognition {
@@ -2030,7 +2031,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         role={role}
         compact={opts?.compact}
         onStreamingChange={onStreamingChange}
-        onOpenMonitor={onOpenStreaming}
+        onOpenAgent={onOpenStreaming}
+        onOpenSettings={onOpenDshSettings}
         onCollapse={opts?.onCollapse}
         notify={notify}
       />

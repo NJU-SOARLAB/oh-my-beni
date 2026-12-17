@@ -103,7 +103,7 @@ function prettyToolArgs(raw: string): string {
 }
 
 /** Compact Beni face badge that anchors every assistant utterance. */
-const BeniBadge: React.FC = () => (
+export const BeniBadge: React.FC = () => (
   <span className="ac-avatar" aria-hidden="true">
     <i />
     <i />

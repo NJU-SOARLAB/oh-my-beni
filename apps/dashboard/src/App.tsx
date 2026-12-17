@@ -36,8 +36,7 @@ import { DshTab, resolveSameSiteIframeUrl } from "./components/DshTab";
 import { TelemetryHmsTab } from "./components/TelemetryHmsTab";
 import { ExplorerTab } from "./components/ExplorerTab";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
-import { StreamingBar } from "./components/StreamingBar";
-import { StreamingTab } from "./components/StreamingTab";
+import { StreamingTab, type StreamingView } from "./components/StreamingTab";
 import { MicPickerPopoverButton } from "./components/MicDevicePicker";
 import { OnboardingWizard, shouldShowOnboarding } from "./components/OnboardingWizard";
 import {
@@ -50,13 +49,21 @@ import {
   type Tone,
 } from "./components/ui";
 
-type TabId = "voice" | "telemetry" | "dsh" | "streaming" | "explorer";
+type TabId = "voice" | "telemetry" | "dsh" | "explorer";
+
+/** Legacy hashes that now live inside another tab (`#streaming` became the Agent tab's streaming mode). */
+const LEGACY_TAB_HASH: Record<string, TabId> = { drive: "voice", streaming: "dsh" };
+
+function initialTabFromHash(): TabId {
+  const raw = window.location.hash.replace("#", "");
+  const id = (LEGACY_TAB_HASH[raw] ?? raw) as TabId;
+  return NAV_ITEMS.some((i) => i.id === id) ? id : "voice";
+}
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; mobileLabel: string; icon: IconName }> = [
   { id: "voice", label: t("互动与驾驶", "Drive & voice"), mobileLabel: t("互动驾驶", "Drive & voice"), icon: "joystick" },
   { id: "telemetry", label: t("遥测与健康", "Telemetry & health"), mobileLabel: t("遥测", "Telemetry"), icon: "activity" },
   { id: "dsh", label: "Agent", mobileLabel: "Agent", icon: "sparkle" },
-  { id: "streaming", label: t("流式", "Stream"), mobileLabel: t("流式", "Stream"), icon: "waveform" },
   { id: "explorer", label: t("协议实验室", "Protocol lab"), mobileLabel: t("协议", "Protocol"), icon: "compass" },
 ];
 
@@ -105,12 +112,7 @@ const LockGlyph: React.FC<{ open: boolean }> = ({ open }) => (
 export const App: React.FC = () => {
   const viewport = useViewportProfile();
   const [theme, setTheme] = useState<ColorMode>(loadInitialTheme);
-  const [tab, setTabState] = useState<TabId>(() => {
-    const raw = window.location.hash.replace("#", "");
-    if (raw === "drive") return "voice";
-    const h = raw as TabId;
-    return NAV_ITEMS.some((i) => i.id === h) ? h : "voice";
-  });
+  const [tab, setTabState] = useState<TabId>(initialTabFromHash);
   const [phonePane, setPhonePane] = useState<"drive" | "agent">("drive");
   const [role, setRole] = useState<UiRole>(() => initialRole(window.history));
   const [snap, setSnap] = useState<DashboardSnapshot | null>(null);
@@ -127,11 +129,13 @@ export const App: React.FC = () => {
   const [dshStatus, setDshStatus] = useState<DshStatusSnapshot | null>(null);
   const [ros2Status, setRos2Status] = useState<Ros2StatusSnapshot | null>(null);
   const [omni, setOmni] = useState<OmniPublicStatus | null>(null);
-  const [dshMounted, setDshMounted] = useState(() => window.location.hash === "#dsh");
+  const [streamingView, setStreamingView] = useState<StreamingView>("all");
+  const [dshMounted, setDshMounted] = useState(() => initialTabFromHash() === "dsh");
   const [dshSidecarOpen, setDshSidecarOpen] = useState(() => window.innerWidth >= 1200);
   const [activeConsoleSessionId, setActiveConsoleSessionId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastId = useRef(0);
+  const navRef = useRef<HTMLElement | null>(null);
   const roleRef = useRef(role);
   roleRef.current = role;
   const robotConnected = Boolean(snap?.body_state.link?.connected);
@@ -153,6 +157,11 @@ export const App: React.FC = () => {
     if (window.location.hash !== `#${id}`) window.history.replaceState(window.history.state, "", `#${id}`);
   }, []);
 
+  // Rewrite a legacy `#streaming` bookmark to the Agent tab it now lives in.
+  useEffect(() => {
+    if (window.location.hash === "#streaming") window.history.replaceState(window.history.state, "", "#dsh");
+  }, []);
+
   const openSettings = useCallback((section: SettingsSection = "robot") => {
     setSettingsSection(section);
     setSettingsOpen(true);
@@ -161,6 +170,15 @@ export const App: React.FC = () => {
   const openFullAgent = useCallback(
     (sessionId?: string | null) => {
       if (sessionId) setActiveConsoleSessionId(sessionId);
+      setTab("dsh");
+    },
+    [setTab],
+  );
+
+  /** Open the Agent tab while streaming mode owns it, optionally jumping to one of its views. */
+  const openStreamingAgent = useCallback(
+    (view?: StreamingView) => {
+      if (view) setStreamingView(view);
       setTab("dsh");
     },
     [setTab],
@@ -489,6 +507,29 @@ export const App: React.FC = () => {
   const sched = snap?.topics["device/status/scheduler/status"]?.data ?? {};
   const isLocked = Number(sched.is_locked ?? snap?.joystick.islock ?? 1) === 1;
   const dshPopoutUrl = resolveSameSiteIframeUrl(dshStatus?.embed_url);
+  // Streaming mode replaces the Agent tab and the home Agent console in place (never an extra tab or strip).
+  const streamingOn = Boolean(streaming?.config.enabled);
+  const streamingTone: Tone =
+    streaming?.phase === "running"
+      ? "ok"
+      : streaming?.phase === "watching"
+        ? "info"
+        : streaming?.phase === "idle"
+          ? "neutral"
+          : "warn";
+  const streamingNavDetail = !streaming
+    ? ""
+    : streaming.phase === "running" && streaming.stats.live_hz > 0
+      ? `${streaming.stats.live_hz.toFixed(1)}Hz`
+      : streaming.phase === "watching"
+        ? t("监控", "Watch")
+        : streaming.phase === "asking"
+          ? t("待确认", "Asking")
+          : streaming.phase === "yielded"
+            ? t("让权", "Yielded")
+            : streaming.phase === "soft_paused"
+              ? t("暂停", "Paused")
+              : "";
   const firstWakeWord = omni?.wake_words?.[0] || "Beni";
   const liveSubtitleSnippet = handsFree.liveTranscript
     ? handsFree.liveTranscript.length > 16
@@ -519,11 +560,23 @@ export const App: React.FC = () => {
                     : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
                   : fmt("喊「{0}」", "Say “{0}”", firstWakeWord);
 
+  // On tight desktop widths the tab strip scrolls horizontally: keep the current tab (and its
+  // streaming-mode label) inside the visible part instead of letting it clip at the edge.
+  useEffect(() => {
+    const nav = navRef.current;
+    const link = nav?.querySelector<HTMLElement>(".nav-link.active");
+    if (!nav || !link) return;
+    const navBox = nav.getBoundingClientRect();
+    const linkBox = link.getBoundingClientRect();
+    if (linkBox.left < navBox.left) nav.scrollLeft += linkBox.left - navBox.left;
+    else if (linkBox.right > navBox.right) nav.scrollLeft += linkBox.right - navBox.right;
+  }, [tab, streamingOn, streamingNavDetail, viewport.layoutClass]);
+
   const isMacNative = getRuntimePlatform() === "macos";
   const isPhoneLockedView = viewport.layoutClass === "phone" && tab === "voice";
   const isTabletLockedView = viewport.layoutClass === "tablet" && tab === "voice";
   const isDesktopLockedView =
-    isMacNative || (viewport.layoutClass === "desktop" && (tab === "voice" || tab === "dsh" || tab === "streaming"));
+    isMacNative || (viewport.layoutClass === "desktop" && (tab === "voice" || tab === "dsh"));
   // Pause page-level touch scroll lock while SettingsModal is open so Settings scrolls freely on iPhone/iPad,
   // while keeping `.app-root-phone-cockpit` / `.app-root-tablet-cockpit` fixed underneath.
   const isTouchCockpitLocked = (isPhoneLockedView || isTabletLockedView) && !settingsOpen && !onboardingOpen;
@@ -600,7 +653,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`app-root ${tab === "dsh" || tab === "streaming" ? "app-root-dsh" : ""} ${
+      className={`app-root ${tab === "dsh" ? "app-root-dsh" : ""} ${
         isDesktopLockedView ? "app-root-desktop-locked" : ""
       } ${isPhoneLockedView ? "app-root-phone-cockpit" : ""} ${
         isTabletLockedView ? "app-root-tablet-cockpit" : ""
@@ -627,18 +680,29 @@ export const App: React.FC = () => {
             <span className="brand-wordmark">OhMyBeni</span>
           </a>
 
-          <nav className="primary-nav" aria-label={t("主导航", "Main navigation")}>
+          <nav className="primary-nav" ref={navRef} aria-label={t("主导航", "Main navigation")}>
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                className={`nav-link ${tab === item.id ? "active" : ""} ${item.id === "dsh" && streaming?.config.enabled ? "nav-link-muted" : ""}`}
+                className={`nav-link ${tab === item.id ? "active" : ""}`}
                 aria-current={tab === item.id ? "page" : undefined}
+                title={
+                  item.id === "dsh" && streamingOn
+                    ? t("Agent 当前处于流式模式", "Agent is running in streaming mode")
+                    : undefined
+                }
                 onClick={() => setTab(item.id)}
               >
                 {item.label}
-                {item.id === "dsh" && streaming?.config.enabled ? (
-                  <span className="nav-meta">{t("已禁用", "Off")}</span>
+                {item.id === "dsh" && streamingOn ? (
+                  <>
+                    <StatusDot tone={streamingTone} />
+                    <span className="nav-meta nav-meta-stream">
+                      {t("流式", "Stream")}
+                      {streamingNavDetail && <span className="nav-meta-detail"> · {streamingNavDetail}</span>}
+                    </span>
+                  </>
                 ) : item.id === "dsh" && dshStatus && dshStatus.state !== "stopped" ? (
                   <StatusDot
                     tone={
@@ -650,25 +714,6 @@ export const App: React.FC = () => {
                     }
                   />
                 ) : null}
-                {item.id === "streaming" && streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
-                  <StatusDot
-                    tone={
-                      streaming.phase === "running"
-                        ? "ok"
-                        : streaming.phase === "watching"
-                          ? "info"
-                          : streaming.phase === "idle"
-                            ? "neutral"
-                            : "warn"
-                    }
-                  />
-                )}
-                {item.id === "streaming" && streaming?.phase === "running" && streaming.stats.live_hz > 0 && (
-                  <span className="nav-meta">{streaming.stats.live_hz.toFixed(1)}Hz</span>
-                )}
-                {item.id === "streaming" && streaming?.phase === "watching" && (
-                  <span className="nav-meta">{t("监控", "Watch")}</span>
-                )}
                 {item.id === "explorer" && snap && (
                   <span className="nav-meta">
                     {snap.observed_count}/{snap.total_registry_topics}
@@ -780,7 +825,7 @@ export const App: React.FC = () => {
               </button>
             )}
 
-            {/* Optional streaming vision-motor sub-loop toggle (default OFF, zero confirmation popup) */}
+            {/* Streaming mode switch (default OFF): morphs the Agent tab and the home Agent console in place */}
             {snap && streaming && (
               <button
                 type="button"
@@ -795,12 +840,11 @@ export const App: React.FC = () => {
                   try {
                     const next = await updateStreamingConfig({ enabled: wantEnabled }, role);
                     setStreaming(next);
-                    if (wantEnabled) {
-                      if (tab === "dsh") setTab("streaming");
-                      notify(t("流式模式已开启，原 Agent 模式已禁用，可直接与机器人对话", "Streaming mode enabled. Agent mode is disabled."));
-                    } else {
-                      notify(t("流式模式已关闭，已恢复原 Agent 模式", "Streaming mode disabled. Agent mode restored."));
-                    }
+                    notify(
+                      wantEnabled
+                        ? t("流式模式已开启：Agent 已切换为流式，直接说话或输入即可对话", "Streaming mode is on. Agent now runs in streaming mode; speak or type to talk to Beni.")
+                        : t("流式模式已关闭，已恢复普通 Agent", "Streaming mode is off. The regular Agent is back."),
+                    );
                   } catch (err) {
                     notify(t("切换流式模式失败：", "Failed to toggle streaming mode: ") + String(err instanceof Error ? err.message : err));
                   } finally {
@@ -809,8 +853,8 @@ export const App: React.FC = () => {
                 }}
                 title={
                   streaming.config.enabled
-                    ? t("流式独占直连模式已开启（原 Agent 已禁用）。点击关闭并恢复原 Agent 模式。", "Exclusive streaming mode is on (Agent disabled). Click to turn off.")
-                    : t("开启流式独占直连模式（将暂停原 Agent，直接对话并持续监控上下文）。", "Enable exclusive streaming direct mode.")
+                    ? t("流式模式已开启：Agent 页面与主页 Agent 控制台已切换为流式，原 Agent 暂停。点击关闭并恢复普通 Agent。", "Streaming mode is on. The Agent page and the home Agent console run in streaming mode and the regular Agent is paused. Click to turn it off.")
+                    : t("开启流式模式：Agent 页面与主页 Agent 控制台原地切换为流式，直接对话并持续监控上下文。", "Turn on streaming mode. The Agent page and the home Agent console switch in place to direct chat with continuous context monitoring.")
                 }
               >
                 <Icon name="waveform" size={13} />
@@ -828,10 +872,10 @@ export const App: React.FC = () => {
               </button>
             )}
 
-            {/* Agent / Streaming view quick layout controls (sidecar toggle + popout) */}
-            {(tab === "dsh" || tab === "streaming") && (
+            {/* Agent tab quick layout controls (sidecar toggle + DSH popout; the popout is hidden in streaming mode) */}
+            {tab === "dsh" && (
               <div className="tb-group">
-                {tab === "dsh" && dshPopoutUrl && (
+                {!streamingOn && dshPopoutUrl && (
                   <a
                     href={dshPopoutUrl}
                     target="_blank"
@@ -925,7 +969,7 @@ export const App: React.FC = () => {
               className="tb-icon-btn"
               onClick={() =>
                 openSettings(
-                  tab === "dsh" || tab === "streaming"
+                  tab === "dsh"
                     ? "dsh"
                     : tab === "telemetry"
                       ? getNativeCapabilities().localRos2
@@ -968,7 +1012,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Live workspace */}
-      <main className={`workspace ${tab === "dsh" || tab === "streaming" ? "workspace-dsh" : tab === "voice" ? "workspace-cockpit" : ""}`}>
+      <main className={`workspace ${tab === "dsh" ? "workspace-dsh" : tab === "voice" ? "workspace-cockpit" : ""}`}>
         {!snap ? (
           <div className="loading-state">
             <div>
@@ -979,24 +1023,15 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <>
-            {tab !== "streaming" && streaming && (streaming.config.enabled || streaming.phase !== "idle") && (
-              <StreamingBar
-                status={streaming}
-                role={role}
-                onStatusChange={setStreaming}
-                onOpenSettings={() => openSettings("dsh")}
-                onOpenMonitor={() => setTab("streaming")}
-                notify={notify}
-              />
-            )}
+            {/* Regular Agent (DSH) stays mounted but hidden and inactive while streaming mode owns the Agent tab */}
             {dshMounted && (
-              <div className="dsh-keepalive" style={{ display: tab === "dsh" ? "flex" : "none" }}>
+              <div className="dsh-keepalive" style={{ display: tab === "dsh" && !streamingOn ? "flex" : "none" }}>
                 <DshTab
                   snap={snap}
                   role={role}
                   colorMode={theme}
                   demoMode={demoMode}
-                  active={tab === "dsh"}
+                  active={tab === "dsh" && !streamingOn}
                   sidecarOpen={dshSidecarOpen}
                   activeSessionId={activeConsoleSessionId}
                   omni={omni}
@@ -1009,18 +1044,25 @@ export const App: React.FC = () => {
                   onActiveSessionChange={setActiveConsoleSessionId}
                   notify={notify}
                   onOpenSettings={() => openSettings("robot")}
-                  streaming={streaming}
-                  onOpenStreaming={() => setTab("streaming")}
-                  onDisableStreaming={() => {
-                    void updateStreamingConfig({ enabled: false }, role)
-                      .then((next) => {
-                        setStreaming(next);
-                        notify(t("流式模式已关闭，已恢复原 Agent 模式", "Streaming mode disabled. Agent mode restored."));
-                      })
-                      .catch((err) => notify(String(err)));
-                  }}
                 />
               </div>
+            )}
+
+            {/* Streaming mode: the Agent tab itself becomes the streaming view, in place */}
+            {tab === "dsh" && streamingOn && streaming && (
+              <StreamingTab
+                snap={snap}
+                streaming={streaming}
+                role={role}
+                colorMode={theme}
+                demoMode={demoMode}
+                sidecarOpen={dshSidecarOpen}
+                view={streamingView}
+                onViewChange={setStreamingView}
+                onStreamingChange={setStreaming}
+                onOpenSettings={() => openSettings("dsh")}
+                notify={notify}
+              />
             )}
 
             {tab === "voice" ? (
@@ -1048,7 +1090,7 @@ export const App: React.FC = () => {
                 safetyBusy={safetyBusy}
                 streaming={streaming}
                 onStreamingChange={setStreaming}
-                onOpenStreaming={() => setTab("streaming")}
+                onOpenStreaming={openStreamingAgent}
               />
             ) : tab === "telemetry" ? (
               <TelemetryHmsTab
@@ -1061,25 +1103,6 @@ export const App: React.FC = () => {
                 onOpenSettings={() => openSettings("robot")}
                 onOpenRos2Settings={() => openSettings("ros2")}
               />
-            ) : tab === "streaming" ? (
-              streaming ? (
-                <StreamingTab
-                  snap={snap}
-                  streaming={streaming}
-                  role={role}
-                  colorMode={theme}
-                  demoMode={demoMode}
-                  sidecarOpen={dshSidecarOpen}
-                  onStreamingChange={setStreaming}
-                  onOpenSettings={() => openSettings("dsh")}
-                  onOpenAgent={() => setTab("dsh")}
-                  notify={notify}
-                />
-              ) : (
-                <div className="loading-state">
-                  <div className="spinner" />
-                </div>
-              )
             ) : tab === "explorer" ? (
               <ExplorerTab snap={snap} registry={registry} role={role} notify={notify} />
             ) : null}
@@ -1123,8 +1146,14 @@ export const App: React.FC = () => {
           }}
         >
           <span className="mobile-tab-icon">
-            <Icon name="sparkle" size={19} stroke={tab === "voice" && phonePane === "agent" ? 2.1 : 1.8} />
-            {dshStatus && dshStatus.state !== "stopped" && (
+            <Icon
+              name={streamingOn ? "waveform" : "sparkle"}
+              size={19}
+              stroke={tab === "voice" && phonePane === "agent" ? 2.1 : 1.8}
+            />
+            {streamingOn ? (
+              <StatusDot tone={streamingTone} />
+            ) : dshStatus && dshStatus.state !== "stopped" ? (
               <StatusDot
                 tone={
                   dshStatus.state === "running"
@@ -1134,9 +1163,9 @@ export const App: React.FC = () => {
                       : "warn"
                 }
               />
-            )}
+            ) : null}
           </span>
-          <span className="mobile-tab-label">Agent</span>
+          <span className="mobile-tab-label">{streamingOn ? t("流式 Agent", "Stream") : "Agent"}</span>
         </button>
 
         <div className="mobile-mic-slot">

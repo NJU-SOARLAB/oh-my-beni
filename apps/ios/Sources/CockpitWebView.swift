@@ -150,14 +150,13 @@ struct CockpitWebView: UIViewRepresentable {
         context.coordinator.loadedUrl = url
         context.coordinator.startGamepadBridge(webView: webView)
         context.coordinator.startAudioRouteBridge(webView: webView)
-        webView.load(URLRequest(url: url))
+        context.coordinator.loadCockpit(webView, url: url)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         if context.coordinator.loadedUrl != url {
-            context.coordinator.loadedUrl = url
-            webView.load(URLRequest(url: url))
+            context.coordinator.loadCockpit(webView, url: url)
         }
     }
 
@@ -183,6 +182,46 @@ struct CockpitWebView: UIViewRepresentable {
 
         init(_ parent: CockpitWebView) {
             self.parent = parent
+        }
+
+        // MARK: - Cache-safe cockpit loading
+
+        private static let webCacheVersionKey = "ohmybeni.webCacheBundleVersion"
+        private var webCachePurgeInFlight = false
+
+        /// Always fetch `index.html` from the embedded daemon, never from WKWebView's HTTP cache
+        /// (content-hashed `/assets/*` bundles keep their normal long-lived caching).
+        private static func cockpitRequest(_ url: URL) -> URLRequest {
+            URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        }
+
+        /// Navigate to the cockpit. On the first load of a new app build, first drop WKWebView's
+        /// disk and memory HTTP cache: builds that predate the daemon's `Cache-Control` headers left
+        /// a heuristically cached `index.html` behind, which kept showing the previous dashboard.
+        /// Cookies and localStorage (theme, language, layout) are deliberately left untouched.
+        func loadCockpit(_ webView: WKWebView, url: URL) {
+            loadedUrl = url
+            // A purge is already running: it loads whatever `loadedUrl` is when it finishes.
+            guard !webCachePurgeInFlight else { return }
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+            guard UserDefaults.standard.string(forKey: Self.webCacheVersionKey) != build else {
+                webView.load(Self.cockpitRequest(url))
+                return
+            }
+            webCachePurgeInFlight = true
+            Task { @MainActor [weak self, weak webView] in
+                await WKWebsiteDataStore.default().removeData(
+                    ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+                    modifiedSince: .distantPast
+                )
+                UserDefaults.standard.set(build, forKey: Self.webCacheVersionKey)
+                guard let self else { return }
+                self.webCachePurgeInFlight = false
+                self.logger.info("Purged WKWebView HTTP cache for build \(build, privacy: .public)")
+                if let webView, let target = self.loadedUrl {
+                    webView.load(Self.cockpitRequest(target))
+                }
+            }
         }
 
         func startAudioRouteBridge(webView: WKWebView) {
@@ -379,7 +418,7 @@ struct CockpitWebView: UIViewRepresentable {
             let target = loadedUrl
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak webView] in
                 if let target, let webView, webView.url == nil {
-                    webView.load(URLRequest(url: target))
+                    webView.load(Self.cockpitRequest(target))
                 }
             }
         }
@@ -387,9 +426,9 @@ struct CockpitWebView: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             logger.error("WKWebView WebContent process terminated; reloading local cockpit")
             if let target = loadedUrl {
-                webView.load(URLRequest(url: target))
+                webView.load(Self.cockpitRequest(target))
             } else {
-                webView.reload()
+                webView.reloadFromOrigin()
             }
         }
     }

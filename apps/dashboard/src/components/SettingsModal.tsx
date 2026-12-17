@@ -51,7 +51,7 @@ import {
   type DriveControlMode,
 } from "../platformBridge";
 import { Icon, Segmented, StatusDot, Toggle, type ColorMode, type IconName } from "./ui";
-import { StreamingSettingsCard } from "./StreamingBar";
+import { StreamingSettingsCard } from "./StreamingSettingsCard";
 import type { StreamingStatusSnapshot } from "../api";
 
 export type SettingsSection = "voice" | "brain" | "soul" | "timbre" | "wake" | "mobile" | "robot" | "dsh" | "ros2";

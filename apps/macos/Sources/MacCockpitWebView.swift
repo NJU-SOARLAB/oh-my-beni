@@ -172,7 +172,7 @@ struct MacCockpitWebView: NSViewRepresentable {
         context.coordinator.lastReloadNonce = reloadNonce
         context.coordinator.startGamepadBridge(webView: webView)
         context.coordinator.startAudioInputBridge(webView: webView)
-        webView.load(URLRequest(url: url))
+        context.coordinator.loadCockpit(webView, url: url)
         return webView
     }
 
@@ -180,12 +180,11 @@ struct MacCockpitWebView: NSViewRepresentable {
         context.coordinator.parent = self
         if context.coordinator.loadedUrl != url {
             Self.refreshPersonalSamples(webView.configuration.userContentController, url: url)
-            context.coordinator.loadedUrl = url
             context.coordinator.lastReloadNonce = reloadNonce
-            webView.load(URLRequest(url: url))
+            context.coordinator.loadCockpit(webView, url: url)
         } else if context.coordinator.lastReloadNonce != reloadNonce {
             context.coordinator.lastReloadNonce = reloadNonce
-            webView.reload()
+            context.coordinator.reloadCockpit(webView)
         }
     }
 
@@ -213,6 +212,56 @@ struct MacCockpitWebView: NSViewRepresentable {
 
         init(_ parent: MacCockpitWebView) {
             self.parent = parent
+        }
+
+        // MARK: - Cache-safe cockpit loading
+
+        private static let webCacheVersionKey = "ohmybeni.webCacheBundleVersion"
+        private var webCachePurgeInFlight = false
+
+        /// Always fetch `index.html` from the embedded daemon, never from WKWebView's HTTP cache
+        /// (content-hashed `/assets/*` bundles keep their normal long-lived caching).
+        private static func cockpitRequest(_ url: URL) -> URLRequest {
+            URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        }
+
+        /// Navigate to the cockpit. On the first load of a new app build, first drop WKWebView's
+        /// disk and memory HTTP cache: builds that predate the daemon's `Cache-Control` headers left
+        /// a heuristically cached `index.html` behind, which kept showing the previous dashboard.
+        /// Cookies and localStorage (theme, language, layout) are deliberately left untouched.
+        func loadCockpit(_ webView: WKWebView, url: URL) {
+            loadedUrl = url
+            // A purge is already running: it loads whatever `loadedUrl` is when it finishes.
+            guard !webCachePurgeInFlight else { return }
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+            guard UserDefaults.standard.string(forKey: Self.webCacheVersionKey) != build else {
+                webView.load(Self.cockpitRequest(url))
+                return
+            }
+            webCachePurgeInFlight = true
+            Task { @MainActor [weak self, weak webView] in
+                await WKWebsiteDataStore.default().removeData(
+                    ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+                    modifiedSince: .distantPast
+                )
+                UserDefaults.standard.set(build, forKey: Self.webCacheVersionKey)
+                guard let self else { return }
+                self.webCachePurgeInFlight = false
+                self.logger.info("Purged WKWebView HTTP cache for build \(build, privacy: .public)")
+                if let webView, let target = self.loadedUrl {
+                    webView.load(Self.cockpitRequest(target))
+                }
+            }
+        }
+
+        /// Manual reload: bypass the HTTP cache for the document and its subresources.
+        func reloadCockpit(_ webView: WKWebView) {
+            guard !webCachePurgeInFlight else { return }
+            if webView.url == nil, let target = loadedUrl {
+                webView.load(Self.cockpitRequest(target))
+            } else {
+                webView.reloadFromOrigin()
+            }
         }
 
         // MARK: - Native CoreAudio Input Monitor Bridge (Bluetooth / USB / Built-in Mics)
@@ -570,7 +619,7 @@ struct MacCockpitWebView: NSViewRepresentable {
             let target = loadedUrl
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak webView] in
                 if let target, let webView, webView.url == nil {
-                    webView.load(URLRequest(url: target))
+                    webView.load(Self.cockpitRequest(target))
                 }
             }
         }
@@ -578,9 +627,9 @@ struct MacCockpitWebView: NSViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             logger.warning("WebView WebContent process terminated — reloading cockpit cleanly")
             if let target = loadedUrl {
-                webView.load(URLRequest(url: target))
+                webView.load(Self.cockpitRequest(target))
             } else {
-                webView.reload()
+                webView.reloadFromOrigin()
             }
         }
     }
