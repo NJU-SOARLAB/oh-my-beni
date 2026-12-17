@@ -445,7 +445,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         if (res.added_word || res.transcript) label = res.added_word || res.transcript;
         text = fmt("已录入「{0}」，灵敏度也按你的声音校准好了。", "Recorded “{0}”. Sensitivity is calibrated to your voice.", label);
       } catch (err) {
-        text = fmt("已保存本机声学样本。语音识别校准失败（{0}）。", "Saved the local wake-word sample. Speech recognition calibration failed ({0}).", (err as Error).message);
+        text = fmt("已保存本机声学样本；云端识别校准没成功（{0}），不影响本地唤醒。", "Local acoustic sample saved. Cloud calibration failed ({0}). Local wake detection still works.", (err as Error).message);
       }
       const next = [
         ...wakeTemplates,

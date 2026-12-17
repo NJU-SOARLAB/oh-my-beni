@@ -35,56 +35,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, Notify, RwLock};
 use tracing::{debug, info};
 
-/// A partial ASR transcript may still grow into an ordinary word or a question. Only
-/// explicit emergency commands qualify before speech ends. Final transcripts also accept
-/// a standalone "stop" or "pause".
-fn matches_stop_command(text: &str, partial: bool) -> bool {
-    if text.chars().count() > 64 {
-        return false;
-    }
-    let text = text.trim().to_lowercase();
-    let delimiter = |c: char| c.is_whitespace() || "，,。.!！?？、；;".contains(c);
-    let mut command = text.trim_matches(delimiter);
-    for prefix in ["hey beni", "hi beni", "beni", "嗨班尼", "嘿班尼", "班尼", "本尼", "贝尼", "请", "please "] {
-        if let Some(rest) = command.strip_prefix(prefix) {
-            command = rest.trim_start_matches(delimiter);
-        }
-    }
-    if let Some((warning, rest)) = command.rsplit_once([',', '，', '!', '！']) {
-        if ["危险", "小心", "前面有", "watch out", "danger"].iter().any(|prefix| warning.starts_with(prefix)) {
-            command = rest.trim_matches(delimiter);
-        }
-    }
-    for suffix in [" please", " right now", " immediately", " now", "一下", "吧", "啊", "了"] {
-        if let Some(rest) = command.strip_suffix(suffix) {
-            command = rest.trim_end_matches(delimiter);
-        }
-    }
-    // Repeated imperatives are common in a real emergency ("stop, stop!", "停停停").
-    for repeated in ["stop", "halt", "freeze", "停下", "别动", "急停", "停"] {
-        if command.starts_with(repeated) && command.len() > repeated.len() {
-            let mut rest = command;
-            while let Some(tail) = rest.strip_prefix(repeated) {
-                rest = tail.trim_start_matches(delimiter);
-            }
-            if rest.is_empty() {
-                return true;
-            }
-        }
-    }
-    if matches!(command, "emergency stop" | "e-stop" | "estop" | "halt" | "freeze"
-        | "stop moving" | "stop the robot" | "停止移动" | "停止运动" | "紧急停车" | "don't move" | "do not move" | "急停" | "紧急停止" | "别动" | "不要动"
-        | "住手" | "别走" | "快停下" | "赶快停下" | "马上停下" | "立刻停下") {
-        return true;
-    }
-    // ASR often omits punctuation between a warning and the imperative.
-    if ["快停下", "马上停下", "立刻停下"].iter().any(|suffix| command.ends_with(suffix))
-        && (command.contains("危险") || command.contains("前面有"))
-    {
-        return true;
-    }
-    !partial && matches!(command, "停" | "先停" | "停下" | "停下来" | "停止" | "暂停" | "stop" | "pause")
-}
+const FAST_STOP_KEYWORDS: &[&str] = &[
+    "停下", "停止", "别动", "住手", "暂停", "急停", "别走", "停", "stop", "halt", "freeze",
+    "estop", "pause",
+];
 
 /// Default companion persona & embodied behavior contract (`SOUL.md` in workspace root).
 pub const DEFAULT_SOUL_MD: &str = include_str!("../../../SOUL.md");
@@ -851,8 +805,6 @@ impl BeniCore {
         self.audio.set_use_system_tts(cfg.tts_provider == "system");
         self.audio.set_use_system_asr(cfg.asr_provider == "system");
         self.audio.attach_omni(omni.clone()).await;
-        self.audio.warm_receipts(crate::omni_realtime::ConversationLanguage::En);
-        self.audio.warm_receipts(crate::omni_realtime::ConversationLanguage::Zh);
         *self.omni.write().await = Some(omni);
     }
 
@@ -2786,11 +2738,16 @@ impl BeniCore {
     /// True only for genuine, concise human fast-stop commands (never a long comma-separated ASR
     /// hotword dump or unrelated paragraph).
     pub fn is_real_fast_stop_utterance(text: &str) -> bool {
-        matches_stop_command(text, false)
-    }
-
-    pub(crate) fn is_partial_emergency_stop(text: &str) -> bool {
-        matches_stop_command(text, true)
+        let clean = text.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let comma_count = clean.chars().filter(|&c| matches!(c, ',' | '，' | '、')).count();
+        if comma_count >= 3 || clean.chars().count() > 36 {
+            return false;
+        }
+        let lower = clean.to_lowercase();
+        FAST_STOP_KEYWORDS.iter().any(|kw| lower.contains(kw))
     }
 
     pub async fn handle_voice_utterance_ex(
@@ -2887,7 +2844,7 @@ impl BeniCore {
         role: ClientRole,
         barge_in_spoken: Option<&str>,
     ) {
-        self.emit_voice_wake_event_with_speaker(clean, speaker, role, barge_in_spoken, None, None, None, None)
+        self.emit_voice_wake_event_with_speaker(clean, speaker, role, barge_in_spoken, None, None, None)
             .await;
     }
 
@@ -2900,7 +2857,6 @@ impl BeniCore {
         speaker_id: Option<&str>,
         speaker_role: Option<&str>,
         speaker_score: Option<f32>,
-        reply_language: Option<crate::omni_realtime::ConversationLanguage>,
     ) {
         // Emit Wake BodyEvent to DSH (`clawspine-beni` event-bridge routes to active agent turn!)
         let mut payload = json!({
@@ -2910,9 +2866,6 @@ impl BeniCore {
             "bargeInSpoken": barge_in_spoken,
         });
         if let Some(obj) = payload.as_object_mut() {
-            if let Some(language) = reply_language {
-                obj.insert("replyLanguage".into(), json!(language));
-            }
             if let Some(id) = speaker_id {
                 obj.insert("speakerId".into(), json!(id));
                 obj.insert("speakerName".into(), json!(speaker));
@@ -2988,15 +2941,6 @@ impl BeniCore {
 
     /// Speak text immediately ("说人话") over Beni speaker, updating LEDs and transcript.
     pub async fn speak_now(&self, text: &str, provider_override: Option<&str>) -> Result<Value> {
-        self.speak_in_language(text, provider_override, None).await
-    }
-
-    async fn speak_in_language(
-        &self,
-        text: &str,
-        provider_override: Option<&str>,
-        reply_language: Option<crate::omni_realtime::ConversationLanguage>,
-    ) -> Result<Value> {
         let epoch = self.audio.epoch();
         if *self.mode.read().await == BodyMode::Paused {
             bail!("Robot is PAUSED; resume required before speaking");
@@ -3107,7 +3051,6 @@ impl BeniCore {
                                 text,
                                 system_voice_hint.as_deref(),
                                 local_provider,
-                                reply_language,
                                 None,
                                 epoch,
                             )
@@ -4523,9 +4466,7 @@ impl BeniCore {
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("`say` requires `text`"))?;
-                let language = params.get("replyLanguage")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok());
-                self.speak_in_language(text, None, language).await
+                self.speak_now(text, None).await
             }
             "play_sfx" => {
                 let id = params.get("sound_effect_id").and_then(Value::as_u64).unwrap_or(1) as u32;

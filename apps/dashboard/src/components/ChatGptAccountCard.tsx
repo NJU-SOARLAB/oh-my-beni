@@ -191,12 +191,12 @@ export function ChatGptAccountCard({ role, demoMode, omni, onOmniChange, onVerif
         body: {
           worker_provider: "openai", worker_model: model.id,
           ...(effort ? { worker_reasoning_effort: effort } : {}),
-          voice_architecture: "asr_worker_tts", gatekeeper_backend: "deterministic_only",
+          voice_architecture: "asr_worker_tts",
         },
       });
       onOmniChange(data);
       const after = await apiRequest<DshConsoleOptions>(OPTIONS_PATH, { role });
-      if (data.voice_architecture !== "asr_worker_tts" || data.gatekeeper_backend !== "deterministic_only" ||
+      if (data.voice_architecture !== "asr_worker_tts" ||
           data.worker_provider !== "openai" || data.worker_model !== model.id ||
           after.model?.provider !== "openai" || after.model.model !== model.id) {
         throw new Error(t("配置已提交，但当前会话尚未确认切换。请检查 Agent 控制台中的模型后重试。", "Settings were submitted, but the active session did not confirm the model. Check the Agent console and retry."));
@@ -240,7 +240,7 @@ export function ChatGptAccountCard({ role, demoMode, omni, onOmniChange, onVerif
   const usingGpt = Boolean(workerModel || sessionModel);
   let description = t("在本机授权使用 ChatGPT 套餐额度。登录凭据保存在本机 DSH 凭据库中。", "Sign in on this computer to use your ChatGPT plan. DSH saves the connection in its local credential store.");
   if (ready) {
-    description = t("使用 GPT 后，当前会话和语音助手的对话内容将发给 OpenAI，语音筛选改用本地规则。语音识别和朗读可单独设置。", "With GPT, Beni sends conversation context to OpenAI and filters voice input using local rules. Speech recognition and playback keep their current settings.");
+    description = t("使用 GPT 后，当前会话和语音助手的对话内容将发给 OpenAI。语音筛选、识别和朗读保持当前设置。", "With GPT, Beni sends conversation context to OpenAI. Voice filtering, speech recognition, and playback keep their current settings.");
   } else if (pending) {
     description = t("在浏览器中完成授权，然后返回此处。等到显示「已登录」后再选择模型。", "Authorize in your browser, then return here. Wait for “Signed in” before selecting a model.");
   } else if (account?.state === "unavailable") {

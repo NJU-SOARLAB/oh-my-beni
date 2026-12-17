@@ -4,7 +4,6 @@ import { createPortal } from "react-dom";
 import {
   apiRequest,
   dshConsoleRequest,
-  ignoredVoiceRecordingMessage,
   resolveDaemonUrl,
   uploadVoiceAudio,
   type DshConsoleImage,
@@ -663,19 +662,8 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           return;
         }
         setUploadingAudio(true);
-        void uploadVoiceAudio(blob, {
-          dispatchToDsh: true,
-          role,
-          mode: "manual",
-          awake: true,
-          overlappedReply: overlappedReply(),
-        })
+        void uploadVoiceAudio(blob, { dispatchToDsh: true, role, mode: "manual", awake: true })
           .then((res) => {
-            const ignoredMessage = ignoredVoiceRecordingMessage(res.action);
-            if (ignoredMessage) {
-              notify(ignoredMessage);
-              return;
-            }
             if (res.transcript) {
               if (res.dsh_dispatched) {
                 setPendingUserText(res.delegated_task || res.command || res.transcript);
@@ -698,7 +686,7 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
           .finally(() => setUploadingAudio(false));
       };
       mediaRecorderRef.current = recorder;
-      const overlappedReply = handsFree.startTrackedRecording(recorder);
+      recorder.start();
       setRecording(true);
     } catch (e) {
       notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (e as Error).message));
@@ -733,6 +721,13 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
     return fmt("百炼 · {0}", "Bailian · {0}", found ? found.name : vid);
   })();
 
+  const aec = handsFree.aecTelemetry;
+  const duplex = aec?.aec_mode === "full_duplex";
+  const effSuppression = Math.max(aec?.erle_db ?? 0, aec?.suppression_db ?? 0);
+  const canInterrupt =
+    duplex &&
+    ((aec.delay_locked && effSuppression >= 8) || Boolean(aec.nl_ready)) &&
+    ["Idle", "FarSingle", "NearCand", "EchoTail", "OnsetBlank"].includes(aec.dtd_state);
   const liveSubtitleShort = handsFree.liveTranscript
     ? handsFree.liveTranscript.length > 26
       ? `…${handsFree.liveTranscript.slice(-25)}`
@@ -746,21 +741,21 @@ export const AgentConsole: React.FC<AgentConsoleProps> = ({
       ? t("点页面启麦", "Click to enable mic")
       : liveSubtitleShort && (handsFree.phase === "capturing" || handsFree.phase === "processing")
         ? fmt("「{0}」", "“{0}”", liveSubtitleShort)
-        : handsFree.playbackStopHint
-          ? handsFree.playbackStopHint
-          : handsFree.phase === "checking_wake"
-            ? t("正在检测唤醒词…", "Checking for the wake word…")
-          : handsFree.phase === "capturing"
-            ? t("收音中…", "Recording…")
-            : handsFree.phase === "processing"
-              ? t("识别中…", "Recognizing…")
-              : handsFree.phase === "muted_echo"
-                ? t("麦克风暂时静音", "Mic temporarily muted")
-                : handsFree.phase === "awake"
-                  ? omni?.wake_mode === "continuous"
-                    ? t("连续免提", "Continuous hands-free")
-                    : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
-                  : fmt("喊“{0}”", "Say “{0}”", wakeWord);
+        : duplex && aec.dtd_state === "Barge"
+          ? t("聆听插话…", "Listening for interruptions…")
+          : canInterrupt && handsFree.phase !== "capturing" && handsFree.phase !== "processing"
+            ? t("可随时插话", "Interrupt anytime")
+            : handsFree.phase === "capturing"
+              ? t("收音中…", "Recording…")
+              : handsFree.phase === "processing"
+                ? t("识别中…", "Recognizing…")
+                : handsFree.phase === "muted_echo"
+                  ? t("防回声", "Echo guard")
+                  : handsFree.phase === "awake"
+                    ? omni?.wake_mode === "continuous"
+                      ? t("连续免提", "Continuous hands-free")
+                      : fmt("已唤醒 {0}s", "Awake for {0}s", handsFree.awakeRemainingSec)
+                    : fmt("喊“{0}”", "Say “{0}”", wakeWord);
 
   const handsFreeTitle = !handsFree.connected
     ? t("未连接机器人时已自动关闭语音监听", "Voice listening is off while the robot is disconnected")

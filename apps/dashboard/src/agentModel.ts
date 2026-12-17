@@ -27,9 +27,6 @@ export async function selectAgentModel(
 ): Promise<{ options: DshConsoleOptions; config?: OmniPublicStatus }> {
   const { provider, id: model, efforts, defaultEffort } = target;
   const { role, demoMode } = context;
-  // Older bridges only report the provider. Use local filtering unless
-  // the bridge explicitly identifies an independent OpenAI route.
-  const chatgpt = provider === "openai" && target.chatgpt !== false;
   let config: OmniPublicStatus | undefined;
   let reasoningEffort = effort;
   const canSave = role === "debug" && !demoMode && workerProviders.has(provider);
@@ -56,7 +53,6 @@ export async function selectAgentModel(
       body: {
         worker_provider: provider,
         worker_model: model,
-        ...(chatgpt ? { gatekeeper_backend: "deterministic_only" } : {}),
         ...(reasoningEffort ? { worker_reasoning_effort: reasoningEffort } : {}),
       },
     });
@@ -74,7 +70,6 @@ export async function selectAgentModel(
     (config &&
       (config.worker_provider !== provider ||
         config.worker_model !== model ||
-        (chatgpt && config.gatekeeper_backend !== "deterministic_only") ||
         (reasoningEffort && config.worker_reasoning_effort !== reasoningEffort)))
   ) {
     throw new Error(

@@ -1,5 +1,4 @@
 import type { BodyClient } from "@ohmybeni/protocol-ts";
-import type { VoiceReplyLanguage } from "./voice-reply-language.js";
 
 export interface VoiceBridgeCallbacks {
   readonly onTruncationNotice: (noticeMessage: string, spokenText: string) => void | Promise<void>;
@@ -65,7 +64,7 @@ export class BeniVoiceBridge {
   }
 
   /** Called on every streamed assistant text delta from DSH `agent/assistant-stream` (strictly serialized FIFO). */
-  public async onAssistantTextDelta(delta: string, turnId?: string, replyLanguage?: VoiceReplyLanguage): Promise<void> {
+  public async onAssistantTextDelta(delta: string, turnId?: string): Promise<void> {
     if (!delta) return;
     if (!this.body.speech) return;
     const run = this.opChain.then(async () => {
@@ -92,7 +91,7 @@ export class BeniVoiceBridge {
 
       this.hasSpokenInTurn = true;
       if (!this.activeStreamId) {
-        const { streamId } = await this.body.speech.begin({ turnId, ...(replyLanguage && { replyLanguage }) });
+        const { streamId } = await this.body.speech.begin({ turnId });
         this.activeStreamId = streamId;
         this.callbacks.onSpeakingChanged?.(true);
       }
@@ -103,7 +102,7 @@ export class BeniVoiceBridge {
   }
 
   /** Called when assistant turn completes naturally (waits for queued deltas to finish pushing first). */
-  public async onAssistantTurnEnd(turnId?: string, replyLanguage?: VoiceReplyLanguage): Promise<string> {
+  public async onAssistantTurnEnd(): Promise<string> {
     let spoken = "";
     const run = this.opChain.then(async () => {
       this.clearAntiSilenceTimer();
@@ -114,7 +113,7 @@ export class BeniVoiceBridge {
         this.decidedDirectSpeech = true;
         if (!isExactSilentToken(residual.trim().toUpperCase()) && this.body.speech) {
           this.hasSpokenInTurn = true;
-          const { streamId } = await this.body.speech.begin({ turnId, ...(replyLanguage && { replyLanguage }) });
+          const { streamId } = await this.body.speech.begin({});
           this.activeStreamId = streamId;
           this.callbacks.onSpeakingChanged?.(true);
           await this.body.speech.push(this.activeStreamId, residual);

@@ -7,7 +7,6 @@ import type { BodyClient, BodyManifest, BodyState, JsonObject } from "@ohmybeni/
 import { buildOperateFactCard } from "@ohmybeni/protocol-ts";
 import type { BeniHostService, CordisLikeContext } from "./host.js";
 import { BeniVoiceBridge } from "./voice-bridge.js";
-import { voiceReplyLanguage, VoiceReplyTurns, type VoiceReplyLanguage } from "./voice-reply-language.js";
 
 export interface BeniAgentConfig {
   readonly presetId?: string;
@@ -26,7 +25,7 @@ export interface AgentToolDefinition {
   readonly parameters: Record<string, unknown>;
   readonly timeoutMs?: number;
   readonly concurrencySafe?: boolean;
-  execute(args: JsonObject, replyLanguage?: VoiceReplyLanguage): Promise<unknown>;
+  execute(args: JsonObject): Promise<unknown>;
 }
 
 const FAST_STOP_PATTERN =
@@ -366,7 +365,7 @@ export function buildBeniAgentTools(
       name: "beni_say",
       group: "voice",
       description:
-        "Speak a mid-task announcement only when needed while executing more tools. Beni automatically speaks your final reply.",
+        "Speak an explicit mid-task announcement via TTS ONLY when you must say something while still executing more tools. Your final assistant reply text is ALREADY automatically spoken aloud on Beni's speaker (via Qwen-Audio-3.1-TTS-Flash or Realtime Voice), so NEVER call beni_say for normal replies.",
       parameters: {
         type: "object",
         properties: { text: { type: "string", description: "Warm, concise speech text for the child." } },
@@ -374,8 +373,8 @@ export function buildBeniAgentTools(
         additionalProperties: false,
       },
       timeoutMs: 30_000,
-      async execute(args, replyLanguage) {
-        const goal = await body.startGoal("say", { text: String(args.text ?? ""), ...(replyLanguage && { replyLanguage }) });
+      async execute(args) {
+        const goal = await body.startGoal("say", { text: String(args.text ?? "") });
         return await body.awaitGoal(goal.id, 25_000);
       },
     },
@@ -510,7 +509,7 @@ export function buildBeniAgentTools(
       name: "beni_stop_speaking",
       group: "voice",
       description:
-        "Stop Beni's speech without pausing or locking the robot. Use only for an explicit request to stop speaking or when an urgent warning needs to be heard.",
+        "Immediately stop Beni's currently playing speech/story on the onboard speaker WITHOUT pausing or locking the robot. Call this when the user asks you to stop talking or interrupts a long story with a new task you want to start quietly.",
       parameters: {
         type: "object",
         properties: {
@@ -1362,8 +1361,7 @@ export function buildBeniCompanionSystemPrompt(
       "## Voice-First Embodied Interaction Rules",
       "- Voice interaction is the FIRST-CLASS interface; the screen is for monitoring & debugging.",
       "- Follow `SOUL.md` above as the authoritative guide for persona, speaking style, action brevity vs verbal reporting, and storytelling.",
-      "- Beni can acknowledge a voice command locally while you think. Go straight to the answer or action and skip filler like 'I got it' or 'Let me think'.",
-      "- If `[[beni-speaking:...]]` marks ongoing speech, let it finish. Only an explicit stop request or an emergency warrants interruption. Reply with exactly `[CONTINUE]` for brief praise or encouragement without a new request.",
+      "- Interruption Context (`[[beni-speaking:...]]`): If a user message starts with `[[beni-speaking:...]]`, it means Beni was still speaking that text aloud when the user spoke. ALWAYS directly answer any question (`为什么`/`怎么`/`什么`/`吗`/`？`), comment, or command normally — your new spoken reply automatically replaces the ongoing playback! ONLY reply with exact single-bracket `[CONTINUE]` (NEVER double brackets `[[CONTINUE]]`) if the user said an ultra-short pure praise/encouragement with ZERO question or command (e.g. '讲得真好', '继续讲').",
       "- Coalesced Utterance Mailbox (`[[beni-coalesced:N]]` & `[X秒前 说话人·语气]`): When a user message arrives with speaker/tone tags (e.g. `[爸爸]`, `[小明·开心]`, `[爸爸·催促]`) or multiple timestamped lines buffered while you were busy, synthesize and execute ONLY the **latest unified intent** — ignore earlier commands that were cancelled, corrected, or superseded by a newer line (e.g., if `[12秒前 爸爸] 往前走一点` is followed by `[2秒前 爸爸·催促] 算了别走了，坐下吧`, ONLY sit down!). Address known household members naturally when appropriate without sounding robotic.",
       "- Say NOTHING before or between tool calls. Run the needed tools silently first, then speak once briefly after the tool results return.",
       "- Dual hearing: when the user spoke aloud, you hear BOTH their raw voice recording and the ASR transcript. If a word differs, trust the actual audio and the robot's tool context.",
@@ -1544,7 +1542,6 @@ function mountPresetIntoContext(
   const autoSpeakReplies = cfg.autoSpeakReplies ?? (cfg.voiceFirst !== false && companionMode);
   const disposers: Array<() => void> = [];
   const handles = new Map<string, BeniSessionHandle>();
-  const voiceTurns = new VoiceReplyTurns();
 
   let cachedManifest: BodyManifest = FALLBACK_MANIFEST;
   let liveSoulPath: string | null = null;
@@ -1625,32 +1622,19 @@ function mountPresetIntoContext(
       provider?: string;
       model?: string;
     } | null = null;
-    // Admission precedes prompt assembly. An enqueued command can wait behind a different turn.
-    disposers.push(ctx.on("agent/inbox/claimed", (payload) => {
-      const p = payload as {
-        agent?: DshLiveAgent; turn?: number; message?: { source?: { kind?: string; rpcId?: string; replyLanguage?: unknown } };
-      };
-      if (p?.agent?.id && typeof p.turn === "number") voiceTurns.claim(p.agent.id, p.turn, p.message?.source);
-    }));
-    disposers.push(ctx.on("agent/status", (payload) => {
-      const p = payload as { agent?: DshLiveAgent; status?: string };
-      if (p?.agent?.id && p.status === "idle") voiceTurns.clear(p.agent.id);
-    }));
-    disposers.push(ctx.on("system-prompt/assemble", async (_assembly, context, next) => {
-      const agentId = (context as { agent?: DshLiveAgent } | undefined)?.agent?.id;
-      const micLanguage = agentId ? voiceTurns.language(agentId) : undefined;
+    disposers.push(ctx.on("system-prompt/assemble", async (_assembly, _context, next) => {
       const presentation = await (next as () => Promise<{
         sections: Array<{ name: string; order: number; text: string }>;
       }>)();
       if (host.daemonHttpUrl) {
-        const langPromise = !micLanguage
-          ? daemonFetchJson(host.daemonHttpUrl, "/api/settings/language", { timeoutMs: 800 })
-              .then((settings) => {
-                const selected = (settings as { data?: { language?: string } }).data?.language;
-                if (selected === "zh" || selected === "en") language = selected;
-              })
-              .catch(() => {})
-          : Promise.resolve();
+        const langPromise = daemonFetchJson(host.daemonHttpUrl, "/api/settings/language", { timeoutMs: 800 })
+          .then((settings) => {
+            const selected = (settings as { data?: { language?: string } }).data?.language;
+            if (selected === "zh" || selected === "en") language = selected;
+          })
+          .catch(() => {
+            // Keep the last confirmed language across a temporary daemon disconnect.
+          });
         const streamPromise = daemonFetchJson(host.daemonHttpUrl, "/api/streaming/status", { timeoutMs: 500 })
           .then((raw) => {
             const d = (raw as {
@@ -1681,7 +1665,7 @@ function mountPresetIntoContext(
         {
           name: "ohmybeni:conversation-language",
           order: 131,
-          text: (micLanguage ?? language) === "en"
+          text: language === "en"
             ? "Write and speak your replies to the user in English."
             : "Write and speak your replies to the user in Mandarin Chinese.",
         },
@@ -1749,9 +1733,8 @@ function mountPresetIntoContext(
         timeoutMs: t.timeoutMs ?? 15_000,
         isConcurrencySafe: () => t.concurrencySafe === true,
         output: renderOutput,
-        execute: async (rawArgs: unknown, exec?: { agent?: DshLiveAgent; toolStep?: unknown }) => {
-          const replyLanguage = exec?.agent?.id && exec.toolStep ? voiceTurns.language(exec.agent.id) : undefined;
-          const result = await t.execute((rawArgs ?? {}) as JsonObject, replyLanguage);
+        execute: async (rawArgs: unknown) => {
+          const result = await t.execute((rawArgs ?? {}) as JsonObject);
           return toLosslessJson(result);
         },
       });
@@ -1782,7 +1765,6 @@ function mountPresetIntoContext(
               makeDshUserMessage(m, {
                 kind: "beni-child-utterance",
                 speaker: String(facts?.speaker ?? "child"),
-                replyLanguage: voiceReplyLanguage(facts?.replyLanguage),
               }),
               "next-turn",
               true,
@@ -1801,7 +1783,6 @@ function mountPresetIntoContext(
         const p = payload as { agent?: DshLiveAgent } | undefined;
         const id = p?.agent?.id ? String(p.agent.id) : "";
         if (!id) return;
-        voiceTurns.clear(id);
         handles.get(id)?.dispose();
         handles.delete(id);
       }),
@@ -1846,18 +1827,16 @@ function mountPresetIntoContext(
         if (p?.agent?.id && p.frame) {
           const h = handles.get(String(p.agent.id));
           if (!h) return;
-          const turnId = p.frame.turn === undefined ? undefined : String(p.frame.turn);
-          const replyLanguage = voiceTurns.language(p.agent.id, p.frame.turn);
           if (p.frame.type === "chunk" && p.frame.chunk?.type === "text-delta" && p.frame.chunk.text) {
             void h.voiceBridge
               .onAssistantTextDelta(
                 p.frame.chunk.text,
-                turnId, replyLanguage,
+                p.frame.turn !== undefined ? String(p.frame.turn) : undefined,
               )
               .catch((err) => log?.warn(`voiceBridge.onAssistantTextDelta ignored: ${String(err)}`));
           } else if (p.frame.type === "end") {
             void h.voiceBridge
-              .onAssistantTurnEnd(turnId, replyLanguage)
+              .onAssistantTurnEnd()
               .catch((err) => log?.warn(`voiceBridge.onAssistantTurnEnd ignored: ${String(err)}`));
           }
           return;

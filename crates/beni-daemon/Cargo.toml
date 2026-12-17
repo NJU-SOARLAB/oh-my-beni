@@ -46,7 +46,6 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
-whatlang = "0.18"
 zenoh.workspace = true
 
 [dev-dependencies]

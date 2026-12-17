@@ -1,7 +1,7 @@
 import { t, fmt } from "../i18n";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ignoredVoiceRecordingMessage, uploadVoiceAudio, type UiRole } from "../api";
+import { uploadVoiceAudio, type UiRole } from "../api";
 import type { HandsFreeVoiceState } from "./useHandsFreeVoice";
 import { openAudioInputStream } from "./audioInput";
 import { triggerHaptic } from "../platformBridge";
@@ -108,19 +108,8 @@ export function useVoiceQuickMic({
           return;
         }
         setUploading(true);
-        void uploadVoiceAudio(blob, {
-          dispatchToDsh: true,
-          role,
-          mode: "manual",
-          awake: true,
-          overlappedReply: overlappedReply(),
-        })
+        void uploadVoiceAudio(blob, { dispatchToDsh: true, role, mode: "manual", awake: true })
           .then((res) => {
-            const ignoredMessage = ignoredVoiceRecordingMessage(res.action);
-            if (ignoredMessage) {
-              notify(ignoredMessage);
-              return;
-            }
             if (res.transcript) {
               notify(
                 res.delegated_task
@@ -135,7 +124,7 @@ export function useVoiceQuickMic({
           .finally(() => setUploading(false));
       };
       recorderRef.current = recorder;
-      const overlappedReply = handsFree.startTrackedRecording(recorder);
+      recorder.start();
       pttStartedRef.current = true;
       setPttRecording(true);
       triggerHaptic("medium");
@@ -143,7 +132,7 @@ export function useVoiceQuickMic({
       cleanupTracks();
       notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (err as Error).message));
     }
-  }, [cleanupTracks, demoMode, handsFree.connected, handsFree.startTrackedRecording, notify, role]);
+  }, [cleanupTracks, demoMode, handsFree.connected, notify, role]);
 
   const stopPtt = useCallback(() => {
     setPttRecording(false);

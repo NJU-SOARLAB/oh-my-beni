@@ -53,8 +53,8 @@ describe("Agent model picker", () => {
     expect(apiRequest).toHaveBeenCalledWith("/api/omni/config", expect.objectContaining({ body: high }));
   });
 
-  it.each(["deepseek", "gemini_audio"] as const)("switches from %s filtering to local rules for GPT", async (gatekeeper_backend) => {
-    vi.mocked(apiRequest).mockResolvedValue({ data: omni });
+  it.each(["deepseek", "gemini_audio"] as const)("preserves %s filtering when switching to GPT", async (gatekeeper_backend) => {
+    vi.mocked(apiRequest).mockResolvedValue({ data: { ...omni, gatekeeper_backend } });
     vi.mocked(dshConsoleRequest).mockResolvedValue({ model: gpt });
     await selectAgentModel(
       { ...deepseek, provider: gpt.provider, id: gpt.model, chatgpt: true },
@@ -66,15 +66,16 @@ describe("Agent model picker", () => {
     expect(apiRequest).toHaveBeenCalledWith(
       "/api/omni/config",
       expect.objectContaining({
-        body: { worker_provider: gpt.provider, worker_model: gpt.model, worker_reasoning_effort: "low", gatekeeper_backend: "deterministic_only" },
+        body: { worker_provider: gpt.provider, worker_model: gpt.model, worker_reasoning_effort: "low" },
       }),
     );
   });
 
-  it("fails if a GPT worker switch leaves the cloud filter active", async () => {
+  it("succeeds when a GPT worker switch keeps the cloud filter active", async () => {
     vi.mocked(apiRequest).mockResolvedValue({ data: { ...omni, gatekeeper_backend: "deepseek" } });
     vi.mocked(dshConsoleRequest).mockResolvedValue({ model: gpt });
-    await expect(selectAgentModel({ ...deepseek, provider: gpt.provider, id: gpt.model }, context)).rejects.toThrow();
+    const result = await selectAgentModel({ ...deepseek, provider: gpt.provider, id: gpt.model }, context);
+    expect(result.config?.gatekeeper_backend).toBe("deepseek");
   });
 
   it("preserves custom filters on independently configured OpenAI routes", async () => {

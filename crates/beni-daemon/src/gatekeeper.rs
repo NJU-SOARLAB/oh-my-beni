@@ -270,221 +270,6 @@ pub fn is_third_person_robot_mention(transcript: &str, robot_name: &str) -> bool
     false
 }
 
-const DIRECT_EN: &[&str] = &[
-    "stand up", "sit down", "move forward", "walk forward", "turn left", "turn right",
-    "follow me", "what time is it", "battery level", "rainbow light",
-];
-
-/// Select the spoken reply language using only the accepted, wake-stripped transcript.
-/// Numbers, names and abbreviations alone give no evidence for English.
-pub(crate) fn voice_reply_language(command: &str) -> crate::omni_realtime::ConversationLanguage {
-    use crate::omni_realtime::ConversationLanguage::{En, Zh};
-
-    fn latin_letter(c: char) -> bool {
-        c.is_alphabetic() && matches!(c as u32, 0x41..=0x7a | 0xc0..=0x24f | 0x1e00..=0x1eff)
-    }
-    fn english_number(word: &str) -> bool {
-        matches!(word, "zero" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten"
-            | "eleven" | "twelve" | "thirteen" | "fourteen" | "fifteen" | "sixteen" | "seventeen" | "eighteen" | "nineteen"
-            | "twenty" | "thirty" | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety" | "hundred" | "thousand" | "million")
-    }
-    fn english_command(word: &str) -> bool {
-        matches!(word, "again" | "continue" | "repeat" | "stop" | "halt" | "freeze" | "wait" | "pause"
-            | "resume" | "sit" | "stand" | "walk" | "run" | "move" | "turn" | "follow" | "look" | "jump"
-            | "dance" | "wave" | "nod" | "spin" | "go" | "forward" | "backward" | "left" | "right"
-            | "wiggle" | "shake" | "tilt" | "bow" | "crouch" | "stow" | "dock" | "return" | "roll"
-            | "lie" | "wake" | "sleep" | "smile" | "bark" | "talk" | "listen" | "watch" | "bring" | "fetch"
-            | "faster" | "slower" | "louder" | "quieter" | "please" | "help" | "read" | "tell" | "say"
-            | "speak" | "sing" | "play" | "count" | "show" | "find" | "draw" | "write" | "make" | "give"
-            | "explain" | "describe" | "calculate" | "translate" | "define" | "spell" | "summarize" | "compare"
-            | "recommend" | "teach" | "name" | "list" | "open" | "close" | "switch" | "set" | "check" | "take")
-    }
-
-    let normalized = command.trim().to_lowercase().replace('’', "'").replace(['-', '‐', '‑'], " ");
-    let text = normalized.trim_start_matches(|c: char| !c.is_alphabetic() && !c.is_numeric());
-    // A greeting may be in a different language from the actual request.
-    let body = after_greeting(text);
-    let body = if body.is_empty() { text } else { body };
-    let words: Vec<&str> = body.split(|c: char| !latin_letter(c) && c != '\'')
-        .map(|s| s.trim_matches('\'')).filter(|s| !s.is_empty()).collect();
-    let Some(&first) = words.first() else { return Zh };
-    let count = words.len();
-    let english_frame = english_command(first) || matches!(first,
-        "what" | "what's" | "when" | "where" | "where's" | "which" | "who" | "who's" | "whose" | "why" | "how" | "how's"
-        | "are" | "were" | "does" | "did" | "should" | "would" | "could" | "i'm" | "i'd" | "i'll" | "let's"
-        | "it's" | "that's" | "i've" | "you're" | "we're" | "we" | "they" | "she" | "these" | "those" | "this" | "it" | "you" | "my" | "your"
-        | "more" | "another" | "good" | "nice")
-        || starts_with_phrase(body, &[
-            "can you", "can i", "can we", "do you", "do we", "do the", "will you", "will it", "let me", "let us",
-            "i want", "i need", "i feel", "i like", "i love", "i have", "i am", "i agree", "i see", "i did", "i know",
-            "i understand", "i don't", "i wish",
-            "is it", "is there", "is the", "is that", "is this", "is your", "is my", "was it", "was the", "was that", "was there",
-            "come here", "come back", "come closer", "come with", "come to", "come on", "high five", "a story", "a joke",
-            "a song", "be careful", "all done", "thank you", "sounds good", "well done", "great job",
-        ]);
-
-    if let Some((end, _)) = body.char_indices().find(|(_, c)| c.is_alphabetic() && !latin_letter(*c)) {
-        // English requests can name a Chinese subject. Chinese requests often name an English
-        // product or phrase. Inspect the request frame before the first script change.
-        let english_head = body[..end].trim();
-        let head_words = english_head.split(|c: char| !latin_letter(c)).filter(|s| !s.is_empty()).count();
-        return if english_frame && (head_words >= 2 || (head_words == 1 && matches!(first,
-            "translate" | "describe" | "explain" | "read" | "say" | "spell" | "define"))) { En } else { Zh };
-    }
-
-    if words.iter().any(|word| english_number(word)) && words.iter().all(|word| english_number(word) || *word == "and") { return En; }
-    if body.chars().any(char::is_numeric) && words.iter().all(|word| matches!(*word,
-        "plus" | "minus" | "times" | "multiplied" | "divided" | "by" | "over" | "equals")) { return En; }
-    if count == 1 {
-        let familiar = english_command(first) || matches!(first, "hello" | "hi" | "hey" | "bye" | "goodbye" | "thanks"
-            | "yes" | "no" | "okay" | "ok" | "sure" | "what" | "what's" | "how" | "why" | "when" | "where" | "who"
-            | "come" | "red" | "blue" | "green" | "yellow" | "joke" | "story" | "music" | "time" | "weather");
-        return if familiar { En } else { Zh };
-    }
-    let english_verb = matches!(first, "i" | "he") && words.get(1).is_some_and(|verb|
-        english_command(verb) || verb.ends_with("ed") || verb.ends_with("ing"));
-    if english_frame || english_verb { return En; }
-    // Short, familiar requests are too brief for statistical identification.
-    // Check whole words after mixed-script handling so quoted terms in Chinese stay Chinese.
-    if starts_with_phrase(body, DIRECT_EN) || starts_with_phrase(body, &["back up", "slow down"]) {
-        return En;
-    }
-    if count < 3 { return Zh; }
-
-    // Statistical identification becomes useful for longer, open-ended sentences. Avoid treating
-    // a list of people's or product names as an English sentence just because its script is Latin.
-    if command.split(|c: char| !latin_letter(c)).filter(|s| !s.is_empty())
-        .all(|word| word.starts_with(char::is_uppercase) || matches!(word, "and" | "of" | "de" | "van")) { return Zh; }
-    let markers = words.iter().filter(|word| matches!(**word, "the" | "this" | "that" | "these" | "those"
-        | "there" | "my" | "your" | "with" | "from" | "and" | "of" | "we" | "they" | "she" | "he" | "you"
-        | "i" | "is" | "was" | "are" | "were" | "have" | "has" | "would" | "could" | "should" | "it" | "me")).count();
-    if markers >= 2 { return En; }
-    if whatlang::detect(body).is_some_and(|info| info.lang() == whatlang::Lang::Eng && (markers > 0 || info.confidence() >= 0.5)) { En } else { Zh }
-}
-
-// Keep the word boundaries: “Beni” is a name, “benefit” is not. Mandarin words
-// need no separating space. All matching is on a view; callers keep the original transcript.
-fn spoken_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    if prefix.is_empty() { return None; }
-    let rest = text.strip_prefix(prefix)?;
-    let joined = prefix.ends_with(|c: char| c.is_ascii_alphanumeric())
-        && rest.starts_with(|c: char| c.is_ascii_alphanumeric());
-    (!joined).then_some(rest)
-}
-
-fn starts_with_phrase(text: &str, choices: &[&str]) -> bool {
-    choices.iter().any(|word| spoken_prefix(text, word).is_some())
-}
-
-fn address_separator(c: char) -> bool {
-    c.is_whitespace() || matches!(c, ',' | '，' | '、' | ':' | '：' | '.' | '。' | '!' | '！' | '?' | '？' | '—')
-}
-
-fn after_greeting(text: &str) -> &str {
-    ["hey", "hello", "hi", "okay", "ok", "excuse me", "你好", "嘿", "嗨", "哈喽"]
-        .iter().find_map(|g| spoken_prefix(text, g))
-        .map_or(text, |rest| rest.trim_start_matches(address_separator))
-}
-
-fn addresses_someone_else(text: &str) -> bool {
-    let text = after_greeting(text);
-    let family = ["mom", "mommy", "mum", "mother", "dad", "daddy", "father", "grandma", "grandpa",
-        "honey", "sweetheart", "alexa", "siri", "妈妈", "妈咪", "爸爸", "爹地", "爷爷", "奶奶", "姥姥", "姥爷",
-        "外公", "外婆", "老公", "老婆", "宝宝", "宝贝", "姐姐", "哥哥", "妹妹", "弟弟", "爸", "妈", "小爱同学"];
-    for name in family {
-        let Some(rest) = spoken_prefix(text, name) else { continue };
-        let rest = rest.trim_start();
-        if rest.is_empty() || rest.starts_with([',', '，', '!', '！', ':', '：', '、'])
-            || starts_with_phrase(rest, &["can you", "could you", "would you", "will you", "you", "please", "pass", "come",
-                "take", "look", "get", "turn", "go", "bring", "快", "你", "我们", "咱们", "let's", "请", "帮我", "给我", "把", "来", "别", "去", "看一下"]) {
-            return true;
-        }
-    }
-    if let Some((name, next)) = text.split_once([',', '，', ':', '：']) {
-        let name = name.trim();
-        let named = (name.len() >= 2 && name.bytes().all(|c| c.is_ascii_alphabetic()) && !name.ends_with("ly")
-            && !["first", "next", "now", "tomorrow", "today", "well", "wait", "okay", "ok", "yes", "no", "please", "then", "so", "sure", "thanks"].contains(&name))
-            || (name.starts_with('小') && (2..=3).contains(&name.chars().count()));
-        if named && starts_with_phrase(next.trim_start(), &["can you", "could you", "would you", "please", "pass", "bring", "come here", "turn", "你", "帮我", "快来", "把"]) {
-            return true;
-        }
-    }
-    starts_with_phrase(text, &["hello operator", "喂，您好", "喂，快递", "放门口就行", "leave it at the door"])
-}
-
-/// A local check for whom the speaker is addressing. A wake detection enables listening;
-/// it never turns a report about the robot or a command addressed to a family member into a robot request.
-pub(crate) fn is_robot_directed(original: &str, command: &str, robot_name: &str, wake_words: &[String], wake_evidence: bool) -> bool {
-    let original = original.trim().to_lowercase().replace('’', "'");
-    let command = command.trim().to_lowercase().replace('’', "'");
-    let original = original.trim_matches(address_separator);
-    let command = command.trim_matches(address_separator);
-    if command.is_empty() || original.is_empty() { return false; }
-
-    let names = crate::core::effective_wake_words(robot_name, wake_words);
-    let head = after_greeting(original);
-    let aliases: &[&str] = if crate::core::is_beni_family_name(robot_name) {
-        &["benny", "benni", "bennie", "banni", "banny", "巴尼", "板尼", "班妮"]
-    } else { &[] };
-    let named_tail = names.iter().map(String::as_str).chain(aliases.iter().copied())
-        .filter_map(|name| spoken_prefix(head, &name.to_lowercase())).min_by_key(|tail| tail.len());
-    let literal_vocative = named_tail.is_some();
-    if let Some(tail) = named_tail {
-        let bare = tail.trim_start();
-        let first_clause = bare.split([',', '，', '。', '.', ';', '；']).next().unwrap_or(bare);
-        // ASR often omits the comma after a name, so exempt natural address questions such as
-        // “Beni is it raining?” and “班尼能帮我吗”. A possessive or a narrative verb signals a subject.
-        if bare.starts_with("'s") || bare.starts_with(['的', '它', '他', '她']) || starts_with_phrase(bare, &["was", "were", "has", "had", "did", "is", "can", "will",
-            "just", "needs", "wants", "looks", "said", "told", "went", "能", "会", "昨天", "刚才", "刚刚", "已经", "好像", "没电", "正在充"])
-            && !starts_with_phrase(bare, &["is it", "is there", "is this", "is that", "was it", "were you", "has anyone",
-                "has it", "have you", "did you", "did i", "can you", "can i", "will you", "will it", "just tell", "just do"])
-            && !first_clause.contains(['吗', '么'])
-            && !starts_with_phrase(first_clause, &["能帮我", "能不能", "会不会", "刚才你", "刚刚你", "昨天你", "能给我"]) {
-            return false;
-        }
-    } else if command != original {
-        // The wake matcher tolerates ASR variants. Accept a standalone phonetic call-name, but
-        // never discard other words before it (e.g. “I told Beni, …” or “我跟班尼说…”).
-        let Some(prefix) = original.strip_suffix(command) else { return false };
-        let call = after_greeting(prefix.trim_matches(address_separator));
-        let one_name = !call.is_empty() && call.chars().all(char::is_alphanumeric)
-            && if call.is_ascii() { call.len() <= 15 } else { call.chars().count() <= 3 };
-        if !wake_evidence || !one_name || !matches!(crate::omni_realtime::match_wake_word(call, &names), crate::omni_realtime::WakeMatch::WakeOnly) {
-            return false;
-        }
-    }
-    let tail = named_tail.map(|s| s.trim_matches(address_separator));
-    let text = if command == original { tail.unwrap_or(command) } else { command };
-    if !text.chars().any(char::is_alphanumeric) || matches!(text, "uh" | "um" | "hmm" | "erm" | "嗯" | "啊" | "呃") {
-        return false;
-    }
-    if addresses_someone_else(text) || tail.is_some_and(addresses_someone_else) { return false; }
-    let reports = ["i told", "i asked", "he said", "she said", "they said", "mom said", "dad said", "the robot said",
-        "i was telling", "he told", "she told", "他说", "她说", "我让班尼", "我跟班尼说", "妈妈说", "爸爸说"];
-    if starts_with_phrase(original, &reports) || starts_with_phrase(text, &reports) || tail.is_some_and(|t| starts_with_phrase(t, &reports)) {
-        return false;
-    }
-    if literal_vocative || command != original { return true; }
-
-    // With a separate acoustic wake (or a manual mic), retain questions about arbitrary topics,
-    // common imperatives, and conversational turns. An unrelated declarative is ambiguous.
-    let request = starts_with_phrase(text, &["you", "your", "what", "which", "when", "where", "who", "whose", "why", "how",
-        "can you", "could you", "would you", "will you", "can i", "is it", "is there", "are you", "do you", "do i", "did you",
-        "please", "tell", "show", "explain", "describe", "count", "calculate", "translate", "spell", "define", "say", "sing",
-        "play", "look", "help", "find", "read", "summarize", "continue", "repeat", "remember", "write", "draw", "come", "go", "turn", "move",
-        "dance", "sit", "stand", "jump", "walk", "follow", "light", "wave", "nod", "take a picture", "i want to hear", "i'd like", "thank you", "thanks",
-        "你", "请", "帮我", "帮", "告诉我", "给我", "给", "我想", "我要听", "我要看", "我想听", "能不能", "可不可以", "会不会", "讲", "说", "算", "唱", "读", "查", "播放",
-        "找", "找下", "找一下", "寻找", "去", "来", "过来", "过去", "带", "跟", "追", "避开", "绕", "绕开", "离", "回", "拍", "拿", "叫", "陪", "玩", "聊", "画", "写", "记", "看", "听", "试", "换", "调", "开", "关", "放", "点", "摇", "歪", "逛", "巡逻", "探索", "扫描",
-        "站起来", "起立", "趴下", "坐下", "蹲下", "左转", "右转", "前进", "后退", "点头", "抬头", "低头", "摇头", "跟着我", "回充", "转圈", "打开", "关掉", "关上", "看看", "看一下", "跳", "转", "走", "往", "向", "继续", "解释", "翻译", "再来", "谢谢", "别", "不要", "先", "再", "把", "让", "快", "慢", "站", "坐", "趴", "蹲", "起", "停"])
-        || ["什么", "为什么", "怎么", "多少", "几点", "哪里", "在哪", "哪儿", "哪边", "哪个", "几岁", "等于几", "有没有", "是不是", "能不能", "可以吗", "好不好", "行不行", "对不对"].iter().any(|cue| text.contains(cue))
-        || text.ends_with(['吗', '呢']);
-    let numeric = |c: char| c.is_numeric() || "零一二三四五六七八九十百千万".contains(c);
-    let number_or_math = text.chars().any(numeric)
-        && text.chars().all(|c| numeric(c) || c.is_whitespace() || "+-−*/×÷%=^().,加减乘除等于".contains(c));
-    request || number_or_math || matches!(text, "hello" | "hi" | "你好") || (wake_evidence && (starts_with_phrase(text, &["i feel", "i'm feeling", "i like", "i love", "i need", "my favorite", "我有点", "我觉得", "我喜欢"])
-        || matches!(text, "yes" | "no" | "okay" | "sure" | "是" | "好" | "好的" | "不" | "对")))
-}
-
 /// Lightweight deterministic detector for unmistakable direct robot commands/questions used as
 /// a safe fallback in `deterministic_only` or continuous-mode cloud-outage fallback.
 pub fn looks_like_direct_robot_command(text: &str) -> bool {
@@ -502,6 +287,10 @@ pub fn looks_like_direct_robot_command(text: &str) -> bool {
     if DIRECT_ZH.iter().any(|k| clean.contains(k)) {
         return true;
     }
+    const DIRECT_EN: &[&str] = &[
+        "stand up", "sit down", "move forward", "walk forward", "turn left", "turn right",
+        "follow me", "what time is it", "battery level", "rainbow light",
+    ];
     DIRECT_EN.iter().any(|k| lower.contains(k))
 }
 
@@ -724,7 +513,7 @@ impl GatekeeperManager {
         let mut guard = self.inner.lock().await;
         Self::prune_window_locked(&mut guard, now, window_secs);
         // Only IGNORE and BACKCHANNEL stay strictly in Gatekeeper's ambient buffer
-        if !rec.utterance.is_empty() && matches!(
+        if matches!(
             decision.action,
             GatekeeperAction::Ignore | GatekeeperAction::Backchannel
         ) {
@@ -949,8 +738,8 @@ impl GatekeeperManager {
         let (user_prompt, secs_since_main) = self
             .build_context_prompt(&input, &cfg.robot_name, cfg.gatekeeper_window_secs)
             .await;
-        let active_dialogue = !cfg.single_command_wake() && (input.effective_awake
-            || secs_since_main.is_some_and(|s| s <= 35));
+        let active_dialogue = input.effective_awake
+            || secs_since_main.is_some_and(|s| s <= 35);
 
         let res = match cfg.gatekeeper_backend.as_str() {
             "gemini_audio" => {
@@ -963,7 +752,7 @@ impl GatekeeperManager {
         match res {
             Ok(mut decision) => {
                 // Safety guard 1: never output BACKCHANNEL when Beni is idle (not speaking)
-                if decision.action == GatekeeperAction::Backchannel && !input.beni_speaking && !cfg.single_command_wake() {
+                if decision.action == GatekeeperAction::Backchannel && !input.beni_speaking {
                     decision.action = if active_dialogue {
                         GatekeeperAction::Dispatch
                     } else {
@@ -1393,100 +1182,6 @@ mod tests {
     }
 
     #[test]
-    fn voice_reply_language_understands_short_and_open_english_requests() {
-        use crate::omni_realtime::ConversationLanguage::En;
-        for command in ["Stop!", "HELLO.", "Go", "Tell me a story", "What’s 2+2?", "2 plus 2", "42 divided by 6",
-            "Turn the LED blue.", "Can you read Huck Finn?", "Why?", "What is Schrödinger's equation?",
-            "Shake your head", "Wiggle", "Crouch.", "Return to dock", "Lie down", "Well done!", "Weather?",
-            "Good morning", "nice job", "more please", "another one", "a story", "high five", "thank you", "what?", "who?",
-            "one", "thirteen", "twenty-one", "one hundred and two", "I agree", "I'm happy", "It's cold", "It worked", "He smiled", "You rock", "I dance", "We won", "My turn", "High-five!",
-            "The sky looks almost purple tonight.", "We saw two giraffes at the zoo yesterday.", "Please explain photosynthesis."] {
-            assert_eq!(voice_reply_language(command), En, "{command}");
-        }
-    }
-
-    #[test]
-    fn short_commands_use_the_same_language_as_longer_requests() {
-        use crate::omni_realtime::ConversationLanguage::{En, Zh};
-        for text in DIRECT_EN.iter().copied().chain(["back up", "slow down", "Hey, battery level?", "RAINBOW LIGHT!"]) {
-            assert_eq!(voice_reply_language(text), En, "{text}");
-        }
-        for text in ["42", "Taylor Swift", "battery level 是什么意思？", "打开 rainbow light"] {
-            assert_eq!(voice_reply_language(text), Zh, "{text}");
-        }
-    }
-
-    #[test]
-    fn voice_reply_language_follows_the_request_in_mixed_transcripts() {
-        use crate::omni_realtime::ConversationLanguage::{En, Zh};
-        for (command, expected) in [("tell me about 熊猫", En), ("How do you pronounce 你好?", En), ("Translate 西瓜", En),
-            ("你好，please explain photosynthesis", En), ("Can you tell me what 心想事成 means?", En),
-            ("帮我把 LED 调到 20%", Zh), ("打开 Wi-Fi", Zh), ("Hello，帮我开灯。", Zh), ("3 加 5 等于几？", Zh),
-            ("我想听 Taylor Swift 的歌", Zh), ("OpenAI 是什么？", Zh), ("what 这个词怎么念？", Zh)] {
-            assert_eq!(voice_reply_language(command), expected, "{command}");
-        }
-    }
-
-    #[test]
-    fn voice_reply_language_defaults_other_languages_numbers_and_names_to_chinese() {
-        use crate::omni_realtime::ConversationLanguage::Zh;
-        for command in ["给我讲个故事", "ありがとう", "Привет!", "Bonjour, comment ça va?", "Hola, ¿cómo estás?",
-            "No quiero hablar ahora.", "Hallo, wie geht es dir?", "Was ist das?", "Come stai?", "Jack and Jill", "42", "2 + 2", "12.5%", "😊", "", "Beni", "Taylor Swift",
-            "LCD", "LED Wi-Fi", "GPT-5", "John Paul Jones", "OpenAI", "Washington DC"] {
-            assert_eq!(voice_reply_language(command), Zh, "{command}");
-        }
-    }
-
-    #[test]
-    fn addressee_check_accepts_requests_and_conversation_without_changing_the_transcript() {
-        for (original, command, wake) in [
-            ("Hey Beni, tell Mom a story about 3 dragons!", "tell Mom a story about 3 dragons!", true),
-            ("Beni, I had a tough day.", "I had a tough day.", true),
-            ("Beni, what's 2.5 × 4?", "what's 2.5 × 4?", true),
-            ("班尼今天的天气怎么样", "今天的天气怎么样", true), ("Beni, is it raining?", "is it raining?", true),
-            ("班尼，给妈妈讲个故事吧。", "给妈妈讲个故事吧。", true),
-            ("班尼能帮我把 LED 调到 20% 吗", "能帮我把 LED 调到 20% 吗", true),
-            ("Benny, tell me what she said.", "tell me what she said.", true),
-            ("帮我把音量调低", "帮我把音量调低", false),
-            ("我要听霸王龙的", "我要听霸王龙的", false),
-            ("Can you count to 12 in 中文?", "Can you count to 12 in 中文?", false),
-            ("42", "42", true), ("三加五", "三加五", false), ("8 / 2?", "8 / 2?", false),
-            ("Mom在哪里?", "Mom在哪里?", true), ("I feel sad", "I feel sad", true),
-            ("Hi Banny, play some music", "play some music", true),
-            ("找下我在哪，我穿着黑色的衣服坐在电脑前面", "找下我在哪，我穿着黑色的衣服坐在电脑前面", false),
-            ("去那边看看", "去那边看看", false),
-            ("过来一下", "过来一下", false),
-            ("我在哪儿", "我在哪儿", false),
-        ] {
-            assert!(is_robot_directed(original, command, "Beni", &[], wake), "{original}");
-        }
-        assert!(is_robot_directed("豆豆，我今天有点累。", "我今天有点累。", "豆豆", &[], true));
-        assert!(is_robot_directed("Hey Milo, I had a tough day", "I had a tough day", "Milo", &[], true));
-    }
-
-    #[test]
-    fn addressee_check_rejects_reported_and_redirected_commands_and_ambient_statements() {
-        for (original, command) in [
-            ("I told Beni to turn left", "to turn left"), ("Tell Beni, turn left", "turn left"),
-            ("I told Beni to turn left", "I told Beni to turn left"),
-            ("I asked Beni to stand up", "stand up"), ("我跟班尼说，往前走", "往前走"),
-            ("Beni was charging.", "was charging."), ("Beni's on the floor", "'s on the floor"),
-            ("班尼的电量还有多少", "的电量还有多少"), ("班尼刚才充了一会儿", "刚才充了一会儿"),
-            ("班尼刚才充了一会儿，应该够玩一晚上，你先别管它了。", "刚才充了一会儿，应该够玩一晚上，你先别管它了。"),
-            ("Benny is very cute", "is very cute"), ("Beni, Mom, can you pass the salt?", "Mom, can you pass the salt?"),
-            ("Beni, Dad, can you pass me the salt?", "Dad, can you pass me the salt?"),
-            ("Mom can you come here?", "Mom can you come here?"), ("爸爸帮我开门", "爸爸帮我开门"),
-            ("Alex, can you book dinner?", "Alex, can you book dinner?"),
-            ("我昨天买了牛奶。", "我昨天买了牛奶。"), ("The train was late.", "The train was late."),
-            ("Bennett dances well", "dances well"), ("", ""), ("Hmm", "Hmm"),
-        ] {
-            for wake in [true, false] {
-                assert!(!is_robot_directed(original, command, "Beni", &[], wake), "{original} wake={wake}");
-            }
-        }
-    }
-
-    #[test]
     fn parses_structured_gatekeeper_json_with_fences_and_aliases() {
         let d = parse_gatekeeper_json(
             "```json\n{\"action\":\"INTERRUPT_AND_DISPATCH\",\"tone\":\"催促\",\"confidence\":0.97,\"reason\":\"覆盖旧指令\"}\n```",
@@ -1507,7 +1202,6 @@ mod tests {
         let omni = OmniRealtimeManager::load(&secret_path);
         omni.update_config(crate::omni_realtime::OmniConfigPatch {
             deepseek_api_key: Some("sk-test-local-mock".into()),
-            wake_mode: Some("continuous".into()),
             gatekeeper_enabled: Some(true),
             gatekeeper_backend: Some("deepseek".into()),
             gatekeeper_model: Some("deepseek-chat".into()),
@@ -1561,10 +1255,6 @@ mod tests {
         let snap = gk.snapshot(&cfg).await;
         assert_eq!(snap.counters.ignored, 1);
         assert_eq!(snap.ambient_count, 2);
-        gk.record_decision("", None, None, &dec, 30).await;
-        let redacted = gk.snapshot(&cfg).await;
-        assert_eq!(redacted.counters.ignored, 2);
-        assert_eq!(redacted.ambient_count, 2);
         h1.abort();
 
         // 2. Deterministic fast-track BACKCHANNEL while speaking (0 ms, no LLM needed!)
@@ -1732,17 +1422,6 @@ mod tests {
             )
             .await;
         assert_eq!(side_dec.action, GatekeeperAction::Ignore);
-
-        // In one-shot mode a previous conversation must never overturn the judge's rejection.
-        let mut single = cfg.clone();
-        single.wake_mode = "wake_word".into();
-        single.awake_window_secs = 0;
-        let still_ignored = gk_fu.evaluate(&single, GatekeeperEvalInput {
-            utterance: "你说的是什么意思？", speaker_name: None, speaker_role: None, wake_mode: "wake_word",
-            effective_awake: true, beni_speaking: false, speaking_snippet: None, active_goals: vec![],
-            dsh_running: false, extra_main_turns: vec![], pcm16k: None,
-        }).await;
-        assert_eq!(still_ignored.action, GatekeeperAction::Ignore);
 
         h2.abort();
         h3.abort();

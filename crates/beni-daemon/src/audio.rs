@@ -5,7 +5,6 @@
 //! - Streaming `SpeechChannel` sentence chunker + instant barge-in cancellation returning `spokenText`!
 
 use crate::omni_realtime::{ConversationLanguage, OmniRealtimeManager, SynthesizedTts};
-use crate::voice_receipts::VoiceReceipts;
 #[cfg(any(feature = "desktop-tts", feature = "ffmpeg-video"))]
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
@@ -34,26 +33,10 @@ pub trait SystemTtsProvider: Send + Sync {
         text: &'a str,
         voice: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>>;
-
-    /// Each spoken turn can override the dashboard language. Older providers
-    /// may keep selecting the voice themselves.
-    fn synthesize_pcm48k_in_language<'a>(
-        &'a self,
-        text: &'a str,
-        voice: Option<&'a str>,
-        _language: Option<ConversationLanguage>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
-        self.synthesize_pcm48k(text, voice)
-    }
 }
 
 /// Pluggable platform-native offline ASR recognizer (e.g. iOS 26 `SpeechAnalyzer` / `SFSpeechRecognizer`).
 pub trait SystemAsrProvider: Send + Sync {
-    /// Native app callbacks can resolve models dynamically. A CLI helper only
-    /// advertises the languages whose offline assets are installed.
-    fn supports_language(&self, _language: ConversationLanguage) -> bool {
-        true
-    }
     fn label(&self) -> &str {
         "system-asr"
     }
@@ -633,11 +616,6 @@ struct SpeechStream {
     epoch: u64,
 }
 
-pub(crate) struct VoiceTurn {
-    _guard: tokio::sync::OwnedMutexGuard<()>,
-    epoch: u64,
-}
-
 /// Session-managed Beni Speaker Audio Engine with streaming sentence queue & instant barge-in cancel.
 pub struct AudioEngine {
     pub config: RwLock<TtsConfig>,
@@ -659,10 +637,6 @@ pub struct AudioEngine {
     duck_gain_bits: AtomicU32,
     last_speaking_end_ms: AtomicU64,
     last_activity: Mutex<Instant>,
-    // Unlike playback_lock (one PCM buffer), this spans a whole spoken turn,
-    // including synthesis and gaps between sentences after speech.end.
-    reply_lock: Arc<Mutex<()>>,
-    receipts: Arc<VoiceReceipts>,
     playback_lock: Mutex<()>,
     last_rms: RwLock<f32>,
     last_provider: RwLock<String>,
@@ -702,8 +676,6 @@ impl AudioEngine {
             duck_gain_bits: AtomicU32::new(1.0f32.to_bits()),
             last_speaking_end_ms: AtomicU64::new(0),
             last_activity: Mutex::new(Instant::now()),
-            reply_lock: Arc::default(),
-            receipts: Arc::default(),
             playback_lock: Mutex::new(()),
             last_rms: RwLock::new(0.0),
             last_provider: RwLock::new("idle".into()),
@@ -781,36 +753,11 @@ impl AudioEngine {
     }
 
     pub async fn has_system_tts(&self) -> bool {
-        if self.system_tts.read().await.is_some() {
-            return true;
-        }
-        // The standalone daemon synthesizes AIFF with macOS say and converts it to
-        // the robot's PCM format with ffmpeg, without an embedded app callback.
-        #[cfg(all(target_os = "macos", feature = "desktop-tts", feature = "ffmpeg-video"))]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            static CLI_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            return *CLI_AVAILABLE.get_or_init(|| {
-                std::env::var_os("PATH").is_some_and(|path| {
-                    ["say", "ffmpeg"].iter().all(|name| {
-                        std::env::split_paths(&path).any(|dir| {
-                            dir.join(name).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                        })
-                    })
-                })
-            });
-        }
-        #[cfg(not(all(target_os = "macos", feature = "desktop-tts", feature = "ffmpeg-video")))]
-        false
+        self.system_tts.read().await.is_some()
     }
 
     pub async fn has_system_asr(&self) -> bool {
-        let Some(provider) = self.system_asr.read().await.clone() else { return false };
-        let language = match self.omni.read().await.clone() {
-            Some(omni) => omni.conversation_language().await,
-            None => ConversationLanguage::default(),
-        };
-        provider.supports_language(language)
+        self.system_asr.read().await.is_some()
     }
 
     pub async fn set_system_tts_voice_info(&self, info: Option<SystemTtsVoiceInfo>) {
@@ -897,54 +844,6 @@ impl AudioEngine {
     /// True if Beni's speaker is actively playing OR finished playing within `tail_ms` (covers physical speaker buffer + room echo).
     pub fn is_speaking(&self) -> bool {
         self.speaking.load(Ordering::Relaxed)
-    }
-
-    pub fn reply_in_progress(&self) -> bool {
-        self.is_speaking() || self.reply_lock.try_lock().is_err()
-    }
-
-    pub(crate) fn warm_receipts(self: &Arc<Self>, language: ConversationLanguage) {
-        self.receipts.warm(self, language);
-    }
-
-    /// Admit one mic command at a time, even if a WebSocket and an upload
-    /// finish recognition together. A stop invalidates outstanding reservations.
-    pub(crate) fn reserve_voice_turn(&self) -> Option<VoiceTurn> {
-        let epoch = self.epoch();
-        let guard = self.reply_lock.clone().try_lock_owned().ok()?;
-        (!self.is_speaking()).then_some(VoiceTurn { _guard: guard, epoch })
-    }
-
-    /// No synthesis or playback waits on the microphone path.
-    pub(crate) fn acknowledge_command(
-        self: &Arc<Self>,
-        turn: VoiceTurn,
-        session: Arc<BeniClientSession>,
-        language: ConversationLanguage,
-    ) -> Option<&'static str> {
-        let mut cancellation = self.cancel_signal.subscribe();
-        let epoch = turn.epoch;
-        if self.epoch() != epoch || self.is_speaking() || self.volume_pct() == 0 {
-            return None;
-        }
-        self.warm_receipts(language);
-        let (label, pcm) = self.receipts.next(language)?;
-        let audio = self.clone();
-        tokio::spawn(async move {
-            let _turn = turn;
-            // Use the regular volume, echo reference and stop checks, without
-            // recording the preset as part of the model's spoken answer.
-            tokio::select! {
-                biased;
-                _ = cancellation.changed() => {}
-                result = audio.play_pcm_ex(&session, &pcm, label, None, true, epoch) => {
-                    if let Err(err) = result {
-                        warn!("Voice acknowledgment skipped: {err:#}");
-                    }
-                }
-            }
-        });
-        Some(label)
     }
 
     /// Volume-compensated speech energy envelope in `0.0..=1.0` so speaking light cues and
@@ -1116,17 +1015,9 @@ impl AudioEngine {
             return Ok(false);
         }
 
-        // Release the mic on transport/encoder errors as well as natural completion.
-        struct Speaking<'a>(&'a AudioEngine);
-        impl Drop for Speaking<'_> {
-            fn drop(&mut self) {
-                self.0.mark_speaking_ended();
-            }
-        }
-        let _speaking = mark_speaking.then(|| {
+        if mark_speaking {
             self.speaking.store(true, Ordering::Relaxed);
-            Speaking(self)
-        });
+        }
         *self.current_text.write().await = label.to_string();
 
         let t0 = Instant::now();
@@ -1188,6 +1079,9 @@ impl AudioEngine {
             }
         }
 
+        if mark_speaking {
+            self.mark_speaking_ended();
+        }
         *self.last_rms.write().await = 0.0;
         Ok(completed)
     }
@@ -1527,15 +1421,9 @@ impl AudioEngine {
         }
     }
 
-    async fn local_speech_config(
-        &self,
-        voice_hint: Option<&str>,
-        reply_language: Option<ConversationLanguage>,
-    ) -> TtsConfig {
+    async fn local_speech_config(&self, voice_hint: Option<&str>) -> TtsConfig {
         let mut config = self.config.read().await.clone();
-        if let Some(language) = reply_language {
-            config.language = language;
-        } else if let Some(omni) = self.omni.read().await.as_ref() {
+        if let Some(omni) = self.omni.read().await.as_ref() {
             config.language = omni.conversation_language().await;
         }
         if config.language == ConversationLanguage::En {
@@ -1553,15 +1441,6 @@ impl AudioEngine {
         text: &str,
         voice_hint: Option<&str>,
     ) -> Result<(Vec<i16>, String)> {
-        self.synthesize_system_in_language(text, voice_hint, None).await
-    }
-
-    pub(crate) async fn synthesize_system_in_language(
-        &self,
-        text: &str,
-        voice_hint: Option<&str>,
-        reply_language: Option<ConversationLanguage>,
-    ) -> Result<(Vec<i16>, String)> {
         let clean = text.trim();
         if clean.is_empty() {
             return Ok((Vec::new(), "empty".into()));
@@ -1569,7 +1448,7 @@ impl AudioEngine {
         let hint = voice_hint.map(str::trim).filter(|s| !s.is_empty());
         let sys_tts = self.system_tts.read().await.clone();
         if let Some(sys) = sys_tts {
-            let pcm = sys.synthesize_pcm48k_in_language(clean, hint, reply_language).await?;
+            let pcm = sys.synthesize_pcm48k(clean, hint).await?;
             let voice_label = if let Some(h) = hint {
                 format!("{}({h})", sys.label())
             } else if let Some(info) = self.system_tts_voice_info.read().await.as_ref() {
@@ -1579,7 +1458,7 @@ impl AudioEngine {
             };
             return Ok((pcm, voice_label));
         }
-        let mut cfg = self.local_speech_config(hint, reply_language).await;
+        let mut cfg = self.local_speech_config(hint).await;
         #[cfg(all(target_os = "macos", feature = "desktop-tts"))]
         {
             cfg.provider = "macos_say".into();
@@ -1588,7 +1467,7 @@ impl AudioEngine {
         {
             cfg.provider = "espeak".into();
         }
-        #[cfg(not(all(feature = "desktop-tts", any(target_os = "macos", target_os = "linux"))))]
+        #[cfg(not(feature = "desktop-tts"))]
         {
             cfg.provider = "tone".into();
         }
@@ -1612,7 +1491,7 @@ impl AudioEngine {
         on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
         epoch: u64,
     ) -> Result<(String, bool)> {
-        self.speak_at_with_options(session, text, None, None, None, on_rms, epoch)
+        self.speak_at_with_options(session, text, None, None, on_rms, epoch)
             .await
     }
 
@@ -1622,12 +1501,11 @@ impl AudioEngine {
         text: &str,
         voice_hint: Option<&str>,
         provider_override: Option<&str>,
-        reply_language: Option<ConversationLanguage>,
         on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
         epoch: u64,
     ) -> Result<(String, bool)> {
         let hint = voice_hint.map(str::trim).filter(|s| !s.is_empty());
-        let mut cfg = self.local_speech_config(hint, reply_language).await;
+        let mut cfg = self.local_speech_config(hint).await;
         if let Some(p) = provider_override.map(str::trim).filter(|s| !s.is_empty()) {
             cfg.provider = p.to_string();
         }
@@ -1635,7 +1513,7 @@ impl AudioEngine {
         let prefer_sys = self.use_system_tts() || cfg.provider == "system";
         let (pcm, provider) = if let Some(ref sys) = sys_tts {
             if prefer_sys || cfg.provider == "auto" {
-                match sys.synthesize_pcm48k_in_language(text, hint, Some(cfg.language)).await {
+                match sys.synthesize_pcm48k(text, hint).await {
                     Ok(pcm) if !pcm.is_empty() => {
                         let label = if let Some(h) = hint {
                             format!("{}({h})", sys.label())
@@ -1685,21 +1563,11 @@ impl AudioEngine {
         on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
         on_complete: Option<Arc<dyn Fn(String) + Send + Sync>>,
     ) -> String {
-        self.begin_reply_stream(session, on_rms, on_complete, None).await
-    }
-
-    pub(crate) async fn begin_reply_stream(
-        self: &Arc<Self>,
-        session: Option<Arc<BeniClientSession>>,
-        on_rms: Option<Arc<dyn Fn(f32) + Send + Sync>>,
-        on_complete: Option<Arc<dyn Fn(String) + Send + Sync>>,
-        reply_language: Option<ConversationLanguage>,
-    ) -> String {
-        // A fast first token is not an interruption. Buffer the model's text
-        // immediately, but let a confirmation or previous answer finish first.
-        let mut cancellation = self.cancel_signal.subscribe();
+        // Preempt any previous ongoing playback cleanly when the Agent begins speaking a new reply
+        self.invalidate_playback();
         let epoch = self.epoch();
-        let reserved = self.reply_lock.clone().try_lock_owned().ok();
+        *self.spoken_text.write().await = String::new();
+        *self.current_text.write().await = String::new();
         let stream_id = format!("sp-{}", uuid::Uuid::new_v4().simple());
         let (tx, mut rx) = mpsc::channel::<String>(64);
         {
@@ -1717,22 +1585,10 @@ impl AudioEngine {
 
         let engine = self.clone();
         tokio::spawn(async move {
-            let _turn = match reserved {
-                Some(guard) => guard,
-                None => engine.reply_lock.clone().lock_owned().await,
-            };
-            if engine.epoch() != epoch {
-                return;
-            }
-            engine.spoken_text.write().await.clear();
-            engine.current_text.write().await.clear();
             let mut spoke_any = false;
             let mut spoken_accum = String::new();
             let mut in_reference_footer = false;
-            while let Some(raw_sentence) = tokio::select! {
-                sentence = rx.recv() => sentence,
-                _ = cancellation.changed() => None,
-            } {
+            while let Some(raw_sentence) = rx.recv().await {
                 if engine.epoch() != epoch {
                     break;
                 }
@@ -1759,92 +1615,80 @@ impl AudioEngine {
                 }
 
                 let ok = if let Some(ref s) = session {
-                    // Stop must also release the microphone if a speech provider
-                    // is still synthesizing and has not sent a single frame.
-                    let playback = async {
-                        let mut handled = None;
-                        let mut system_voice_hint: Option<String> = None;
-                        if let Some(ref omni) = omni_opt {
-                            let cfg = omni.snapshot_config().await;
-                            if !cfg.system_tts_voice.trim().is_empty() {
-                                system_voice_hint = Some(cfg.system_tts_voice.clone());
-                            }
-                            let provider = cfg.tts_provider.as_str();
-                            if provider == "deepseek" {
-                                // DeepSeek speaks the text in the requested language using
-                                // the selected voice. Keep the same locale for local fallback.
-                                match omni
-                                    .stream_deepseek_tts_to_audio(&engine, s, &sentence, None, epoch)
-                                    .await
-                                {
-                                    Ok(done) => handled = Some(done),
-                                    Err(e) => {
-                                        warn!("DeepSeek TTS failed, falling back to system offline TTS: {e:#}");
-                                    }
-                                }
-                            } else if provider != "system" {
-                                match omni.synthesize_provider_tts(&sentence, Some(provider), None).await {
-                                    Ok(SynthesizedTts::Pcm24k { bytes, label }) if bytes.len() >= 2 => {
-                                        match engine.play_pcm24k_at(s, &bytes, &sentence, &label, epoch).await {
-                                            Ok(done) => handled = Some(done),
-                                            Err(e) => {
-                                                warn!("Cloud TTS ({provider}) playback failed: {e}");
-                                                handled = Some(false);
-                                            }
-                                        }
-                                    }
-                                    Ok(SynthesizedTts::Pcm48k { samples, label }) if !samples.is_empty() => {
-                                        match engine
-                                            .play_pcm48k_at(s, &samples, &sentence, &label, on_rms.clone(), epoch)
-                                            .await
-                                        {
-                                            Ok(done) => handled = Some(done),
-                                            Err(e) => {
-                                                warn!("Cloud TTS ({provider}) PCM48k playback failed: {e}");
-                                                handled = Some(false);
-                                            }
-                                        }
-                                    }
-                                    Ok(SynthesizedTts::UseSystem { voice_hint }) => {
-                                        if voice_hint.is_some() {
-                                            system_voice_hint = voice_hint;
-                                        }
-                                    }
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        warn!(
-                                            "Cloud TTS ({provider}) synthesis failed, falling back to system offline TTS: {e:#}"
-                                        );
-                                    }
-                                }
-                            }
+                    let mut handled = None;
+                    let mut system_voice_hint: Option<String> = None;
+                    if let Some(ref omni) = omni_opt {
+                        let cfg = omni.snapshot_config().await;
+                        if !cfg.system_tts_voice.trim().is_empty() {
+                            system_voice_hint = Some(cfg.system_tts_voice.clone());
                         }
-                        match handled {
-                            Some(done) => done,
-                            None => match engine
-                                .speak_at_with_options(
-                                    s,
-                                    &sentence,
-                                    system_voice_hint.as_deref(),
-                                    Some("system"),
-                                    reply_language,
-                                    on_rms.clone(),
-                                    epoch,
-                                )
+                        let provider = cfg.tts_provider.as_str();
+                        if provider == "deepseek" {
+                            match omni
+                                .stream_deepseek_tts_to_audio(&engine, s, &sentence, None, epoch)
                                 .await
                             {
-                                Ok((_, done)) => done,
+                                Ok(done) => handled = Some(done),
                                 Err(e) => {
-                                    warn!("Streaming TTS playback error: {e}");
-                                    false
+                                    warn!("DeepSeek TTS failed, falling back to system offline TTS: {e:#}");
                                 }
-                            },
+                            }
+                        } else if provider != "system" {
+                            match omni.synthesize_provider_tts(&sentence, Some(provider), None).await {
+                                Ok(SynthesizedTts::Pcm24k { bytes, label }) if bytes.len() >= 2 => {
+                                    match engine.play_pcm24k_at(s, &bytes, &sentence, &label, epoch).await {
+                                        Ok(done) => handled = Some(done),
+                                        Err(e) => {
+                                            warn!("Cloud TTS ({provider}) playback failed: {e}");
+                                            handled = Some(false);
+                                        }
+                                    }
+                                }
+                                Ok(SynthesizedTts::Pcm48k { samples, label }) if !samples.is_empty() => {
+                                    match engine
+                                        .play_pcm48k_at(s, &samples, &sentence, &label, on_rms.clone(), epoch)
+                                        .await
+                                    {
+                                        Ok(done) => handled = Some(done),
+                                        Err(e) => {
+                                            warn!("Cloud TTS ({provider}) PCM48k playback failed: {e}");
+                                            handled = Some(false);
+                                        }
+                                    }
+                                }
+                                Ok(SynthesizedTts::UseSystem { voice_hint }) => {
+                                    if voice_hint.is_some() {
+                                        system_voice_hint = voice_hint;
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    warn!(
+                                        "Cloud TTS ({provider}) synthesis failed, falling back to system offline TTS: {e:#}"
+                                    );
+                                }
+                            }
                         }
-                    };
-                    tokio::select! {
-                        biased;
-                        _ = cancellation.changed() => break,
-                        completed = playback => completed,
+                    }
+                    match handled {
+                        Some(done) => done,
+                        None => match engine
+                            .speak_at_with_options(
+                                s,
+                                &sentence,
+                                system_voice_hint.as_deref(),
+                                Some("system"),
+                                on_rms.clone(),
+                                epoch,
+                            )
+                            .await
+                        {
+                            Ok((_, done)) => done,
+                            Err(e) => {
+                                warn!("Streaming TTS playback error: {e}");
+                                false
+                            }
+                        },
                     }
                 } else {
                     // Offline/no-robot simulation pacing
@@ -2024,187 +1868,6 @@ pub fn sanitize_sentence_for_tts(raw: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn a_voice_turn_can_override_the_local_speech_locale_without_changing_the_default() {
-        let audio = AudioEngine::new(TtsConfig {
-            language: ConversationLanguage::En,
-            macos_voice: "Mandarin".into(),
-            ..Default::default()
-        });
-        let mandarin = audio.local_speech_config(None, Some(ConversationLanguage::Zh)).await;
-        assert_eq!(mandarin.language, ConversationLanguage::Zh);
-        assert_eq!(mandarin.macos_voice, "Mandarin");
-        assert_eq!(audio.local_speech_config(None, None).await.language, ConversationLanguage::En);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn native_reply_voice_uses_each_turns_language_and_preserves_the_default() {
-        use ConversationLanguage::{En, Zh};
-        struct Voice(mpsc::UnboundedSender<Option<ConversationLanguage>>);
-        impl SystemTtsProvider for Voice {
-            fn synthesize_pcm48k<'a>(
-                &'a self,
-                _: &'a str,
-                _: Option<&'a str>,
-            ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
-                panic!("missing per-turn locale");
-            }
-            fn synthesize_pcm48k_in_language<'a>(
-                &'a self,
-                _: &'a str,
-                _: Option<&'a str>,
-                language: Option<ConversationLanguage>,
-            ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
-                self.0.send(language).unwrap();
-                Box::pin(async { Ok(vec![400; 960]) })
-            }
-        }
-        let robot = crate::mock_robot::RunningMockRobot::spawn(std::net::Ipv4Addr::LOCALHOST, 0)
-            .await.unwrap();
-        let core = crate::core::BeniCore::new(Default::default());
-        core.connect(robot.credentials.clone()).await.unwrap();
-        let session = core.current_session().await.unwrap();
-        let audio = &core.audio;
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        audio.attach_system_tts(Some(Arc::new(Voice(tx)))).await;
-        for (text, language, expected) in [
-            ("你好", Some(Zh), Zh), ("Hello", Some(En), En), ("你好", None, Zh),
-        ] {
-            audio.speak_at_with_options(
-                &session, text, None, Some("system"), language, None, audio.epoch(),
-            ).await.unwrap();
-            assert_eq!(rx.try_recv().unwrap(), Some(expected));
-        }
-        core.disconnect().await;
-        robot.stop();
-    }
-
-    #[tokio::test]
-    async fn a_fast_reply_waits_for_the_receipt_and_keeps_the_mic_guard_until_drained() {
-        let audio = AudioEngine::new(TtsConfig::default());
-        let receipt = audio.reserve_voice_turn().unwrap();
-        assert!(audio.reply_in_progress());
-        assert!(audio.reserve_voice_turn().is_none());
-        let (tx, mut done) = mpsc::unbounded_channel();
-        let id = audio.begin_stream_with_completion(
-            None, None, Some(Arc::new(move |text| { let _ = tx.send(text); })),
-        ).await;
-        audio.push_stream_delta(&id, "Here is the answer.").await.unwrap();
-        audio.end_stream(&id).await.unwrap();
-        assert!(!audio.has_active_stream().await);
-        assert_eq!(audio.epoch(), receipt.epoch);
-        assert!(done.try_recv().is_err());
-        drop(receipt);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !audio.is_speaking() {
-                tokio::task::yield_now().await;
-            }
-            assert!(audio.reserve_voice_turn().is_none());
-            assert_eq!(done.recv().await.as_deref(), Some("Here is the answer."));
-            while audio.reply_in_progress() {
-                tokio::task::yield_now().await;
-            }
-        }).await.unwrap();
-        assert!(audio.reserve_voice_turn().is_some());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stop_before_the_speaker_is_available_drops_the_confirmation() {
-        struct LocalVoice;
-        impl SystemTtsProvider for LocalVoice {
-            fn synthesize_pcm48k<'a>(
-                &'a self,
-                _: &'a str,
-                _: Option<&'a str>,
-            ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
-                Box::pin(async { Ok(vec![400; 8_000]) })
-            }
-        }
-        let robot = crate::mock_robot::RunningMockRobot::spawn(std::net::Ipv4Addr::LOCALHOST, 0)
-            .await.unwrap();
-        let core = crate::core::BeniCore::new(Default::default());
-        core.connect(robot.credentials.clone()).await.unwrap();
-        let session = core.current_session().await.unwrap();
-        let audio = &core.audio;
-        audio.attach_system_tts(Some(Arc::new(LocalVoice))).await;
-        let blocked = audio.playback_lock.lock().await;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let turn = audio.reserve_voice_turn().unwrap();
-                if audio.acknowledge_command(turn, session.clone(), ConversationLanguage::En).is_some() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-            assert!(audio.reply_in_progress());
-            audio.cancel(None).await;
-            while audio.reply_in_progress() {
-                tokio::task::yield_now().await;
-            }
-        }).await.unwrap();
-        drop(blocked);
-        assert_eq!(audio.status().await.frames_sent, 0);
-        core.disconnect().await;
-        robot.stop();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stop_releases_mic_even_if_the_voice_provider_stalls() {
-        struct StalledVoice(Arc<tokio::sync::Notify>);
-        impl SystemTtsProvider for StalledVoice {
-            fn synthesize_pcm48k<'a>(
-                &'a self,
-                _: &'a str,
-                _: Option<&'a str>,
-            ) -> Pin<Box<dyn Future<Output = Result<Vec<i16>>> + Send + 'a>> {
-                Box::pin(async move {
-                    self.0.notify_one();
-                    std::future::pending().await
-                })
-            }
-        }
-
-        let robot = crate::mock_robot::RunningMockRobot::spawn(std::net::Ipv4Addr::LOCALHOST, 0)
-            .await.unwrap();
-        let core = crate::core::BeniCore::new(Default::default());
-        core.connect(robot.credentials.clone()).await.unwrap();
-        let audio = &core.audio;
-        let started = Arc::new(tokio::sync::Notify::new());
-        audio.attach_system_tts(Some(Arc::new(StalledVoice(started.clone())))).await;
-        let id = audio.begin_stream(core.current_session().await, None).await;
-        audio.push_stream_delta(&id, "This is a test.").await.unwrap();
-        audio.end_stream(&id).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), started.notified()).await.unwrap();
-        assert!(audio.reply_in_progress());
-        audio.cancel(None).await;
-        tokio::time::timeout(Duration::from_millis(500), async {
-            while audio.reply_in_progress() {
-                tokio::task::yield_now().await;
-            }
-        }).await.unwrap();
-        assert!(audio.reserve_voice_turn().is_some());
-        core.disconnect().await;
-        robot.stop();
-    }
-
-    #[tokio::test]
-    async fn explicit_stop_invalidates_the_receipt_and_a_buffered_answer() {
-        let audio = AudioEngine::new(TtsConfig::default());
-        let receipt = audio.reserve_voice_turn().unwrap();
-        let (tx, mut done) = mpsc::unbounded_channel();
-        let id = audio.begin_stream_with_completion(
-            None, None, Some(Arc::new(move |text| { let _ = tx.send(text); })),
-        ).await;
-        audio.push_stream_delta(&id, "This must be cancelled.").await.unwrap();
-        audio.end_stream(&id).await.unwrap();
-        audio.cancel(None).await;
-        assert_ne!(audio.epoch(), receipt.epoch);
-        drop(receipt);
-        assert_eq!(tokio::time::timeout(Duration::from_secs(2), done.recv()).await.unwrap(), None);
-        assert!(audio.status().await.spoken_text.is_empty());
-        assert!(!audio.reply_in_progress());
-    }
 
     #[test]
     fn speaker_volume_curve_and_soft_limiter_prevent_clipping() {

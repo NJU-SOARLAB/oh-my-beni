@@ -7,7 +7,6 @@ import {
   getStreamingContext,
   getStreamingModels,
   getStreamingStatus,
-  ignoredVoiceRecordingMessage,
   resolveDaemonUrl,
   resumeStreamingTask,
   startStreamingTask,
@@ -373,7 +372,7 @@ function useStreamingVoiceMic(opts: {
   notify: (msg: string) => void;
   onAfterSend?: () => void;
 }) {
-  const { role, demoMode, handsFree, notify, onAfterSend } = opts;
+  const { role, demoMode, notify, onAfterSend } = opts;
   const [recording, setRecording] = useState(false);
   const [uploading, setUploading] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -425,7 +424,6 @@ function useStreamingVoiceMic(opts: {
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
-      let overlappedReply = () => false;
       recorder.onstop = () => {
         stream.getTracks().forEach((tr) => tr.stop());
         recorderRef.current = null;
@@ -443,12 +441,10 @@ function useStreamingVoiceMic(opts: {
           role,
           mode: "manual",
           awake: true,
-          overlappedReply: overlappedReply(),
         })
           .then((res) => {
-            const ignoredMessage = ignoredVoiceRecordingMessage(res.action);
-            if (ignoredMessage) {
-              notify(ignoredMessage);
+            if (res.action?.startsWith("ignored_")) {
+              notify(t("这段录音未作为指令发送给 Beni。", "This recording was filtered before reaching Beni."));
               return;
             }
             if (res.transcript || res.dispatch_text) {
@@ -468,16 +464,12 @@ function useStreamingVoiceMic(opts: {
           .finally(() => setUploading(false));
       };
       recorderRef.current = recorder;
-      if (handsFree) {
-        overlappedReply = handsFree.startTrackedRecording(recorder);
-      } else {
-        recorder.start();
-      }
+      recorder.start();
       setRecording(true);
     } catch (e) {
       notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (e as Error).message));
     }
-  }, [demoMode, handsFree, notify, onAfterSend, recording, role]);
+  }, [demoMode, notify, onAfterSend, recording, role]);
 
   return { recording, uploading, toggleMic };
 }
