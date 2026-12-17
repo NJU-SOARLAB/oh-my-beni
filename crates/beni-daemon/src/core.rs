@@ -1931,6 +1931,7 @@ impl BeniCore {
 
     pub async fn disconnect(&self) {
         self.audio.reset_for_disconnect();
+        self.video_decoder.clear_pose();
         self.video_decoder.reset().await;
         *self.video_meta.write().await = VideoMetaState::default();
         let mut tasks = self.active_session_tasks.lock().await;
@@ -1999,10 +2000,23 @@ impl BeniCore {
             // Feed 100 Hz Body IMU + 50 Hz 7-joint encoders into URDF wheel-legged odometry estimator,
             // strictly interleaved by device monotonic timestamp `sample_ts_ns` (IMU predict before joint update on tie),
             // and feed full lossless 100 Hz body + 50 Hz gimbal IMU streams into real-time FFT vibration diagnostics.
+            if key == "device/status/robot/status" {
+                let vel = dec.data.get("velocity").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let pitch = dec.data.get("pitch_angle").and_then(Value::as_f64).unwrap_or(0.0) as f32 / 10.0;
+                let gim = dec.data.get("gimbal_angle").and_then(Value::as_f64).unwrap_or(0.0) as f32 / 10.0;
+                self.video_decoder.update_pose_body(vel, pitch, gim);
+            }
+
             if key == "device/data/robot/sdk_sensor_batch" {
                 {
                     let mut odom = self.odometry.lock().await;
                     feed_sensor_batch_interleaved(&mut odom, &dec.data);
+                    let est = odom.estimate();
+                    self.video_decoder.update_pose_odom(
+                        est.x as f32,
+                        est.y as f32,
+                        est.yaw.to_degrees() as f32,
+                    );
                 }
                 {
                     let mut diag = self.imu_diag.lock().await;

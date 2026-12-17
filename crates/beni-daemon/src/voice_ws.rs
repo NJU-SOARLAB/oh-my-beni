@@ -589,6 +589,7 @@ async fn recognize(
             s.abort();
         }
         st.core.audio.set_ducked(false);
+        st.streaming.note_voice_activity(Some(false));
         return None;
     }
 
@@ -619,6 +620,7 @@ async fn recognize(
             msg["type"] = json!("result");
             msg["utter_id"] = json!(u.id);
             st.core.audio.set_ducked(false);
+            st.streaming.note_voice_activity(Some(false));
             st.streaming.on_speech_state(false).await;
             return Some(msg);
         }
@@ -731,8 +733,12 @@ async fn recognize(
     };
     let mut msg = result;
     st.core.audio.set_ducked(false);
+    st.streaming.note_voice_activity(Some(false));
     let action_str = msg.get("action").and_then(Value::as_str).unwrap_or("");
-    if action_str.starts_with("ignored_") || action_str.is_empty() {
+    if action_str.starts_with("ignored_")
+        || action_str.is_empty()
+        || matches!(action_str, "stopped_speaking" | "fast_stop")
+    {
         st.streaming.on_speech_state(false).await;
     }
     msg["type"] = json!("result");
@@ -1487,6 +1493,9 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                         let _ = out
                             .send(json!({"type":"vad","event":"speech_start","utter_id":cap.id}))
                             .await;
+                        if st.streaming.is_enabled().await {
+                            st.streaming.note_voice_activity(Some(true));
+                        }
                         if st.streaming.is_active().await {
                             st.core.audio.set_ducked(true);
                         }
@@ -1842,6 +1851,7 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
     };
     tokio::select! {_=read=>{},_=write=>{},_=asr=>{},_=dsp=>{}}
     st.core.audio.set_ducked(false);
+    st.streaming.note_voice_activity(Some(false));
     st.streaming.on_speech_state(false).await;
     let mut snapshot = st.core.audio.aec_status.lock().unwrap();
     if snapshot["session"].as_str() == Some(&session_id) {

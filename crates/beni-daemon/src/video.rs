@@ -11,8 +11,9 @@
 //! `beni_look` cache/broadcast channels.
 
 use beni_transport::VideoTrackKind;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{broadcast, RwLock};
 use tracing::info;
 
@@ -94,6 +95,26 @@ pub trait ExternalH265Sink: Send + Sync {
     fn on_h265_access_unit(&self, kind: VideoTrackKind, annexb: &[u8]);
 }
 
+/// Compact robot pose stamped onto a decoded camera frame at capture/decode time (`BENI-52`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct FramePose {
+    pub x_m: f32,
+    pub y_m: f32,
+    pub yaw_deg: f32,
+    pub gimbal_deg: f32,
+    pub pitch_deg: f32,
+    pub velocity_cms: i32,
+}
+
+/// Compact per-image capture metadata (sequence, UTC wall-clock ms, and pose at decode time).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct FrameMeta {
+    pub seq: u64,
+    pub wall_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pose: Option<FramePose>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DecodedJpegFrame {
     pub bytes: Arc<Vec<u8>>,
@@ -101,6 +122,7 @@ pub struct DecodedJpegFrame {
     pub height: Option<u32>,
     pub decoded_ms: u64,
     pub seq: u64,
+    pub pose: Option<FramePose>,
 }
 
 struct TrackDecoder {
@@ -109,12 +131,13 @@ struct TrackDecoder {
     frame_tx: broadcast::Sender<DecodedJpegFrame>,
     decoded_count: Arc<AtomicU64>,
     last_decoded_ms: Arc<AtomicU64>,
+    latest_pose: Arc<StdMutex<Option<FramePose>>>,
     #[cfg(feature = "ffmpeg-video")]
     input_tx: Arc<Mutex<Option<mpsc::Sender<Vec<u8>>>>>,
 }
 
 impl TrackDecoder {
-    fn new(label: &'static str) -> Self {
+    fn new(label: &'static str, latest_pose: Arc<StdMutex<Option<FramePose>>>) -> Self {
         let (frame_tx, _) = broadcast::channel(16);
         Self {
             label,
@@ -122,6 +145,7 @@ impl TrackDecoder {
             frame_tx,
             decoded_count: Arc::new(AtomicU64::new(0)),
             last_decoded_ms: Arc::new(AtomicU64::new(0)),
+            latest_pose,
             #[cfg(feature = "ffmpeg-video")]
             input_tx: Arc::new(Mutex::new(None)),
         }
@@ -150,12 +174,14 @@ impl TrackDecoder {
                 height
             );
         }
+        let pose = *self.latest_pose.lock().unwrap_or_else(|e| e.into_inner());
         let frame = DecodedJpegFrame {
             bytes: Arc::new(buf),
             width,
             height,
             decoded_ms,
             seq,
+            pose,
         };
         *self.latest.write().await = Some(frame.clone());
         let _ = self.frame_tx.send(frame);
@@ -251,6 +277,7 @@ impl TrackDecoder {
         let frame_tx = self.frame_tx.clone();
         let decoded_count = self.decoded_count.clone();
         let last_decoded_ms = self.last_decoded_ms.clone();
+        let latest_pose = self.latest_pose.clone();
         let input_slot = self.input_tx.clone();
 
         info!("Spawned ffmpeg H.265->MJPEG decoder for `{label}` camera");
@@ -316,12 +343,14 @@ impl TrackDecoder {
                                     height
                                 );
                             }
+                            let pose = *latest_pose.lock().unwrap_or_else(|e| e.into_inner());
                             let frame = DecodedJpegFrame {
                                 bytes: Arc::new(buf),
                                 width,
                                 height,
                                 decoded_ms,
                                 seq,
+                                pose,
                             };
                             *latest.write().await = Some(frame.clone());
                             let _ = frame_tx.send(frame);
@@ -366,6 +395,7 @@ impl TrackDecoder {
 pub struct VideoDecoderHub {
     main: TrackDecoder,
     stereo: TrackDecoder,
+    latest_pose: Arc<StdMutex<Option<FramePose>>>,
     external_sink: RwLock<Option<Arc<dyn ExternalH265Sink>>>,
     jpeg_quality: AtomicU8,
     target_fps: AtomicU8,
@@ -383,13 +413,38 @@ impl VideoDecoderHub {
     }
 
     pub fn with_params(jpeg_quality: u8, target_fps: u8) -> Self {
+        let latest_pose = Arc::new(StdMutex::new(None));
         Self {
-            main: TrackDecoder::new("main"),
-            stereo: TrackDecoder::new("stereo"),
+            main: TrackDecoder::new("main", latest_pose.clone()),
+            stereo: TrackDecoder::new("stereo", latest_pose.clone()),
+            latest_pose,
             external_sink: RwLock::new(None),
             jpeg_quality: AtomicU8::new(clamp_jpeg_quality(jpeg_quality)),
             target_fps: AtomicU8::new(clamp_target_fps(target_fps)),
         }
+    }
+
+    /// Update the live odometry pose used to stamp incoming decoded frames (lock-free of async runtime).
+    pub fn update_pose_odom(&self, x_m: f32, y_m: f32, yaw_deg: f32) {
+        let mut g = self.latest_pose.lock().unwrap_or_else(|e| e.into_inner());
+        let p = g.get_or_insert_with(FramePose::default);
+        p.x_m = x_m;
+        p.y_m = y_m;
+        p.yaw_deg = yaw_deg;
+    }
+
+    /// Update live gimbal/pitch/velocity fields used to stamp incoming decoded frames.
+    pub fn update_pose_body(&self, velocity_cms: i32, pitch_deg: f32, gimbal_deg: f32) {
+        let mut g = self.latest_pose.lock().unwrap_or_else(|e| e.into_inner());
+        let p = g.get_or_insert_with(FramePose::default);
+        p.velocity_cms = velocity_cms;
+        p.pitch_deg = pitch_deg;
+        p.gimbal_deg = gimbal_deg;
+    }
+
+    /// Clear cached pose when disconnected so stale poses are never attached to future frames.
+    pub fn clear_pose(&self) {
+        *self.latest_pose.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Lock-free read of `(jpeg_quality_pct, target_fps)` for hardware VideoToolbox / FFmpeg encoders.

@@ -7,15 +7,20 @@ import {
   getStreamingContext,
   getStreamingModels,
   getStreamingStatus,
+  ignoredVoiceRecordingMessage,
   resolveDaemonUrl,
   resumeStreamingTask,
   startStreamingTask,
   stopStreamingTask,
   updateStreamingConfig,
+  uploadVoiceAudio,
   type AgentCommEntry,
+  type ChangeGateSensitivity,
   type DashboardSnapshot,
   type DialogEntry,
+  type FrameMeta,
   type LatencyPoint,
+  type OmniPublicStatus,
   type SpeechPhase,
   type SpeechStatusSnapshot,
   type StreamingConfig,
@@ -28,9 +33,12 @@ import {
   type StreamingTickStatus,
   type UiRole,
 } from "../api";
+import { openAudioInputStream } from "../hooks/audioInput";
+import type { HandsFreeVoiceState } from "../hooks/useHandsFreeVoice";
 import { fmt, t } from "../i18n";
 import { BeniBadge } from "./AgentConsole";
 import { Beni3DViewport } from "./Beni3DViewport";
+import { MicPickerPopoverButton } from "./MicDevicePicker";
 import { Icon, Segmented, StatusDot, type ColorMode, type Tone } from "./ui";
 
 /** Which slice of the streaming Agent page is shown (lifted to `App` so the home console can deep-link). */
@@ -43,6 +51,8 @@ interface StreamingTabProps {
   role: UiRole;
   colorMode: ColorMode;
   demoMode: boolean;
+  omni?: OmniPublicStatus | null;
+  handsFree?: HandsFreeVoiceState;
   sidecarOpen: boolean;
   view: StreamingView;
   onViewChange: (view: StreamingView) => void;
@@ -50,6 +60,7 @@ interface StreamingTabProps {
   onOpenSettings: () => void;
   /** Opens the robot connection settings (pairing, reconnect). */
   onOpenRobotSettings?: () => void;
+  onOpenVoiceSettings?: () => void;
   notify: (msg: string) => void;
 }
 
@@ -327,12 +338,228 @@ const StreamingModelSelects: React.FC<{
   </>
 );
 
+/** Format a single `FrameMeta` (`IMG[i]`) for tick details and lightbox captions. */
+function formatFrameMetaCompact(idx: number, meta: FrameMeta): string {
+  const clock = formatClockMs(meta.wall_ms);
+  const p = meta.pose;
+  if (!p) return `IMG[${idx}] F${meta.seq} · ${clock}`;
+  return `IMG[${idx}] F${meta.seq} · ${clock} · xy=(${p.x_m.toFixed(2)}, ${p.y_m.toFixed(2)}) yaw=${Math.round(p.yaw_deg)}° g=${Math.round(p.gimbal_deg)}° p=${Math.round(p.pitch_deg)}° v=${p.velocity_cms}cm/s`;
+}
+
+function describeGateReason(reason?: string | null): string {
+  if (!reason) return t("待命", "Ready");
+  if (reason === "unchanged") return t("画面与语音无变化", "Scene and voice unchanged");
+  if (reason === "gate_off") return t("门控已关闭", "Gate off");
+  if (reason === "first_frame") return t("首帧基准", "Initial anchor frame");
+  if (reason === "pending_user") return t("收到用户消息", "User message pending");
+  if (reason === "voice" || reason === "voice_active") return t("检测到语音活动", "Voice activity");
+  if (reason === "motion_lease") return t("正在执行运动租约", "Active motion lease");
+  if (reason === "heartbeat") return t("静默保活心跳", "Idle keepalive");
+  if (reason === "target") return t("跟踪目标变化", "Tracked target moved");
+  if (reason === "pose") return t("机身/云台位姿变化", "Robot pose changed");
+  if (reason === "once") return t("单步观察", "Single observation");
+  if (reason === "decode_bypass") return t("跳过解码直通", "Decode bypass");
+  if (reason === "scene_patch") return t("局部画面突变", "Local visual change");
+  if (reason.startsWith("scene:")) return fmt("画面变化（{0}）", "Scene changed ({0})", reason.slice(6));
+  if (reason.startsWith("dhash:")) return fmt("画面结构变化（{0}）", "Layout changed ({0})", reason);
+  return reason;
+}
+
+/** Click-to-record / click-to-send microphone helper shared by streaming composers (`BENI-51`). */
+function useStreamingVoiceMic(opts: {
+  role: UiRole;
+  demoMode?: boolean;
+  handsFree?: HandsFreeVoiceState;
+  notify: (msg: string) => void;
+  onAfterSend?: () => void;
+}) {
+  const { role, demoMode, handsFree, notify, onAfterSend } = opts;
+  const [recording, setRecording] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    return () => {
+      const rec = recorderRef.current;
+      if (rec && rec.state !== "inactive") {
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  const toggleMic = useCallback(async () => {
+    if (recording) {
+      recorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    if (demoMode) {
+      notify(t("浏览器仿真模式不支持实时语音上传", "Browser simulation does not support live voice uploads"));
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      notify(t("当前浏览器不支持 MediaRecorder 实时录音", "This browser does not support live MediaRecorder audio"));
+      return;
+    }
+    try {
+      const { stream } = await openAudioInputStream({});
+      const mimeCandidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4;codecs=mp4a.40.2",
+        "audio/mp4",
+      ];
+      const preferredMime =
+        typeof MediaRecorder.isTypeSupported === "function"
+          ? (mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? "")
+          : "";
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      let overlappedReply = () => false;
+      recorder.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        recorderRef.current = null;
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || preferredMime || "audio/mp4",
+        });
+        chunksRef.current = [];
+        if (blob.size < 400) {
+          notify(t("录音过短，已取消发送", "Recording too short to send"));
+          return;
+        }
+        setUploading(true);
+        void uploadVoiceAudio(blob, {
+          dispatchToDsh: true,
+          role,
+          mode: "manual",
+          awake: true,
+          overlappedReply: overlappedReply(),
+        })
+          .then((res) => {
+            const ignoredMessage = ignoredVoiceRecordingMessage(res.action);
+            if (ignoredMessage) {
+              notify(ignoredMessage);
+              return;
+            }
+            if (res.transcript || res.dispatch_text) {
+              notify(
+                fmt(
+                  "语音已直连 Beni：「{0}」",
+                  "Voice sent to streaming Beni: “{0}”",
+                  res.dispatch_text || res.transcript,
+                ),
+              );
+              onAfterSend?.();
+            }
+          })
+          .catch((e) => {
+            notify(fmt("实时语音发送失败: {0}", "Could not send live voice: {0}", (e as Error).message));
+          })
+          .finally(() => setUploading(false));
+      };
+      recorderRef.current = recorder;
+      if (handsFree) {
+        overlappedReply = handsFree.startTrackedRecording(recorder);
+      } else {
+        recorder.start();
+      }
+      setRecording(true);
+    } catch (e) {
+      notify(fmt("无法打开麦克风: {0}", "Could not open microphone: {0}", (e as Error).message));
+    }
+  }, [demoMode, handsFree, notify, onAfterSend, recording, role]);
+
+  return { recording, uploading, toggleMic };
+}
+
+/** Compact single-row microphone + hands-free wake strip for streaming views (`BENI-51`). */
+const StreamingVoiceStrip: React.FC<{
+  handsFree?: HandsFreeVoiceState;
+  omni?: OmniPublicStatus | null;
+  demoMode?: boolean;
+  compact?: boolean;
+  onOpenVoiceSettings?: () => void;
+  notify: (msg: string) => void;
+}> = ({ handsFree, omni, demoMode, compact, onOpenVoiceSettings, notify }) => {
+  if (!handsFree || compact) return null;
+  const wakeWord = omni?.wake_words?.[0] ?? "Beni";
+  const shortText = !handsFree.connected
+    ? t("未连真机", "Offline")
+    : !handsFree.enabled
+      ? t("免提唤醒", "Hands-free")
+      : handsFree.liveTranscript
+        ? handsFree.liveTranscript.length > 22
+          ? `…${handsFree.liveTranscript.slice(-21)}`
+          : handsFree.liveTranscript
+        : handsFree.phase === "capturing"
+          ? t("聆听中…", "Listening…")
+          : handsFree.phase === "processing"
+            ? t("识别中…", "Recognizing…")
+            : handsFree.phase === "muted_echo"
+              ? t("播报防回声", "Echo guard")
+              : handsFree.phase === "awake"
+                ? omni?.wake_mode === "continuous"
+                  ? t("连续免提中", "Continuous")
+                  : fmt("已唤醒 {0}s", "Awake {0}s", handsFree.awakeRemainingSec)
+                : fmt("喊「{0}」唤醒", "Say “{0}”", wakeWord);
+  return (
+    <div className="ac-voice st-voice-strip">
+      <div className="ac-voice-row">
+        {onOpenVoiceSettings && (
+          <button
+            type="button"
+            className="voice-chip"
+            onClick={onOpenVoiceSettings}
+            title={t("打开语音设置（TTS 音色、ASR、唤醒词）", "Open voice settings (TTS, ASR, wake words)")}
+          >
+            <Icon name="volume" size={12} />
+            <span>{t("语音设置", "Voice")}</span>
+          </button>
+        )}
+        <span className="ac-voice-k">{t("麦克风", "Mic")}</span>
+        <MicPickerPopoverButton handsFree={handsFree} demoMode={Boolean(demoMode)} notify={notify} variant="chip" />
+        <div className={`hf-inline phase-${handsFree.phase} ${handsFree.enabled ? "on" : ""}`}>
+          <span className="hf-strip-icon" aria-hidden="true">
+            <Icon name={handsFree.enabled ? "waveform" : "mic"} size={13} />
+          </span>
+          <span className="hf-inline-text">{shortText}</span>
+          {handsFree.enabled && (
+            <span className="hf-meter" aria-hidden="true">
+              <span className="hf-meter-fill" style={{ width: `${Math.max(10, Math.round(handsFree.level * 100))}%` }} />
+            </span>
+          )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={handsFree.enabled}
+            aria-label={t("免提唤醒", "Hands-free wake")}
+            className={`mini-switch ${handsFree.enabled ? "on" : ""}`}
+            disabled={Boolean(demoMode) || !handsFree.connected}
+            onClick={() => void handsFree.toggle()}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /** "Streaming mode" identity + live phase, shown next to the Agent title wherever streaming replaces Agent. */
 const StreamingModeBadge: React.FC<{ streaming: StreamingStatusSnapshot }> = ({ streaming }) => {
   const meta = phaseMeta(streaming.phase, streaming.stats.live_hz, streaming.config.enabled);
   const speechPhase = streaming.speech?.phase;
   const speechNote =
     speechPhase === "speaking" || speechPhase === "synthesizing" ? speechPhaseMeta(speechPhase).label : null;
+  const gatePaused = Boolean(streaming.gate?.enabled && streaming.gate?.paused) && streaming.phase !== "idle";
   return (
     <span
       className="st-mode"
@@ -349,7 +576,16 @@ const StreamingModeBadge: React.FC<{ streaming: StreamingStatusSnapshot }> = ({ 
         <StatusDot tone={meta.tone} />
         <span className="st-mode-phase-text">{meta.label}</span>
       </span>
-      {speechNote && <span className="st-mode-speech">{speechNote}</span>}
+      {speechNote ? (
+        <span className="st-mode-speech">{speechNote}</span>
+      ) : gatePaused ? (
+        <span
+          className="st-mode-speech"
+          title={t("画面与语音均无变化，已暂停上传帧（变化或说话时立即恢复）", "Scene and voice unchanged; uploads paused until motion or speech")}
+        >
+          {t("静默省流", "Idle paused")}
+        </span>
+      ) : null}
     </span>
   );
 };
@@ -372,7 +608,10 @@ const FrameLightbox: React.FC<{
   }, [onClose]);
 
   const title = `#${tick.req_id} · F${tick.frame_seq}`;
-  const meta = `${formatClockMs(tick.started_ms)} · ${tick.model}`;
+  const lastMeta = tick.frame_metas && tick.frame_metas.length > 0 ? tick.frame_metas[tick.frame_metas.length - 1] : null;
+  const meta = lastMeta?.pose
+    ? `${formatClockMs(lastMeta.wall_ms)} · xy=(${lastMeta.pose.x_m.toFixed(2)},${lastMeta.pose.y_m.toFixed(2)}) yaw=${Math.round(lastMeta.pose.yaw_deg)}° · ${tick.model}`
+    : `${formatClockMs(tick.started_ms)} · ${tick.model}`;
 
   return createPortal(
     <div
@@ -553,12 +792,15 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   role,
   colorMode,
   demoMode,
+  omni,
+  handsFree,
   sidecarOpen,
   view: filter,
   onViewChange: setFilter,
   onStreamingChange,
   onOpenSettings,
   onOpenRobotSettings,
+  onOpenVoiceSettings,
   notify,
 }) => {
   const cfg = streaming.config;
@@ -578,6 +820,17 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const [visual, setVisual] = useState<SidecarVisual>(demoMode ? "twin" : "camera");
   const [inputText, setInputText] = useState("");
   const [busy, setBusy] = useState(false);
+  const voiceMic = useStreamingVoiceMic({
+    role,
+    demoMode,
+    handsFree,
+    notify,
+    onAfterSend: () => {
+      void getStreamingStatus()
+        .then(onStreamingChange)
+        .catch(() => {});
+    },
+  });
   const [connecting, setConnecting] = useState(false);
   const [lightboxTick, setLightboxTick] = useState<StreamingTickRecord | null>(null);
   const [highlightedTickId, setHighlightedTickId] = useState<number | null>(null);
@@ -1033,6 +1286,14 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
             </div>
           </header>
 
+          <StreamingVoiceStrip
+            handsFree={handsFree}
+            omni={omni}
+            demoMode={demoMode}
+            onOpenVoiceSettings={onOpenVoiceSettings}
+            notify={notify}
+          />
+
           {/* Robot link lost: say so plainly, with the two ways out */}
           {showOffline && (
             <div className="st-offline" role="status">
@@ -1330,6 +1591,54 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 </section>
               )}
 
+              {streaming.gate && (
+                <section className="st-ctx-section">
+                  <div className="st-ctx-sec-head">
+                    <h3>{t("画面-语音变化门控", "Scene & voice change gate")}</h3>
+                    <span className={`st-speech-phase st-tone-${!streaming.gate.enabled ? "neutral" : streaming.gate.paused ? "warn" : "ok"}`}>
+                      <StatusDot tone={!streaming.gate.enabled ? "neutral" : streaming.gate.paused ? "warn" : "ok"} />
+                      <strong>
+                        {!streaming.gate.enabled
+                          ? t("已关闭", "Off")
+                          : streaming.gate.paused
+                            ? t("已暂停上传", "Paused")
+                            : t("正常上传", "Active")}
+                      </strong>
+                      {streaming.gate.last_upload_ago_ms !== null && streaming.gate.last_upload_ago_ms !== undefined && (
+                        <span className="muted">
+                          {fmt("上次上传 {0} 前", "last upload {0} ago", formatSecs(streaming.gate.last_upload_ago_ms))}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="st-ctx-line">
+                    <span className="muted">{t("最近判定", "Last decision")}</span>
+                    <span>{describeGateReason(streaming.gate.last_reason)}</span>
+                  </div>
+                  <div className="st-speech-counts">
+                    <span>
+                      {t("已静默跳过", "Skipped unchanged")} <strong>{streaming.gate.skipped_unchanged}</strong>
+                    </span>
+                    <span>
+                      {t("灵敏度", "Sensitivity")} <strong>{streaming.gate.sensitivity}</strong>
+                    </span>
+                    {typeof streaming.gate.visual_score === "number" && (
+                      <span>
+                        {t("视觉变化分", "Visual delta")} <strong className="mono">{streaming.gate.visual_score.toFixed(2)}</strong>
+                      </span>
+                    )}
+                    <span>
+                      {t("心跳", "Heartbeat")}{" "}
+                      <strong>
+                        {streaming.gate.heartbeat_ms > 0
+                          ? `${Math.round(streaming.gate.heartbeat_ms / 1000)}s`
+                          : t("关", "Off")}
+                      </strong>
+                    </span>
+                  </div>
+                </section>
+              )}
+
               <section className="st-ctx-section">
                 <div className="st-ctx-sec-head">
                   <h3>{fmt("对话记忆 DIALOG（{0}）", "Dialog memory, DIALOG ({0})", dialogEntries.length)}</h3>
@@ -1490,6 +1799,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                   const hasExtraRaw = rawTrim.length > 0 && rawTrim !== cmdJoined;
                   const hasDetails =
                     Boolean(tk.telemetry_line) ||
+                    Boolean(tk.frame_metas && tk.frame_metas.length > 0) ||
                     tk.invalid_lines.length > 0 ||
                     Boolean(tk.speech_dropped) ||
                     Boolean(tk.finish_reason) ||
@@ -1586,6 +1896,14 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                                   <pre className="st-detail-pre st-detail-prompt mono">{tk.user_prompt}</pre>
                                 </div>
                               )}
+                              {tk.frame_metas && tk.frame_metas.length > 0 && (
+                                <div className="st-detail-row">
+                                  <span className="muted">{t("帧位姿与时间", "Frame pose & time")}</span>
+                                  <pre className="st-detail-pre mono">
+                                    {tk.frame_metas.map((m, i) => formatFrameMetaCompact(i, m)).join("\n")}
+                                  </pre>
+                                </div>
+                              )}
                               {hasExtraRaw && (
                                 <div className="st-detail-row">
                                   <span className="muted">{t("原始输出", "Raw output")}</span>
@@ -1678,6 +1996,24 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                     : t("直接和 Beni 对话，或下达任务（如：帮我找红杯子）…", "Chat directly with Beni, or give a goal…")
               }
             />
+            <button
+              type="button"
+              className={`ac-mic ${voiceMic.recording ? "live" : ""}`}
+              disabled={voiceMic.uploading || demoMode || !canControl}
+              onClick={() => void voiceMic.toggleMic()}
+              aria-label={voiceMic.recording ? t("结束录音并发送", "Stop recording and send") : t("点击语音对话", "Click to talk")}
+              title={
+                demoMode
+                  ? t("浏览器仿真模式不支持实时语音上传", "Browser simulation does not support live voice uploads")
+                  : voiceMic.recording
+                    ? t("点击结束录音并立刻发送给流式 Beni", "Click to finish recording and send to streaming Beni")
+                    : voiceMic.uploading
+                      ? t("语音识别中…", "Recognizing speech…")
+                      : t("点击麦克风直接语音对话（可打断播报）", "Click the microphone to talk directly")
+              }
+            >
+              <Icon name={voiceMic.recording ? "stop" : "mic"} size={15} />
+            </button>
             <button type="submit" className="ac-send" disabled={busy || !canControl || !inputText.trim()}>
               <Icon name="send" size={13} />
               {streaming.phase === "asking" ? t("回复", "Reply") : t("发送", "Send")}
@@ -1983,6 +2319,36 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 </label>
 
                 <label className="st-param-row st-param-toggle">
+                  <span className="text-sm" title={t("画面与语音无变化时暂停上传帧，节省 token", "Pause uploads when scene and voice are unchanged")}>
+                    {t("无变化暂停上传", "Pause when unchanged")}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={cfg.change_gate_enabled ?? true}
+                    className={`mini-switch ${(cfg.change_gate_enabled ?? true) ? "on" : ""}`}
+                    disabled={cfgBusy || !canControl}
+                    onClick={() => void patchConfig({ change_gate_enabled: !(cfg.change_gate_enabled ?? true) })}
+                  />
+                </label>
+
+                {(cfg.change_gate_enabled ?? true) && (
+                  <label className="st-param-row">
+                    <span className="text-sm">{t("变化灵敏度", "Sensitivity")}</span>
+                    <select
+                      className="ac-select ac-select-narrow"
+                      value={cfg.change_gate_sensitivity ?? "medium"}
+                      disabled={cfgBusy || !canControl}
+                      onChange={(e) => void patchConfig({ change_gate_sensitivity: e.target.value as ChangeGateSensitivity })}
+                    >
+                      <option value="low">{t("低", "Low")}</option>
+                      <option value="medium">{t("中", "Medium")}</option>
+                      <option value="high">{t("高", "High")}</option>
+                    </select>
+                  </label>
+                )}
+
+                <label className="st-param-row st-param-toggle">
                   <span className="text-sm">{t("持续上下文监控", "Continuous watch")}</span>
                   <button
                     type="button"
@@ -2044,14 +2410,31 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
 export const StreamingDirectPane: React.FC<{
   streaming: StreamingStatusSnapshot;
   role: UiRole;
+  demoMode?: boolean;
+  omni?: OmniPublicStatus | null;
+  handsFree?: HandsFreeVoiceState;
   compact?: boolean;
   onStreamingChange: (next: StreamingStatusSnapshot) => void;
   /** Open the full Agent page (already in streaming mode), optionally on a specific view. */
   onOpenAgent?: (view?: StreamingView) => void;
   onOpenSettings?: () => void;
+  onOpenVoiceSettings?: () => void;
   onCollapse?: () => void;
   notify: (msg: string) => void;
-}> = ({ streaming, role, compact, onStreamingChange, onOpenAgent, onOpenSettings, onCollapse, notify }) => {
+}> = ({
+  streaming,
+  role,
+  demoMode,
+  omni,
+  handsFree,
+  compact,
+  onStreamingChange,
+  onOpenAgent,
+  onOpenSettings,
+  onOpenVoiceSettings,
+  onCollapse,
+  notify,
+}) => {
   const cfg = streaming.config;
   const { cfgBusy, patchConfig, modelValue, modelOptions } = useStreamingConfigControls(
     streaming,
@@ -2061,6 +2444,17 @@ export const StreamingDirectPane: React.FC<{
   );
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const voiceMic = useStreamingVoiceMic({
+    role,
+    demoMode,
+    handsFree,
+    notify,
+    onAfterSend: () => {
+      void getStreamingStatus()
+        .then(onStreamingChange)
+        .catch(() => {});
+    },
+  });
   const composingRef = useRef(false);
   const logRef = useRef<HTMLDivElement | null>(null);
   const dialog = streaming.context?.dialog ?? [];
@@ -2157,6 +2551,14 @@ export const StreamingDirectPane: React.FC<{
       </header>
 
       <div className="ac-body">
+        <StreamingVoiceStrip
+          handsFree={handsFree}
+          omni={omni}
+          demoMode={demoMode}
+          compact={compact}
+          onOpenVoiceSettings={onOpenVoiceSettings}
+          notify={notify}
+        />
         {(hasGoal || streaming.pending_question) && (
           <div className={`st-banner st-goal-strip ${streaming.pending_question ? "is-warn" : ""}`}>
             {hasGoal && streaming.goal && (
@@ -2269,6 +2671,24 @@ export const StreamingDirectPane: React.FC<{
                     : t("对 Beni 说话或下达任务…", "Talk to Beni or give a goal…")
               }
             />
+            <button
+              type="button"
+              className={`ac-mic ${voiceMic.recording ? "live" : ""}`}
+              disabled={voiceMic.uploading || Boolean(demoMode)}
+              onClick={() => void voiceMic.toggleMic()}
+              aria-label={voiceMic.recording ? t("结束录音并发送", "Stop recording and send") : t("按下说话", "Press to talk")}
+              title={
+                demoMode
+                  ? t("浏览器仿真模式不支持实时语音上传", "Browser simulation does not support live voice uploads")
+                  : voiceMic.recording
+                    ? t("点击结束录音并立刻发送", "Click to finish recording and send now")
+                    : voiceMic.uploading
+                      ? t("语音识别中…", "Recognizing speech…")
+                      : t("点击麦克风直接语音对话", "Click the microphone to talk")
+              }
+            >
+              <Icon name={voiceMic.recording ? "stop" : "mic"} size={compact ? 14 : 16} />
+            </button>
             {compact && (
               <button
                 type="button"
@@ -2304,6 +2724,13 @@ export const StreamingDirectPane: React.FC<{
                   : t("持续监控已关", "Continuous watch off")}
               </button>
               <div className="ac-toolbar-end">
+                {(voiceMic.recording || voiceMic.uploading) && (
+                  <span className="ac-rec-note">
+                    {voiceMic.recording
+                      ? t("录音中…再点麦克风发送", "Recording… Click mic to send")
+                      : t("识别中…", "Recognizing…")}
+                  </span>
+                )}
                 <button type="button" className="ac-send" disabled={busy || !text.trim()} onClick={() => void send()}>
                   <Icon name="send" size={13} />
                   {streaming.phase === "asking" ? t("回复", "Reply") : t("发送", "Send")}

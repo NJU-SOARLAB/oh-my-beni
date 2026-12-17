@@ -250,6 +250,16 @@ class BrowserDemoEngine {
       dropped_stale: number;
       preempted: number;
     };
+    gate: {
+      enabled: boolean;
+      paused: boolean;
+      sensitivity: string;
+      heartbeat_ms: number;
+      skipped_unchanged: number;
+      last_reason: string | null;
+      visual_score: number | null;
+      last_upload_ago_ms: number | null;
+    };
     server_now_ms: number;
     lease: null;
     stats: Record<string, unknown>;
@@ -282,6 +292,9 @@ class BrowserDemoEngine {
       max_frame_age_ms: 1500,
       continuous_watch: true,
       watch_tick_ms: 2500,
+      change_gate_enabled: true,
+      change_gate_sensitivity: "medium",
+      change_gate_heartbeat_ms: 20000,
     },
     phase: "idle",
     task_id: null,
@@ -307,6 +320,16 @@ class BrowserDemoEngine {
       dropped_stale: 0,
       preempted: 0,
     },
+    gate: {
+      enabled: true,
+      paused: false,
+      sensitivity: "medium",
+      heartbeat_ms: 20000,
+      skipped_unchanged: 0,
+      last_reason: null,
+      visual_score: null,
+      last_upload_ago_ms: null,
+    },
     server_now_ms: Date.now(),
     lease: null,
     stats: {
@@ -319,6 +342,7 @@ class BrowserDemoEngine {
       deduped_commands: 0,
       provider_errors: 0,
       stuck_escalations: 0,
+      frames_skipped_unchanged: 0,
       live_hz: 0,
       last: { observe_ms: 0, transport_ms: 0, ttft_ms: 0, line_ms: 0, dispatch_ms: 0, tick_ms: 0 },
       p50_ttft_ms: 0,

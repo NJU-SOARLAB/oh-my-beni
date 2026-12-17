@@ -2,6 +2,8 @@
 
 use super::speech::{SpeechPhase, SpeechStatusSnapshot};
 use super::telemetry::{DialogEntry, MemoryEntry};
+use crate::video::FrameMeta;
+use chrono::{Local, TimeZone};
 use serde_json::Value;
 
 const MAX_SOUL_EXCERPT_CHARS: usize = 320;
@@ -41,7 +43,8 @@ RULES:
 3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update (`d`, `h` or `k`) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences such as `d ...` / `w 900` / `d ...`. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving `d` in the same frame (gestures stop the wheels).
 4. Speech discipline: on every frame check `spk=` in STATE and the SPEECH line to know whether your previous sentence has finished. While `spk=synth(...)`, `spk=speaking(...)` or `spk=cooldown(...)` it is still in progress or only just ended: do NOT emit an unprompted `s`; wait for `spk=idle`. Speak while busy ONLY to answer a brand-new PENDING_USER. Never repeat what you already said in DIALOG.
 5. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.
-6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit `goal`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it."#;
+6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit `goal`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it.
+7. Image pose & time: when `IMG[i]` lines are present, each gives that image's capture local wall time `t`, odometry `xy` (meters), heading `yaw` / gimbal `g` / pitch `p` (deg), and speed `v` (cm/s). Compare `IMG` against current `STATE` (which may have moved since capture) before steering."#;
 
 fn summarize_soul(raw: Option<&str>) -> String {
     let Some(text) = raw else {
@@ -195,8 +198,19 @@ pub fn format_telemetry_line(
         Some(ms) => format!("{ms}ms"),
         None => "no_frame".into(),
     };
+    let xy_str = if conn == "yes" {
+        match (
+            telem.get("odom_x").and_then(Value::as_f64),
+            telem.get("odom_y").and_then(Value::as_f64),
+        ) {
+            (Some(x), Some(y)) => format!(" xy={x:.2},{y:.2}"),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
     let mut line = format!(
-        "conn={conn} pos={posture} v={vel}cm/s yaw={yaw:.0} p={pitch:.0} g={gim:.0} obs={obs} bat={batt} spk={spk} dOdom={odom_delta_cm}cm lease={lease} age={age_str}"
+        "conn={conn} pos={posture} v={vel}cm/s{xy_str} yaw={yaw:.0} p={pitch:.0} g={gim:.0} obs={obs} bat={batt} spk={spk} dOdom={odom_delta_cm}cm lease={lease} age={age_str}"
     );
     if let Some(arr) = telem.get("targets").and_then(Value::as_array) {
         if !arr.is_empty() {
@@ -270,6 +284,27 @@ pub fn estimate_prompt_size(system: &str, user: &str) -> (usize, usize) {
     (chars, tokens)
 }
 
+/// Format a UTC epoch timestamp in milliseconds as compact local wall-clock time (`HH:MM:SS.mmm`).
+pub fn format_wall_clock_ms(ts_ms: u64) -> String {
+    match Local.timestamp_millis_opt(ts_ms as i64).single() {
+        Some(dt) => dt.format("%H:%M:%S%.3f").to_string(),
+        None => format!("{ts_ms}ms"),
+    }
+}
+
+/// Compact per-image capture metadata line fed alongside each attached JPEG (`BENI-52`).
+pub fn format_frame_meta_line(idx: usize, meta: &FrameMeta) -> String {
+    let t = format_wall_clock_ms(meta.wall_ms);
+    let mut line = format!("IMG[{idx}] F{} t={t}", meta.seq);
+    if let Some(p) = meta.pose {
+        line.push_str(&format!(
+            " xy={:.2},{:.2} yaw={:.0} g={:.0} p={:.0} v={}",
+            p.x_m, p.y_m, p.yaw_deg, p.gimbal_deg, p.pitch_deg, p.velocity_cms
+        ));
+    }
+    line
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_user_prompt(
     mode_label: &str,
@@ -281,19 +316,30 @@ pub fn build_user_prompt(
     dialog: &[DialogEntry],
     pending_user: &[DialogEntry],
     speech: &SpeechStatusSnapshot,
+    frame_metas: &[FrameMeta],
     include_history: bool,
     image_count: u8,
     now_ms: u64,
 ) -> String {
     let goal_str = goal.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("none");
-    let mut out = format!("MODE: {mode_label}\nGOAL: {goal_str}\nSTATE: {telem_line}\n");
+    let state_line = if now_ms > 0 && !telem_line.contains(" t=") && !telem_line.starts_with("t=") {
+        format!("{telem_line} t={}", format_wall_clock_ms(now_ms))
+    } else {
+        telem_line.to_string()
+    };
+    let mut out = format!("MODE: {mode_label}\nGOAL: {goal_str}\nSTATE: {state_line}\n");
     if let Some(ctx) = context.filter(|s| !s.trim().is_empty()) {
         out.push_str(&format!("CTX: {}\n", ctx.trim()));
     }
-    match image_count {
-        0 => out.push_str("IMG: none attached (camera unavailable or offline).\n"),
-        2 => out.push_str("IMG: 2 frames attached (previous, latest).\n"),
-        _ => {}
+    if image_count == 0 {
+        out.push_str("IMG: none attached (camera unavailable or offline).\n");
+    } else if !frame_metas.is_empty() {
+        for (idx, meta) in frame_metas.iter().enumerate() {
+            out.push_str(&format_frame_meta_line(idx, meta));
+            out.push('\n');
+        }
+    } else if image_count == 2 {
+        out.push_str("IMG: 2 frames attached (previous, latest).\n");
     }
     if let Some(line) = format_speech_line(speech) {
         out.push_str(&line);
@@ -408,7 +454,7 @@ mod tests {
     #[test]
     fn speech_line_appears_only_while_a_sentence_is_in_flight() {
         let build = |sp: &SpeechStatusSnapshot| {
-            build_user_prompt("active", Some("找人"), None, "conn=yes", &[], &[], &[], &[], sp, true, 1, 0)
+            build_user_prompt("active", Some("找人"), None, "conn=yes", &[], &[], &[], &[], sp, &[], true, 1, 0)
         };
         assert!(!build(&speech(SpeechPhase::Idle)).contains("SPEECH:"));
 
@@ -436,5 +482,51 @@ mod tests {
             assert!(sys.contains(needle), "missing `{needle}`");
         }
         assert!(!sys.contains("spk=yes"));
+        assert!(sys.contains("IMG[i]"));
+    }
+
+    #[test]
+    fn frame_meta_lines_include_pose_and_wall_time() {
+        use crate::video::FramePose;
+        let metas = [
+            FrameMeta {
+                seq: 10,
+                wall_ms: 1_797_510_600_123,
+                pose: Some(FramePose {
+                    x_m: -1.25,
+                    y_m: 0.80,
+                    yaw_deg: -70.4,
+                    gimbal_deg: 12.2,
+                    pitch_deg: 3.1,
+                    velocity_cms: 24,
+                }),
+            },
+            FrameMeta {
+                seq: 11,
+                wall_ms: 1_797_510_600_623,
+                pose: None,
+            },
+        ];
+        let prompt = build_user_prompt(
+            "active",
+            Some("巡逻"),
+            None,
+            "conn=yes",
+            &[],
+            &[],
+            &[],
+            &[],
+            &speech(SpeechPhase::Idle),
+            &metas,
+            true,
+            2,
+            1_797_510_600_700,
+        );
+        let img0 = prompt.lines().find(|l| l.starts_with("IMG[0]")).unwrap();
+        assert!(img0.contains("F10 t=") && img0.contains("xy=-1.25,0.80 yaw=-70 g=12 p=3 v=24"), "{img0}");
+        let img1 = prompt.lines().find(|l| l.starts_with("IMG[1]")).unwrap();
+        assert!(img1.contains("F11 t=") && !img1.contains("xy="), "{img1}");
+        let state = prompt.lines().find(|l| l.starts_with("STATE:")).unwrap();
+        assert!(state.contains(" t="), "{state}");
     }
 }

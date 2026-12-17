@@ -791,6 +791,26 @@ async fn post_voice_utterance(
         _ => ClientRole::ChildSurface,
     };
     let speaker = body.speaker.as_deref().unwrap_or("child");
+    if st.streaming.is_enabled().await
+        && !crate::core::BeniCore::is_real_fast_stop_utterance(&body.text)
+    {
+        st.streaming.cancel_speech();
+        let _ = st.core.audio.cancel(None).await;
+        let snap = st
+            .streaming
+            .handle_user_message(body.text.clone(), Some(speaker.to_string()), "voice", false)
+            .await
+            .map_err(|e| api_err(StatusCode::CONFLICT, e))?;
+        return Ok(Json(json!({
+            "ok": true,
+            "data": {
+                "action": "stream_direct",
+                "transcript": body.text,
+                "dsh_dispatched": false,
+                "streaming": snap,
+            }
+        })));
+    }
     let use_dsh_console = st.dsh.status(vec![]).await.console_ready;
     let omni_cfg = st.omni.snapshot_config().await;
 
@@ -1578,6 +1598,7 @@ pub(crate) async fn process_voice_transcript(
     let mut addressed_stop = false;
     match speech_stop {
         SpeechStopMatch::StopOnly => {
+            st.streaming.cancel_speech();
             let prev_spoken = st.core.audio.cancel(None).await;
             cancel_dsh_mailbox(&st.dsh).await;
             st.core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
@@ -1601,6 +1622,7 @@ pub(crate) async fn process_voice_transcript(
         }
         SpeechStopMatch::StopAndCommand(cmd) => {
             addressed_stop = matches!(match_wake_word(&text, &eff_wakes), WakeMatch::WakeWithCommand(_));
+            st.streaming.cancel_speech();
             let _ = st.core.audio.cancel(None).await;
             cancel_dsh_mailbox(&st.dsh).await;
             st.core.trigger_led_cue(crate::core::LedCueKind::BargeIn).await;
@@ -1613,11 +1635,15 @@ pub(crate) async fn process_voice_transcript(
     // Check motion fast-stop keywords unconditionally before wake-word gating (using hardened matcher
     // that rejects multi-comma ASR hotword dumps).
     if let Some(stop) = motion_stop_command(&text, &eff_wakes) {
+        st.streaming.cancel_speech();
         let res = st
             .core
             .handle_voice_utterance(stop, speaker_label, ClientRole::ChildSurface)
             .await
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        if streaming_active {
+            st.streaming.on_user_yield("voice_fast_stop").await;
+        }
         spawn_cancel_dsh_mailbox(st.dsh.clone());
         return Ok(with_speaker(json!({
             "ok": true,
@@ -1628,7 +1654,11 @@ pub(crate) async fn process_voice_transcript(
         })));
     }
 
-    if !speech_was_stopped && (beni_speaking_now || st.core.audio.reply_in_progress()) {
+    if !speech_was_stopped
+        && !streaming_active
+        && !streaming_enabled
+        && (beni_speaking_now || st.core.audio.reply_in_progress())
+    {
         return Ok(with_speaker(ignored_while_speaking(&text)));
     }
 
@@ -1785,7 +1815,10 @@ pub(crate) async fn process_voice_transcript(
     let mut mailbox_priority: &'static str = if speech_was_stopped { "preempt" } else { "normal" };
     let mut gatekeeper_tone: Option<String> = None;
 
-    if !directed || (mode != "manual" && omni_cfg.gatekeeper_enabled) {
+    let skip_directed_for_manual_stream = streaming_enabled && mode == "manual";
+    if (!skip_directed_for_manual_stream && !directed)
+        || (mode != "manual" && omni_cfg.gatekeeper_enabled)
+    {
         let english = omni_cfg.language == crate::omni_realtime::ConversationLanguage::En;
         let decision = if !directed {
             GatekeeperDecision {
@@ -1949,6 +1982,7 @@ pub(crate) async fn process_voice_transcript(
         && !crate::core::BeniCore::is_real_fast_stop_utterance(&dispatch_text)
     {
         if cancel_speaking || speech_was_stopped || beni_speaking_now {
+            st.streaming.cancel_speech();
             let _ = st.core.audio.cancel(None).await;
         }
         st.core.audio.set_ducked(false);

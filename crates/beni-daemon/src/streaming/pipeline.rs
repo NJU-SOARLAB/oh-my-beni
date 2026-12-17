@@ -6,13 +6,15 @@
 //! bidirectional `BodyEvent` updates to DSH (`stream.done`, `stream.ask`, `stream.fail`,
 //! `stream.note`, `stream.yielded`).
 
+use super::change_gate::{extract_target_sigs, ChangeGate, ChangeGateSensitivity, GateParams, SceneSignals};
 use super::commands::{ParseOutcome, StreamCommand, StreamCommandParser};
 use super::prompt::{build_user_prompt, fold_recent_history, format_telemetry_line};
 use super::providers::{StreamDelta, VisionStreamBrain, VisionStreamRequest};
 use super::speech::{SpeechCoordinator, SpeechEnqueueOutcome, SpeechPhase, SpeechPriority};
 use super::telemetry::{StageTimingSample, StreamingTickRecord, StreamingTickStatus};
-use super::{now_ms, StreamingConfig, StreamingInner, StreamingMode, StreamingPhase};
+use super::{now_ms, StreamingConfig, StreamingInner, StreamingMode, StreamingPhase, VoiceActivityState};
 use crate::core::{BeniCore, StreamMotionLease, StreamingGateState};
+use crate::video::{FrameMeta, FramePose};
 use beni_protocol::{BodyMode, EventLevel, SupersededByRule};
 use beni_transport::VideoTrackKind;
 use serde_json::{json, Value};
@@ -173,6 +175,7 @@ pub(crate) async fn run_streaming_task(
     brain: Arc<dyn VisionStreamBrain>,
     inner: Arc<Mutex<StreamingInner>>,
     speech: SpeechCoordinator,
+    voice_state: Arc<VoiceActivityState>,
     require_connected: bool,
     task_id: String,
     initial_goal: Option<String>,
@@ -195,7 +198,9 @@ pub(crate) async fn run_streaming_task(
     let mut current_axes = ActiveAxes::default();
     let mut last_dedupe: HashMap<String, Instant> = HashMap::new();
     let mut history: Vec<String> = Vec::new();
-    let mut prev_frame: Option<(u64, Arc<Vec<u8>>)> = None;
+    let mut prev_frame: Option<(u64, Arc<Vec<u8>>, FrameMeta)> = None;
+    let mut change_gate = ChangeGate::default();
+    let mut last_seen_voice_seq: u64 = voice_state.snapshot().0;
     let mut last_dispatched_seq: Option<u64> = None;
     let mut last_dispatch_at: Option<Instant> = None;
     let mut last_odom_dist_m: Option<f64> = None;
@@ -318,6 +323,7 @@ pub(crate) async fn run_streaming_task(
                             wait_until = None;
                             last_dispatch_at = None;
                             last_dispatched_seq = None;
+                            change_gate.reset();
                             if mode == StreamingMode::Once {
                                 once_dispatched = false;
                             }
@@ -344,6 +350,7 @@ pub(crate) async fn run_streaming_task(
                                     &g.telemetry.dialog_entries(),
                                     &g.telemetry.pending_user_entries(),
                                     &speech.snapshot(),
+                                    &[],
                                     true,
                                     1,
                                     now_t,
@@ -378,6 +385,7 @@ pub(crate) async fn run_streaming_task(
                         wait_until = None;
                         last_dispatch_at = None;
                         last_dispatched_seq = None;
+                        change_gate.reset();
                         once_dispatched = false;
                         consecutive_errors = 0;
                         consecutive_empty = 0;
@@ -418,6 +426,7 @@ pub(crate) async fn run_streaming_task(
                                 &g.telemetry.dialog_entries(),
                                 &g.telemetry.pending_user_entries(),
                                 &speech.snapshot(),
+                                &[],
                                 true,
                                 1,
                                 now_t,
@@ -448,6 +457,8 @@ pub(crate) async fn run_streaming_task(
                         stuck_count = 0;
                         last_stuck_sig = None;
                         wait_until = None;
+                        last_dispatch_at = None;
+                        change_gate.reset();
                         let snap = {
                             let now_t = now_ms();
                             let mut g = inner.lock().await;
@@ -476,6 +487,7 @@ pub(crate) async fn run_streaming_task(
                                 &g.telemetry.dialog_entries(),
                                 &g.telemetry.pending_user_entries(),
                                 &speech.snapshot(),
+                                &[],
                                 true,
                                 1,
                                 now_t,
@@ -1472,6 +1484,7 @@ pub(crate) async fn run_streaming_task(
                             &g.telemetry.dialog_entries(),
                             &g.telemetry.pending_user_entries(),
                             &speech.snapshot(),
+                            &[],
                             true,
                             1,
                             now_t,
@@ -1570,6 +1583,12 @@ pub(crate) async fn run_streaming_task(
                     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
                 }
 
+                let (voice_seq_now, user_speaking_now) = voice_state.snapshot();
+                let voice_woke = voice_seq_now != last_seen_voice_seq || user_speaking_now;
+                if change_gate.is_paused() && voice_woke {
+                    last_dispatch_at = None;
+                }
+
                 // Heartbeat: push speech transitions as they happen, and keep refreshing while
                 // anything is live so a stale `live_hz` decays to 0 instead of sticking.
                 let speech_phase = speech.snapshot().phase;
@@ -1579,13 +1598,24 @@ pub(crate) async fn run_streaming_task(
                     >= Duration::from_millis(HEARTBEAT_BROADCAST_MS)
                     && (phase == StreamingPhase::Running
                         || last_broadcast_live_hz > 0.0
-                        || speech_phase != SpeechPhase::Idle);
+                        || speech_phase != SpeechPhase::Idle
+                        || change_gate.is_paused());
                 if speech_changed || heartbeat_due {
                     let lease_snap = core.stream_lease_snapshot().await;
                     let snap = {
                         let mut g = inner.lock().await;
                         g.lease_active = core.has_active_stream_motion();
                         g.lease = lease_snap;
+                        let gp = GateParams {
+                            enabled: g.config.change_gate_enabled,
+                            sensitivity: ChangeGateSensitivity::parse(&g.config.change_gate_sensitivity),
+                            heartbeat_ms: g.config.change_gate_heartbeat_ms,
+                        };
+                        g.gate = change_gate.snapshot(
+                            Instant::now(),
+                            gp,
+                            g.telemetry.frames_skipped_unchanged,
+                        );
                         g.snapshot_locked(now_ms())
                     };
                     last_broadcast_at = Instant::now();
@@ -1666,6 +1696,7 @@ pub(crate) async fn run_streaming_task(
                 }
                 if let Some(ref f) = fresh_frame {
                     if !has_pending
+                        && !voice_woke
                         && last_dispatched_seq == Some(f.seq)
                         && (!inflight.is_empty() || phase == StreamingPhase::Watching)
                     {
@@ -1681,19 +1712,98 @@ pub(crate) async fn run_streaming_task(
                     last_odom_dist_m = Some(odom_dist);
                 }
 
+                let telem_connected = telem
+                    .get("connected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let live_pose_fallback = telem_connected.then(|| FramePose {
+                    x_m: telem.get("odom_x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    y_m: telem.get("odom_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    yaw_deg: telem.get("odom_yaw_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    gimbal_deg: telem.get("gimbal_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0,
+                    pitch_deg: telem.get("pitch_01deg").and_then(Value::as_i64).unwrap_or(0) as f32 / 10.0,
+                    velocity_cms: telem.get("velocity_cms").and_then(Value::as_i64).unwrap_or(0) as i32,
+                });
+                let latest_meta = fresh_frame.as_ref().map(|f| FrameMeta {
+                    seq: f.seq,
+                    wall_ms: f.decoded_ms,
+                    pose: f.pose.or(live_pose_fallback),
+                });
+
+                // Perceptual visual + voice change gate (`BENI-52`): skip uploading unchanged scenes
+                // when voice/user state is also quiet and no motion lease is actively steering.
+                let gate_params = GateParams {
+                    enabled: cfg.change_gate_enabled,
+                    sensitivity: ChangeGateSensitivity::parse(&cfg.change_gate_sensitivity),
+                    heartbeat_ms: cfg.change_gate_heartbeat_ms,
+                };
+                let (v_seq, v_speaking) = voice_state.snapshot();
+                last_seen_voice_seq = v_seq;
+                let signals = SceneSignals {
+                    pose: latest_meta.and_then(|m| m.pose).or(live_pose_fallback),
+                    obstacle_cm: telem.get("obstacle_cm").and_then(Value::as_u64),
+                    is_locked: telem.get("is_locked").and_then(Value::as_u64).unwrap_or(1),
+                    targets: extract_target_sigs(&telem),
+                    voice_seq: v_seq,
+                    user_speaking: v_speaking,
+                };
+                let was_paused = change_gate.is_paused();
+                let motion_lease_active = core.has_active_stream_motion();
+                let eval_now = Instant::now();
+                let decision = change_gate.evaluate_and_record(
+                    eval_now,
+                    gate_params,
+                    fresh_frame.as_ref().map(|f| f.bytes.as_slice()),
+                    signals,
+                    has_pending,
+                    mode == StreamingMode::Once,
+                    motion_lease_active,
+                );
+                if !decision.allow {
+                    last_dispatch_at = Some(eval_now);
+                    let snap_opt = {
+                        let mut g = inner.lock().await;
+                        g.telemetry.frames_skipped_unchanged += 1;
+                        g.gate = change_gate.snapshot(
+                            eval_now,
+                            gate_params,
+                            g.telemetry.frames_skipped_unchanged,
+                        );
+                        if !was_paused {
+                            Some(g.snapshot_locked(now_ms()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(snap) = snap_opt {
+                        last_broadcast_at = eval_now;
+                        last_broadcast_live_hz = snap.stats.live_hz;
+                        core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
+                    }
+                    continue;
+                }
+
                 let mut frames: Vec<Arc<Vec<u8>>> = Vec::with_capacity(2);
+                let mut frame_metas: Vec<FrameMeta> = Vec::with_capacity(2);
                 let mut used_dual = false;
                 let (frame_seq, frame_age_opt, primary_frame_bytes) = if let Some(ref f) = fresh_frame {
+                    let cur_meta = latest_meta.unwrap_or(FrameMeta {
+                        seq: f.seq,
+                        wall_ms: f.decoded_ms,
+                        pose: f.pose.or(live_pose_fallback),
+                    });
                     if cfg.dual_frame && phase == StreamingPhase::Running {
-                        if let Some((pseq, ref pbytes)) = prev_frame {
+                        if let Some((pseq, ref pbytes, pmeta)) = prev_frame {
                             if pseq != f.seq {
                                 frames.push(pbytes.clone());
+                                frame_metas.push(pmeta);
                                 used_dual = true;
                             }
                         }
                     }
                     frames.push(f.bytes.clone());
-                    prev_frame = Some((f.seq, f.bytes.clone()));
+                    frame_metas.push(cur_meta);
+                    prev_frame = Some((f.seq, f.bytes.clone(), cur_meta));
                     (f.seq, Some(now.saturating_sub(f.decoded_ms)), Some(f.bytes.clone()))
                 } else {
                     (0, None, None)
@@ -1742,6 +1852,7 @@ pub(crate) async fn run_streaming_task(
                     &dialog_snap,
                     &pending_snapshot,
                     &speech_snap,
+                    &frame_metas,
                     include_history,
                     image_count,
                     now,
@@ -1771,6 +1882,11 @@ pub(crate) async fn run_streaming_task(
                 let tick_id = {
                     let mut g = inner.lock().await;
                     g.telemetry.ticks_dispatched += 1;
+                    g.gate = change_gate.snapshot(
+                        started_at,
+                        gate_params,
+                        g.telemetry.frames_skipped_unchanged,
+                    );
                     g.telemetry.set_context_preview(
                         Some(system_prompt.clone()),
                         user_text.clone(),
@@ -1794,6 +1910,7 @@ pub(crate) async fn run_streaming_task(
                             telemetry_line: telem_line.clone(),
                             user_prompt: user_text.clone(),
                             image_count,
+                            frame_metas: frame_metas.clone(),
                             spoken: None,
                             speech_dropped: None,
                             raw_output: String::new(),

@@ -895,10 +895,12 @@ export interface VoiceAudioUploadResult {
     | "ignored_side_chat"
     | "ignored_non_whitelist"
     | "woke_up"
-    | "dispatched";
+    | "dispatched"
+    | "stream_direct";
   voice_architecture?: VoiceArchitecture;
   transcript: string;
   command?: string;
+  dispatch_text?: string;
   layered_ack?: string | null;
   delegated_task?: string | null;
   awake_secs?: number;
@@ -1214,6 +1216,33 @@ export async function clearVoiceGatekeeperLog(role: UiRole = "debug"): Promise<G
 export type StreamingPhase = "idle" | "watching" | "running" | "soft_paused" | "yielded" | "asking";
 export type StreamingMode = "once" | "continuous";
 export type StreamingReasoningEffort = "none" | "minimal" | "low" | "medium";
+export type ChangeGateSensitivity = "low" | "medium" | "high";
+
+export interface FramePose {
+  x_m: number;
+  y_m: number;
+  yaw_deg: number;
+  gimbal_deg: number;
+  pitch_deg: number;
+  velocity_cms: number;
+}
+
+export interface FrameMeta {
+  seq: number;
+  wall_ms: number;
+  pose?: FramePose | null;
+}
+
+export interface ChangeGateSnapshot {
+  enabled: boolean;
+  paused: boolean;
+  sensitivity: ChangeGateSensitivity | string;
+  heartbeat_ms: number;
+  skipped_unchanged: number;
+  last_reason?: string | null;
+  visual_score?: number | null;
+  last_upload_ago_ms?: number | null;
+}
 
 export interface StreamingConfig {
   enabled: boolean;
@@ -1229,6 +1258,9 @@ export interface StreamingConfig {
   max_frame_age_ms: number;
   continuous_watch: boolean;
   watch_tick_ms: number;
+  change_gate_enabled?: boolean;
+  change_gate_sensitivity?: ChangeGateSensitivity;
+  change_gate_heartbeat_ms?: number;
 }
 
 export interface StageTimingSample {
@@ -1250,6 +1282,7 @@ export interface StreamingStatsSnapshot {
   deduped_commands: number;
   provider_errors: number;
   stuck_escalations: number;
+  frames_skipped_unchanged?: number;
   live_hz: number;
   last: StageTimingSample;
   p50_ttft_ms: number;
@@ -1284,6 +1317,7 @@ export interface StreamingTickRecord {
   telemetry_line: string;
   user_prompt: string;
   image_count: number;
+  frame_metas?: FrameMeta[];
   spoken: string | null;
   /** `"<reason>: <text>"` when an `s` line was deliberately not spoken (busy, cooldown, …). */
   speech_dropped?: string | null;
@@ -1374,6 +1408,7 @@ export interface StreamingStatusSnapshot {
   pending_question: string | null;
   yield_source: string | null;
   speech?: SpeechStatusSnapshot;
+  gate?: ChangeGateSnapshot;
   stats: StreamingStatsSnapshot;
   messages: AgentCommEntry[];
   ticks: StreamingTickRecord[];

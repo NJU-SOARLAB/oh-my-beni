@@ -3,6 +3,7 @@ import {
   getStreamingModels,
   getStreamingStatus,
   updateStreamingConfig,
+  type ChangeGateSensitivity,
   type StreamingConfig,
   type StreamingModelOption,
   type StreamingReasoningEffort,
@@ -60,6 +61,9 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
     max_frame_age_ms: 1500,
     continuous_watch: true,
     watch_tick_ms: 2500,
+    change_gate_enabled: true,
+    change_gate_sensitivity: "medium",
+    change_gate_heartbeat_ms: 20000,
   };
 
   const canEdit = role === "debug" || role === "guardian";
@@ -203,7 +207,43 @@ export const StreamingSettingsCard: React.FC<StreamingSettingsCardProps> = ({
             onChange={(e) => void patchCfg({ speed_scale: Number(e.target.value) || 0.65 })}
           />
         </div>
+        <div className="field">
+          <span className="field-label">{t("变化门控灵敏度", "Change gate sensitivity")}</span>
+          <select
+            value={cfg.change_gate_sensitivity ?? "medium"}
+            disabled={saving || !canEdit || !(cfg.change_gate_enabled ?? true)}
+            onChange={(e) => void patchCfg({ change_gate_sensitivity: e.target.value as ChangeGateSensitivity })}
+          >
+            <option value="low">{t("低（更省流，忽略轻微晃动）", "Low (fewer uploads, ignores mild motion)")}</option>
+            <option value="medium">{t("中（默认推荐）", "Medium (recommended)")}</option>
+            <option value="high">{t("高（对细微变化更敏感）", "High (more sensitive)")}</option>
+          </select>
+        </div>
+
+        <div className="field">
+          <span className="field-label">{t("静默保活心跳", "Idle keepalive heartbeat")}</span>
+          <select
+            value={String(cfg.change_gate_heartbeat_ms ?? 20000)}
+            disabled={saving || !canEdit || !(cfg.change_gate_enabled ?? true)}
+            onChange={(e) => void patchCfg({ change_gate_heartbeat_ms: Number(e.target.value) })}
+          >
+            <option value="10000">{t("每 10 秒", "Every 10s")}</option>
+            <option value="20000">{t("每 20 秒（默认）", "Every 20s (default)")}</option>
+            <option value="60000">{t("每 60 秒", "Every 60s")}</option>
+            <option value="0">{t("关闭（仅变化时上传）", "Off (upload only on change)")}</option>
+          </select>
+        </div>
       </div>
+
+      <label className="stream-dual-check">
+        <input
+          type="checkbox"
+          checked={cfg.change_gate_enabled ?? true}
+          disabled={saving || !canEdit}
+          onChange={(e) => void patchCfg({ change_gate_enabled: e.target.checked })}
+        />
+        <span>{t("画面与语音无变化时暂停上传（感知结构/目标/位姿检测，抗曝光波动与噪点；说话或运动时立即放行）", "Pause uploads when scene and voice are unchanged (perceptual structure, target, and pose check; ignores flicker and passes voice/motion immediately)")}</span>
+      </label>
 
       <label className="stream-dual-check">
         <input

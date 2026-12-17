@@ -2029,10 +2029,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       <StreamingDirectPane
         streaming={streaming}
         role={role}
+        demoMode={demoMode}
+        omni={omni}
+        handsFree={handsFree}
         compact={opts?.compact}
         onStreamingChange={onStreamingChange}
         onOpenAgent={onOpenStreaming}
         onOpenSettings={onOpenDshSettings}
+        onOpenVoiceSettings={onOpenVoiceSettings}
         onCollapse={opts?.onCollapse}
         notify={notify}
       />

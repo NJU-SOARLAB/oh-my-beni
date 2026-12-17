@@ -1056,12 +1056,15 @@ export const App: React.FC = () => {
                 role={role}
                 colorMode={theme}
                 demoMode={demoMode}
+                omni={omni}
+                handsFree={handsFree}
                 sidecarOpen={dshSidecarOpen}
                 view={streamingView}
                 onViewChange={setStreamingView}
                 onStreamingChange={setStreaming}
                 onOpenSettings={() => openSettings("dsh")}
                 onOpenRobotSettings={() => openSettings("robot")}
+                onOpenVoiceSettings={() => openSettings("voice")}
                 notify={notify}
               />
             )}

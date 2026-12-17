@@ -1,6 +1,7 @@
 //! Lightweight 6-stage latency telemetry, bounded per-tick timeline, cached frame store,
 //! and agent-to-agent message ring buffer for the streaming visual-motor sub-loop.
 
+use crate::video::FrameMeta;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -70,6 +71,9 @@ pub struct StreamingTickRecord {
     pub telemetry_line: String,
     pub user_prompt: String,
     pub image_count: u8,
+    /// Per-image capture metadata (wall time & pose at decode time), oldest -> newest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_metas: Vec<FrameMeta>,
     pub spoken: Option<String>,
     /// `"<reason>: <text>"` when an `s` line was deliberately not spoken (busy / cooldown / ...).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +98,7 @@ pub struct StreamingStatsSnapshot {
     pub deduped_commands: u64,
     pub provider_errors: u64,
     pub stuck_escalations: u64,
+    pub frames_skipped_unchanged: u64,
     pub live_hz: f32,
     pub last: StageTimingSample,
     pub p50_ttft_ms: u64,
@@ -152,6 +157,7 @@ pub struct StreamingTelemetry {
     pub deduped_commands: u64,
     pub provider_errors: u64,
     pub stuck_escalations: u64,
+    pub frames_skipped_unchanged: u64,
     next_tick_id: u64,
     next_dialog_id: u64,
     /// `(task_id, req_id)` of the newest request already counted by `record_sample`.
@@ -189,6 +195,7 @@ impl StreamingTelemetry {
         self.deduped_commands = 0;
         self.provider_errors = 0;
         self.stuck_escalations = 0;
+        self.frames_skipped_unchanged = 0;
         self.last_recorded_req = None;
         self.samples.clear();
         self.completed_stamps_ms.clear();
@@ -506,6 +513,7 @@ impl StreamingTelemetry {
             deduped_commands: self.deduped_commands,
             provider_errors: self.provider_errors,
             stuck_escalations: self.stuck_escalations,
+            frames_skipped_unchanged: self.frames_skipped_unchanged,
             live_hz,
             last: self.samples.back().cloned().unwrap_or_default(),
             p50_ttft_ms: percentile(&ttfts, 50),

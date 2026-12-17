@@ -34,6 +34,7 @@ futures-util.workspace = true
 hex.workspace = true
 openssl.workspace = true
 opus.workspace = true
+zune-jpeg.workspace = true
 pinyin = "0.10"
 reqwest.workspace = true
 serde.workspace = true

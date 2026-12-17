@@ -4,6 +4,7 @@
 //! Dashboard can launch continuous or single-shot vision-motor tasks that stream compact DSL
 //! commands directly into `BeniCore`'s 50 Hz joystick mixer via short-lived velocity leases.
 
+pub mod change_gate;
 pub mod commands;
 pub mod pipeline;
 pub mod prompt;
@@ -15,12 +16,14 @@ use crate::core::{BeniCore, StreamLeaseSnapshot, StreamSignal};
 use crate::dsh::DshManager;
 use crate::omni_realtime::OmniRealtimeManager;
 use anyhow::{bail, Result};
+use change_gate::{ChangeGateSensitivity, ChangeGateSnapshot};
 use pipeline::TaskControl;
 use providers::{LiveVisionStreamBrain, StreamingModelOption, VisionStreamBrain};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use speech::{SpeechCoordinator, SpeechStatusSnapshot};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use telemetry::{
@@ -29,6 +32,39 @@ use telemetry::{
 };
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
+
+/// Lock-free voice activity tracker shared between `voice_ws` / HTTP voice handlers and the
+/// streaming change gate so voice is treated as a first-class wake signal.
+#[derive(Default)]
+pub(crate) struct VoiceActivityState {
+    seq: AtomicU64,
+    speaking: AtomicBool,
+}
+
+impl VoiceActivityState {
+    pub fn note(&self, speaking: Option<bool>) {
+        match speaking {
+            Some(true) => {
+                if !self.speaking.swap(true, Ordering::Relaxed) {
+                    self.seq.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Some(false) => {
+                self.speaking.store(false, Ordering::Relaxed);
+            }
+            None => {
+                self.seq.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> (u64, bool) {
+        (
+            self.seq.load(Ordering::Relaxed),
+            self.speaking.load(Ordering::Relaxed),
+        )
+    }
+}
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
@@ -85,6 +121,15 @@ pub struct StreamingConfig {
     /// Ambient context-monitoring cadence while `watching` (`1000..=15000 ms`)
     #[serde(default = "default_watch_tick_ms")]
     pub watch_tick_ms: u64,
+    /// Pause uploading frames when neither the perceptual scene nor voice/user state changed (`BENI-52`)
+    #[serde(default = "default_change_gate_enabled")]
+    pub change_gate_enabled: bool,
+    /// Perceptual change gate sensitivity: `low` | `medium` | `high`
+    #[serde(default = "default_change_gate_sensitivity")]
+    pub change_gate_sensitivity: String,
+    /// Periodic keepalive upload interval while unchanged (`0` disables; `0..=120000 ms`)
+    #[serde(default = "default_change_gate_heartbeat_ms")]
+    pub change_gate_heartbeat_ms: u64,
 }
 
 fn default_continuous_watch() -> bool {
@@ -93,6 +138,18 @@ fn default_continuous_watch() -> bool {
 
 fn default_watch_tick_ms() -> u64 {
     2500
+}
+
+fn default_change_gate_enabled() -> bool {
+    true
+}
+
+fn default_change_gate_sensitivity() -> String {
+    "medium".into()
+}
+
+fn default_change_gate_heartbeat_ms() -> u64 {
+    20_000
 }
 
 impl Default for StreamingConfig {
@@ -111,6 +168,9 @@ impl Default for StreamingConfig {
             max_frame_age_ms: 1500,
             continuous_watch: true,
             watch_tick_ms: 2500,
+            change_gate_enabled: true,
+            change_gate_sensitivity: "medium".into(),
+            change_gate_heartbeat_ms: 20_000,
         }
     }
 }
@@ -141,6 +201,13 @@ impl StreamingConfig {
         };
         self.max_frame_age_ms = self.max_frame_age_ms.clamp(500, 10_000);
         self.watch_tick_ms = self.watch_tick_ms.clamp(1000, 15_000);
+        self.change_gate_sensitivity =
+            ChangeGateSensitivity::parse(&self.change_gate_sensitivity)
+                .as_str()
+                .to_string();
+        if self.change_gate_heartbeat_ms > 0 {
+            self.change_gate_heartbeat_ms = self.change_gate_heartbeat_ms.clamp(3_000, 120_000);
+        }
     }
 }
 
@@ -159,6 +226,9 @@ pub struct StreamingConfigPatch {
     pub max_frame_age_ms: Option<u64>,
     pub continuous_watch: Option<bool>,
     pub watch_tick_ms: Option<u64>,
+    pub change_gate_enabled: Option<bool>,
+    pub change_gate_sensitivity: Option<String>,
+    pub change_gate_heartbeat_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,6 +249,7 @@ pub struct StreamingStatusSnapshot {
     pub pending_question: Option<String>,
     pub yield_source: Option<String>,
     pub speech: SpeechStatusSnapshot,
+    pub gate: ChangeGateSnapshot,
     pub stats: StreamingStatsSnapshot,
     pub messages: Vec<AgentCommEntry>,
     pub ticks: Vec<StreamingTickRecord>,
@@ -206,6 +277,8 @@ pub(crate) struct StreamingInner {
     pub telemetry: StreamingTelemetry,
     /// Live speech state; every snapshot reads it fresh.
     pub speech: SpeechCoordinator,
+    /// Latest visual+voice change gate status.
+    pub gate: ChangeGateSnapshot,
 }
 
 impl StreamingInner {
@@ -227,6 +300,7 @@ impl StreamingInner {
             pending_question: self.pending_question.clone(),
             yield_source: self.yield_source.clone(),
             speech: self.speech.snapshot(),
+            gate: self.gate.clone(),
             stats: self.telemetry.snapshot(ts_ms),
             messages: self.telemetry.recent_messages(),
             ticks: self.telemetry.recent_ticks(),
@@ -245,6 +319,7 @@ pub struct StreamingManager {
     inner: Arc<Mutex<StreamingInner>>,
     speech: SpeechCoordinator,
     speech_worker: JoinHandle<()>,
+    voice_state: Arc<VoiceActivityState>,
     /// Refuse goals / motion while no robot session is up (off only for offline unit tests).
     require_connected: bool,
 }
@@ -310,6 +385,13 @@ impl StreamingManager {
             move || audio.is_speaking()
         });
         let speech_worker = speech.spawn_worker(core.clone());
+        let voice_state = Arc::new(VoiceActivityState::default());
+        let initial_gate = ChangeGateSnapshot {
+            enabled: config.change_gate_enabled,
+            sensitivity: config.change_gate_sensitivity.clone(),
+            heartbeat_ms: config.change_gate_heartbeat_ms,
+            ..Default::default()
+        };
 
         let inner = Arc::new(Mutex::new(StreamingInner {
             config,
@@ -330,6 +412,7 @@ impl StreamingManager {
             task_handle: None,
             telemetry: StreamingTelemetry::default(),
             speech: speech.clone(),
+            gate: initial_gate,
         }));
 
         let mgr = Arc::new(Self {
@@ -341,6 +424,7 @@ impl StreamingManager {
             inner,
             speech,
             speech_worker,
+            voice_state,
             require_connected,
         });
 
@@ -411,6 +495,9 @@ impl StreamingManager {
             g.last_command = None;
             g.last_error = None;
             g.last_result = None;
+            g.gate.skipped_unchanged = 0;
+            g.gate.paused = false;
+            g.gate.last_reason = None;
             g.snapshot_locked(now_ms())
         };
         self.core
@@ -521,7 +608,22 @@ impl StreamingManager {
             if let Some(v) = patch.watch_tick_ms {
                 g.config.watch_tick_ms = v;
             }
+            if let Some(v) = patch.change_gate_enabled {
+                g.config.change_gate_enabled = v;
+            }
+            if let Some(v) = patch.change_gate_sensitivity {
+                g.config.change_gate_sensitivity = v;
+            }
+            if let Some(v) = patch.change_gate_heartbeat_ms {
+                g.config.change_gate_heartbeat_ms = v;
+            }
             g.config.sanitize();
+            g.gate.enabled = g.config.change_gate_enabled;
+            g.gate.sensitivity = g.config.change_gate_sensitivity.clone();
+            g.gate.heartbeat_ms = g.config.change_gate_heartbeat_ms;
+            if !g.config.change_gate_enabled {
+                g.gate.paused = false;
+            }
             g.config.clone()
         };
         let _ = self.persist_config(&cfg_clone);
@@ -602,6 +704,7 @@ impl StreamingManager {
         let sys_c = system_prompt.clone();
         let name_c = robot_name.clone();
         let speech_c = self.speech.clone();
+        let voice_c = self.voice_state.clone();
         let require_connected = self.require_connected;
         let initial_phase = if initial_goal.is_some() {
             StreamingPhase::Running
@@ -634,6 +737,7 @@ impl StreamingManager {
                     brain_c,
                     inner_c,
                     speech_c,
+                    voice_c,
                     require_connected,
                     tid_c,
                     goal_c,
@@ -829,6 +933,8 @@ impl StreamingManager {
             g.lease = None;
             g.pending_question = None;
             g.yield_source = None;
+            g.gate.paused = false;
+            g.gate.last_reason = None;
             g.snapshot_locked(now_ms())
         };
         self.core
@@ -836,7 +942,19 @@ impl StreamingManager {
         snap
     }
 
+    /// Immediately clear any active or queued streaming speech (`BENI-51`).
+    /// Call alongside `core.audio.cancel(None)` on voice stop/interrupt commands.
+    pub fn cancel_speech(&self) {
+        self.speech.cancel_all();
+    }
+
+    /// Record microphone voice activity so the visual+voice change gate treats speech as first-class.
+    pub fn note_voice_activity(&self, speaking: Option<bool>) {
+        self.voice_state.note(speaking);
+    }
+
     pub async fn on_speech_state(&self, speaking: bool) {
+        self.voice_state.note(Some(speaking));
         let tx = {
             let g = self.inner.lock().await;
             if g.active_task_id.is_none() {

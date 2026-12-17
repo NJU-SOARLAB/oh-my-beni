@@ -358,7 +358,7 @@ export function useHandsFreeVoice(opts: {
       setLastGatekeeperAction("IGNORE");
     } else if (res.action === "ignored_backchannel") {
       setLastGatekeeperAction("BACKCHANNEL");
-    } else if (res.action === "dispatched") {
+    } else if (res.action === "dispatched" || res.action === "stream_direct") {
       setLastGatekeeperAction("");
     }
     if (res.mailbox) {
@@ -374,7 +374,11 @@ export function useHandsFreeVoice(opts: {
     const spPrefix = res.speaker_matched && res.speaker_name ? `[${res.speaker_name}] ` : "";
     const callName = omniRef.current?.robot_name?.trim() || "Beni";
 
-    const resultOpensWindow = res.action === "woke_up" || res.action === "dispatched" || res.action === "stopped_speaking";
+    const resultOpensWindow =
+      res.action === "woke_up" ||
+      res.action === "dispatched" ||
+      res.action === "stream_direct" ||
+      res.action === "stopped_speaking";
     let followUpSecs = 0;
     if (resultOpensWindow) {
       followUpSecs = wakeWindow.current.afterWakeOrCommand(omniRef.current, Date.now(), res.awake_secs);
@@ -420,6 +424,10 @@ export function useHandsFreeVoice(opts: {
       } else {
         notifyRef.current(fmt("{0}语音指令已送达：「{1}」", "{0}Voice command delivered: “{1}”", spPrefix, res.command || res.transcript));
       }
+    } else if (res.action === "stream_direct") {
+      notifyRef.current(
+        fmt("{0}语音已直连 Beni：「{1}」", "{0}Voice sent to streaming Beni: “{1}”", spPrefix, res.dispatch_text || res.transcript),
+      );
     }
   }, []);
 
