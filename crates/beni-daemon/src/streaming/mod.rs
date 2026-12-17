@@ -1742,4 +1742,28 @@ mod tests {
         assert_eq!(st.lease.as_ref().unwrap().mode, "local");
         mgr.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn reverse_drive_clamps_speed_and_ttl_for_brief_step_back() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "goal 退一点\nd -0.9 0.0\n".into())],
+            vec![(10, "d 0.3 0.0\n".into())],
+        ]);
+        enable_watching(&mgr).await;
+        mgr.handle_user_message("往后退一点".into(), None, "ui", false).await.unwrap();
+        let st = wait_status(&mgr, |st| {
+            st.lease.as_ref().is_some_and(|l| l.forward < -0.1)
+        })
+        .await;
+        let lease = st.lease.as_ref().unwrap();
+        assert!((lease.forward + 0.55).abs() < 1e-3, "reverse speed clamped: {lease:?}");
+        assert!(lease.remaining_ms <= 750, "reverse TTL capped: {lease:?}");
+
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| st.last_command.as_deref() == Some("d 0.30 0.00")).await;
+        assert!((st.lease.as_ref().unwrap().forward - 0.3).abs() < 1e-3);
+        mgr.shutdown().await;
+    }
 }

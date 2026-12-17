@@ -1462,7 +1462,11 @@ async fn session(st: Arc<AppState>, mut ws: WebSocket, debug: bool) {
                             && (!is_wake_mode || awake_now || cap.kws_hit.is_some())
                             && st.streaming.is_active().await
                         {
-                            st.streaming.on_speech_state(true).await;
+                            // Keep the change gate aware of live speech without triggering `SoftPause`:
+                            // freezing the loop and wiping active waypoints on raw VAD caused 5–10 s
+                            // stalls during room chatter (`BENI-56`). Explicit stop words still halt
+                            // immediately via `fast_stop`, and finished utterances barge in on TTS.
+                            st.streaming.note_voice_activity(Some(true));
                         }
                         // While Beni keeps playing during semantic barge-in capture, AEC residual
                         // suppression attenuates near-end speech slightly; allow relaxed energy

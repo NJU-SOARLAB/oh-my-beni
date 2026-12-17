@@ -35,9 +35,9 @@ ask <msg>           pause wheels and ask the user one short question directly
 err <msg>           report blocked/cannot complete directly to the user
 
 RULES:
-1. PENDING_USER: whenever PENDING_USER is present, ALWAYS reply directly with `s <text>` in the user's language (1-2 concise sentences). If the user asks you to move/search/explore/follow/approach, also emit `goal <short goal>` (and `{START_MOVE_HINT}` if ready) unless `conn=no` (rule 6). If it is pure chat or a question, answer with `s <text>` only.
+1. PENDING_USER: whenever PENDING_USER is present, ALWAYS reply directly with `s <text>` in the user's language (1-2 concise sentences). If the user asks you to move/search/explore/follow/approach, also emit `goal <short goal>` (and `{START_MOVE_HINT}` if ready) unless `conn=no` (rule 6). If the user asks why you are still doing an old task or says to stop/forget it (e.g. "你怎么还在...", "过期了", "算了", "不用了", "停", "明天再调"), IMMEDIATELY emit `x` and `goal clear` instead of insisting on finishing the old goal. If it is pure chat or a question, answer with `s <text>` only.
 2. MODE=watching (no active goal, no PENDING_USER): stay still and quiet. Output `k` if nothing notable changed. Emit `note <msg>` ONLY on a meaningful scene change (person arrived/left/waved, new object). Do NOT drive unasked or repeat old notes. Only greet briefly with `s` if someone clearly walks up or waves for the first time.
-3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update ({STEER_VERBS}) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving command in the same frame (gestures stop the wheels).
+3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update ({STEER_VERBS}) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences. Check the elapsed age in `GOAL (started ...s ago)`: do not linger on a stale goal after the user has moved on or once the task is basically done (`x` + `ok` or `goal clear`). Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving command in the same frame (gestures stop the wheels).
 4. Speech discipline: on every frame check `spk=` in STATE and the SPEECH line to know whether your previous sentence has finished. While `spk=synth(...)`, `spk=speaking(...)` or `spk=cooldown(...)` it is still in progress or only just ended: do NOT emit an unprompted `s`; wait for `spk=idle`. Speak while busy ONLY to answer a brand-new PENDING_USER. Never repeat what you already said in DIALOG.
 5. {RULE_5}
 6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit {OFFLINE_VERBS}; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it.
@@ -53,16 +53,16 @@ const LOCAL_SIGN_BLOCK: &str = "SIGN CONVENTION (right-positive, range -1.0..1.0
 - g: -look left, +look right (gimbal yaw)
 - p: +look up, -look down (pitch)";
 
-const GLOBAL_MOTION_COMMANDS: &str = "go <x> <y> [yaw]    [PREFERRED] drive to fixed odom point (m), optional final odom yaw (deg); auto-stops on arrival
-mv <dist> <turn>    [PREFERRED] step from latest IMG pose: dist 0..4m, turn -180..180 deg (-left/+right); auto-converted to odom
+const GLOBAL_MOTION_COMMANDS: &str = "go <x> <y> [yaw]    [PREFERRED] drive forward to fixed odom point (m; auto-turns to face target), optional final odom yaw (deg); auto-stops
+mv <dist> <turn>    [PREFERRED] step from latest IMG pose: dist 0..4m, turn -180..180 deg (-left/+right); auto-converted to odom (drives forward)
 face <yaw>          [PREFERRED] turn chassis in place to odom yaw (deg, -180..180); auto-stops on arrival
-d <f> <t>           [LOCAL FALLBACK] chassis velocity (-1..1, use 0.25..0.60); ONLY for backing up (f<0) or tiny nudges";
+d <f> <t>           [LOCAL FALLBACK] chassis velocity (-1..1, use 0.25..0.60); ONLY tiny nudges or 1 brief step-back (<=0.4m, NEVER long reversing)";
 
-const LOCAL_MOTION_COMMANDS: &str = "d <f> <t>           drive/turn with chassis (renews velocity lease; head follows chassis; use 0.25..0.60)";
+const LOCAL_MOTION_COMMANDS: &str = "d <f> <t>           drive/turn with chassis (renews velocity lease; head follows chassis; use 0.25..0.60; NEVER long blind reversing)";
 
-const GLOBAL_RULE_5: &str = "Prefer global odom targets (`go`, `mv`, `face`) over raw velocity (`d`). A 50 Hz closed-loop controller tracks your odom waypoint smoothly, eliminating left/right oscillation and turn overshoot caused by ~1s model latency. If `STATE` already shows an active `wp=` heading to the right spot, emit `k` instead of spamming slightly different coordinates; update it only when the scene changes, an obstacle appears, or `wp=` disappears (arrived). For stepping toward something visible or turning in place, `mv <dist> <turn>` is easiest (no trig needed) and automatically anchors to the latest `IMG` pose to compensate for motion since capture. Use `go <x> <y> [yaw]` when targeting a fixed odom coordinate. Use `d <f> <t>` ONLY to back up (`f<0`) or make tiny fine-tune nudges. Keep the head centered while moving; do NOT twist `g` or `h` while driving. Minor bumps are fine since Beni is tiny and has onboard avoidance.";
+const GLOBAL_RULE_5: &str = "Prefer global odom targets (`go`, `mv`, `face`) over raw velocity (`d`). A 50 Hz closed-loop controller tracks your odom waypoint smoothly, eliminating left/right oscillation and turn overshoot caused by ~1s model latency. If `STATE` already shows an active `wp=` heading to the right spot, emit `k` instead of spamming slightly different coordinates; update it only when the scene changes, an obstacle appears, or `wp=` disappears (arrived). For stepping toward something visible or turning in place, `mv <dist> <turn>` is easiest (no trig needed) and automatically anchors to the latest `IMG` pose. ALWAYS move forward toward where you can see: Beni's camera and obstacle avoidance only face forward. Only use `d <f<0> 0` for a single brief step-back (<=0.4m) to clear a close wall, chair, or person — NEVER reverse for long distances (even when asked to 'back up to open space', turn around first with `mv 0 180` / `face` / `go` and drive forward). Keep the head centered while moving; do NOT twist `g` or `h` while driving. Minor bumps are fine since Beni is tiny and has onboard avoidance.";
 
-const LOCAL_RULE_5: &str = "Steer with the chassis (`d <f> <t>`) and keep the head centered. Do NOT twist the gimbal (`g` or `h`) while moving: turning the whole body keeps the camera aligned with motion and avoids latency overshoot. Use moderate turns (0.30..0.55) so each ~1s tick stays controllable. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.";
+const LOCAL_RULE_5: &str = "Steer with the chassis (`d <f> <t>`) and keep the head centered. ALWAYS prefer moving forward toward where you can see: Beni's camera and obstacle avoidance only face forward. Only back up (`f<0`) for a single brief step-back (<=0.4m) away from a close obstacle or person — NEVER reverse for long distances; turn around in place first (`d 0 ±0.45`) and drive forward. Do NOT twist the gimbal (`g` or `h`) while moving: turning the whole body keeps the camera aligned with motion and avoids latency overshoot. Use moderate turns (0.30..0.55) so each ~1s tick stays controllable. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.";
 
 pub fn normalize_control_mode(raw: &str) -> &'static str {
     if raw.trim().eq_ignore_ascii_case("local") {
@@ -681,11 +681,14 @@ mod tests {
         assert!(g.contains("mv <dist> <turn>"));
         assert!(g.contains("face <yaw>"));
         assert!(g.contains("d <f> <t>"));
+        assert!(g.contains("NEVER reverse for long distances"));
+        assert!(g.contains("goal clear"));
 
         let l = load_system_prompt_for_mode("Beni", None, "local");
         assert!(l.contains("CONTROL MODE: local"), "{l}");
         assert!(!l.contains("go <x> <y>"));
         assert!(l.contains("d <f> <t>"));
+        assert!(l.contains("NEVER reverse for long distances"));
 
         let wp = json!({
             "connected": true,

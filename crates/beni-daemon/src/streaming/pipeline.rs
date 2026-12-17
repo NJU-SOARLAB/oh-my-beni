@@ -31,10 +31,20 @@ const STUCK_REPEAT_THRESHOLD: usize = 5;
 const STUCK_ODOM_EPS_CM: i64 = 3;
 /// Local velocity steering decided on a frame older than this is discarded instead of driven blind.
 const MAX_MOTION_CMD_AGE_MS: u64 = 2200;
-/// Pose-invariant global odom targets tolerate a wider latency window than raw velocity pulses.
-const MAX_GLOBAL_CMD_AGE_MS: u64 = 5000;
+/// Pose-invariant global odom targets tolerate slightly more latency than raw velocity pulses,
+/// but still get dropped once too old so slow replies never apply stale movement (`BENI-56`).
+const MAX_GLOBAL_CMD_AGE_MS: u64 = 2800;
 /// Cap a single `go` displacement from current odom so a hallucinated coordinate cannot run away.
 const MAX_GLOBAL_STEP_M: f64 = 6.0;
+/// Beni's camera and obstacle avoidance only face forward: allow brief step-backs (`<= ~0.55 m`
+/// or `2.2 s`) while blocking long blind reversing until the robot turns or moves forward.
+const MAX_REVERSE_PULSE_TTL_MS: u64 = 700;
+const MAX_REVERSE_SPEED: f32 = 0.55;
+const MAX_CONSEC_REVERSE_M: f64 = 0.55;
+const MAX_CONSEC_REVERSE_MS: u64 = 2200;
+const REVERSE_RESET_IDLE_MS: u64 = 3500;
+const REVERSE_RESET_TURN_DEG: f64 = 45.0;
+const REVERSE_BLOCKED_CTX: &str = "Reverse limit reached (~0.5 m). Beni cannot see behind; turn around first (mv 0 180 / face / go) and drive forward.";
 /// Longest `w <ms>` honoured (and only while not actively driving).
 const MAX_WAIT_MS: u64 = 2000;
 /// Discrete body RPCs must never stall `Stop` / `ClearGoal` in the control `select!`.
@@ -96,6 +106,53 @@ enum RequestEventKind {
     FinishReason(String),
     Error(String),
     Finished,
+}
+
+#[derive(Default)]
+struct ReverseGuard {
+    started_at: Option<Instant>,
+    last_at: Option<Instant>,
+    start_x: f64,
+    start_y: f64,
+    start_yaw_deg: f64,
+}
+
+impl ReverseGuard {
+    fn reset(&mut self) {
+        self.started_at = None;
+        self.last_at = None;
+    }
+
+    fn try_reverse(&mut self, now: Instant, x: f64, y: f64, yaw_rad: f64) -> Result<(), String> {
+        let yaw_deg = yaw_rad.to_degrees();
+        let should_reset = match (self.started_at, self.last_at) {
+            (None, _) => true,
+            (_, Some(last))
+                if now.duration_since(last).as_millis() as u64 >= REVERSE_RESET_IDLE_MS =>
+            {
+                true
+            }
+            _ => (wrap_deg_180(yaw_deg - self.start_yaw_deg).abs() as f64) >= REVERSE_RESET_TURN_DEG,
+        };
+        if should_reset {
+            self.started_at = Some(now);
+            self.last_at = Some(now);
+            self.start_x = x;
+            self.start_y = y;
+            self.start_yaw_deg = yaw_deg;
+            return Ok(());
+        }
+        let elapsed_ms = now.duration_since(self.started_at.unwrap()).as_millis() as u64;
+        let dist_m = (x - self.start_x).hypot(y - self.start_y);
+        if dist_m >= MAX_CONSEC_REVERSE_M || elapsed_ms >= MAX_CONSEC_REVERSE_MS {
+            return Err(format!(
+                "已连续后退 {dist_m:.2} m（{:.1} s），请先转身再朝能看到的方向前进",
+                elapsed_ms as f64 / 1000.0
+            ));
+        }
+        self.last_at = Some(now);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -193,6 +250,7 @@ pub(crate) async fn run_streaming_task(
     mut ctrl_rx: mpsc::UnboundedReceiver<TaskControl>,
 ) {
     let mut goal: Option<String> = initial_goal.filter(|s| !s.trim().is_empty());
+    let mut goal_started_ms: Option<u64> = goal.as_ref().map(|_| now_ms());
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<RequestEvent>();
     let mut inflight: Vec<InFlightReq> = Vec::new();
     let mut req_states: HashMap<u64, PerReqState> = HashMap::new();
@@ -204,6 +262,8 @@ pub(crate) async fn run_streaming_task(
     let mut task_epoch: u64 = 1;
     let mut current_axes = ActiveAxes::default();
     let mut last_motion_was_global = false;
+    let mut reverse_guard = ReverseGuard::default();
+    let mut reverse_blocked_hint = false;
     let mut last_dedupe: HashMap<String, Instant> = HashMap::new();
     let mut history: Vec<String> = Vec::new();
     let mut prev_frame: Option<(u64, Arc<Vec<u8>>, FrameMeta)> = None;
@@ -307,6 +367,9 @@ pub(crate) async fn run_streaming_task(
                             let _ = core.audio.cancel(None).await;
                             if replace_goal {
                                 goal = Some(msg.clone());
+                                goal_started_ms = Some(now_ms());
+                                reverse_guard.reset();
+                                reverse_blocked_hint = false;
                                 context = None;
                                 mode = StreamingMode::Continuous;
                                 phase = StreamingPhase::Running;
@@ -382,6 +445,9 @@ pub(crate) async fn run_streaming_task(
                     } => {
                         let clean = next_goal.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                         goal = clean;
+                        goal_started_ms = goal.as_ref().map(|_| now_ms());
+                        reverse_guard.reset();
+                        reverse_blocked_hint = false;
                         mode = next_mode;
                         context = next_ctx;
                         task_epoch += 1;
@@ -453,6 +519,9 @@ pub(crate) async fn run_streaming_task(
                         speech.cancel_all();
                         let _ = core.audio.cancel(None).await;
                         let had_goal = goal.take().is_some();
+                        goal_started_ms = None;
+                        reverse_guard.reset();
+                        reverse_blocked_hint = false;
                         context = None;
                         mode = StreamingMode::Continuous;
                         phase = StreamingPhase::Watching;
@@ -994,6 +1063,8 @@ pub(crate) async fn run_streaming_task(
                                     current_axes.turn = 0.0;
                                     current_axes.gimbal_yaw = 0.0;
                                     last_motion_was_global = true;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     if let Some(st) = req_states.get_mut(&ev.req_id) {
                                         st.wrote_motion_this_tick = true;
                                         st.drove_this_tick = true;
@@ -1024,6 +1095,8 @@ pub(crate) async fn run_streaming_task(
                                     current_axes.turn = 0.0;
                                     current_axes.gimbal_yaw = 0.0;
                                     last_motion_was_global = true;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     if let Some(st) = req_states.get_mut(&ev.req_id) {
                                         st.wrote_motion_this_tick = true;
                                         st.drove_this_tick = true;
@@ -1089,6 +1162,8 @@ pub(crate) async fn run_streaming_task(
                                     current_axes.turn = 0.0;
                                     current_axes.gimbal_yaw = 0.0;
                                     last_motion_was_global = true;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     if let Some(st) = req_states.get_mut(&ev.req_id) {
                                         st.wrote_motion_this_tick = true;
                                         st.drove_this_tick = true;
@@ -1116,9 +1191,39 @@ pub(crate) async fn run_streaming_task(
                                     pitch,
                                 } => {
                                     last_motion_was_global = false;
-                                    current_axes.forward = *forward;
+                                    let is_reverse = *forward < -0.05;
+                                    if is_reverse {
+                                        let (ox, oy, oyaw) = core.odom_xy_yaw().await;
+                                        if let Err(reason) =
+                                            reverse_guard.try_reverse(Instant::now(), ox, oy, oyaw)
+                                        {
+                                            current_axes = ActiveAxes::default();
+                                            core.clear_stream_lease(false).await;
+                                            reverse_blocked_hint = true;
+                                            if let Some(st) = req_states.get_mut(&ev.req_id) {
+                                                st.wrote_motion_this_tick = true;
+                                            }
+                                            let mut g = inner.lock().await;
+                                            g.telemetry.dropped_invalid += 1;
+                                            g.telemetry.update_tick(ev.tick_id, |t| {
+                                                if t.invalid_lines.len() < 4 {
+                                                    t.invalid_lines.push(format!("{label} ({reason})"));
+                                                }
+                                            });
+                                            continue;
+                                        }
+                                    } else if *forward > 0.05 || turn.abs() > 0.25 {
+                                        reverse_guard.reset();
+                                        reverse_blocked_hint = false;
+                                    }
+                                    let eff_forward = if is_reverse {
+                                        forward.max(-MAX_REVERSE_SPEED)
+                                    } else {
+                                        *forward
+                                    };
+                                    current_axes.forward = eff_forward;
                                     current_axes.turn = *turn;
-                                    let driving = forward.abs() > 0.05 || turn.abs() > 0.05;
+                                    let driving = eff_forward.abs() > 0.05 || turn.abs() > 0.05;
                                     // Chassis-first steering (`BENI-54`): never latch an older
                                     // `gimbal_yaw`, and ignore trailing `g` while actively driving
                                     // or turning so the head stays aligned with the body.
@@ -1133,7 +1238,9 @@ pub(crate) async fn run_streaming_task(
                                             st.drove_this_tick = true;
                                         }
                                     }
-                                    let lease_ttl = if !driving && current_axes.gimbal_yaw.abs() > 0.05 {
+                                    let lease_ttl = if is_reverse {
+                                        ttl.min(Duration::from_millis(MAX_REVERSE_PULSE_TTL_MS))
+                                    } else if !driving && current_axes.gimbal_yaw.abs() > 0.05 {
                                         head_nudge_ttl
                                     } else {
                                         ttl
@@ -1194,12 +1301,36 @@ pub(crate) async fn run_streaming_task(
                                     // never keeps spinning the head.
                                     current_axes.gimbal_yaw = 0.0;
                                     if phase == StreamingPhase::Running {
+                                        let keeping_reverse = !last_motion_was_global
+                                            && current_axes.forward < -0.05;
+                                        let keep_ttl = if keeping_reverse {
+                                            let (ox, oy, oyaw) = core.odom_xy_yaw().await;
+                                            if let Err(reason) = reverse_guard
+                                                .try_reverse(Instant::now(), ox, oy, oyaw)
+                                            {
+                                                current_axes = ActiveAxes::default();
+                                                core.clear_stream_lease(false).await;
+                                                reverse_blocked_hint = true;
+                                                let mut g = inner.lock().await;
+                                                g.telemetry.dropped_invalid += 1;
+                                                g.telemetry.update_tick(ev.tick_id, |t| {
+                                                    if t.invalid_lines.len() < 4 {
+                                                        t.invalid_lines
+                                                            .push(format!("{label} ({reason})"));
+                                                    }
+                                                });
+                                                continue;
+                                            }
+                                            ttl.min(Duration::from_millis(MAX_REVERSE_PULSE_TTL_MS))
+                                        } else {
+                                            ttl
+                                        };
                                         let renewed = core
                                             .renew_stream_lease_if_active(
                                                 &task_id,
                                                 ev.body_epoch,
                                                 task_epoch,
-                                                ttl,
+                                                keep_ttl,
                                                 Duration::from_millis(4000),
                                             )
                                             .await;
@@ -1218,7 +1349,7 @@ pub(crate) async fn run_streaming_task(
                                                     gimbal_yaw: 0.0,
                                                     pitch: current_axes.pitch,
                                                     speed_scale: cfg.speed_scale,
-                                                    expires_at: Instant::now() + ttl,
+                                                    expires_at: Instant::now() + keep_ttl,
                                                     ramp_down_ms: cfg.ramp_down_ms,
                                                     target: None,
                                                 })
@@ -1229,17 +1360,23 @@ pub(crate) async fn run_streaming_task(
                                 StreamCommand::Stop => {
                                     current_axes = ActiveAxes::default();
                                     last_motion_was_global = false;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     core.clear_stream_lease(false).await;
                                 }
                                 StreamCommand::Stand => {
                                     current_axes = ActiveAxes::default();
                                     last_motion_was_global = false;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     core.clear_stream_lease(true).await;
                                     let _ = tokio::time::timeout(rpc_timeout, core.stand_or_sit(true)).await;
                                 }
                                 StreamCommand::Sit => {
                                     current_axes = ActiveAxes::default();
                                     last_motion_was_global = false;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     core.clear_stream_lease(true).await;
                                     let _ = tokio::time::timeout(rpc_timeout, core.stand_or_sit(false)).await;
                                 }
@@ -1313,7 +1450,12 @@ pub(crate) async fn run_streaming_task(
                                 StreamCommand::Goal { text: next_goal } => {
                                     let now_t = now_ms();
                                     if let Some(gl) = next_goal.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                        if goal.as_deref() != Some(gl) {
+                                            goal_started_ms = Some(now_t);
+                                        }
                                         goal = Some(gl.to_string());
+                                        reverse_guard.reset();
+                                        reverse_blocked_hint = false;
                                         mode = StreamingMode::Continuous;
                                         phase = StreamingPhase::Running;
                                         last_dispatch_at = None;
@@ -1325,6 +1467,9 @@ pub(crate) async fn run_streaming_task(
                                         g.telemetry.push_message(now_t, "stream", "user", "goal", gl);
                                     } else {
                                         goal = None;
+                                        goal_started_ms = None;
+                                        reverse_guard.reset();
+                                        reverse_blocked_hint = false;
                                         current_axes = ActiveAxes::default();
                                         core.clear_stream_lease(false).await;
                                         core.set_stream_task_goal(None).await;
@@ -1411,6 +1556,9 @@ pub(crate) async fn run_streaming_task(
                                         text.clone()
                                     };
                                     let finished_goal = goal.take().unwrap_or_default();
+                                    goal_started_ms = None;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     current_axes = ActiveAxes::default();
                                     core.clear_stream_lease(false).await;
                                     core.set_stream_task_goal(None).await;
@@ -1465,6 +1613,9 @@ pub(crate) async fn run_streaming_task(
                                         text.clone()
                                     };
                                     let failed_goal = goal.take().unwrap_or_default();
+                                    goal_started_ms = None;
+                                    reverse_guard.reset();
+                                    reverse_blocked_hint = false;
                                     current_axes = ActiveAxes::default();
                                     core.clear_stream_lease(false).await;
                                     core.set_stream_task_goal(None).await;
@@ -1870,6 +2021,17 @@ pub(crate) async fn run_streaming_task(
                 if inflight.len() >= max_depth {
                     continue;
                 }
+                // Wait briefly when an in-flight request is already streaming commands (`s` before
+                // `go`/`mv`) so the next tick does not snapshot half-applied `lease=none` state (`BENI-56`).
+                if !has_pending
+                    && inflight.iter().any(|r| {
+                        req_states
+                            .get(&r.req_id)
+                            .is_some_and(|st| st.saw_any_command)
+                    })
+                {
+                    continue;
+                }
                 if mode == StreamingMode::Once && once_dispatched {
                     continue;
                 }
@@ -2058,10 +2220,26 @@ pub(crate) async fn run_streaming_task(
                     let g = inner.lock().await;
                     (g.telemetry.memory_entries(), g.telemetry.dialog_entries())
                 };
+                let goal_for_prompt = goal.as_ref().map(|g| {
+                    let age_s = goal_started_ms.map(|ts| now.saturating_sub(ts) / 1000).unwrap_or(0);
+                    if age_s >= 5 {
+                        format!("{g} (started {age_s}s ago)")
+                    } else {
+                        g.clone()
+                    }
+                });
+                let effective_ctx = if std::mem::take(&mut reverse_blocked_hint) {
+                    match context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(base) => Some(format!("{base} | {REVERSE_BLOCKED_CTX}")),
+                        None => Some(REVERSE_BLOCKED_CTX.to_string()),
+                    }
+                } else {
+                    context.clone()
+                };
                 let user_text = build_user_prompt(
                     mode_label_for(phase, mode),
-                    goal.as_deref(),
-                    context.as_deref(),
+                    goal_for_prompt.as_deref(),
+                    effective_ctx.as_deref(),
                     &telem_line,
                     &history,
                     &memory_snap,
@@ -2288,4 +2466,32 @@ pub(crate) async fn run_streaming_task(
     };
     core.broadcast_ws(json!({ "type": "streaming", "data": snap }));
     info!(task_id = %task_id, "Streaming task ended");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_guard_allows_brief_step_back_and_blocks_long_blind_reverse() {
+        let mut g = ReverseGuard::default();
+        let t0 = Instant::now();
+        assert!(g.try_reverse(t0, 0.0, 0.0, 0.0).is_ok());
+        assert!(g.try_reverse(t0 + Duration::from_millis(800), -0.35, 0.0, 0.0).is_ok());
+        // Distance >= 0.55 m triggers block.
+        assert!(g.try_reverse(t0 + Duration::from_millis(1400), -0.60, 0.0, 0.0).is_err());
+
+        // Turning >= 45 deg resets the streak so a fresh brief step-back is allowed.
+        assert!(g
+            .try_reverse(t0 + Duration::from_millis(1500), -0.60, 0.0, 60f64.to_radians())
+            .is_ok());
+        // Time >= 2.2 s without much movement also triggers block.
+        assert!(g
+            .try_reverse(t0 + Duration::from_millis(3800), -0.62, 0.0, 60f64.to_radians())
+            .is_err());
+        // Idle gap >= 3.5 s resets the streak.
+        assert!(g
+            .try_reverse(t0 + Duration::from_millis(5200), -0.62, 0.0, 60f64.to_radians())
+            .is_ok());
+    }
 }
