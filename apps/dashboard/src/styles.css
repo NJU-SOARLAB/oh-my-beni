@@ -10228,6 +10228,16 @@ body.touch-cockpit-lock .ipad-floating-dock {
   text-overflow: ellipsis;
 }
 
+/* Quiet "speaking / synthesizing" note beside the phase: plain text, no extra pill */
+.st-mode-speech {
+  flex: none;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .st-head-tools {
   margin-left: auto;
   display: flex;
@@ -10279,6 +10289,47 @@ body.touch-cockpit-lock .ipad-floating-dock {
 }
 .st-tone-neutral {
   color: var(--text-muted);
+}
+
+/* Robot link lost: a calm full-width notice with the two ways out */
+.st-offline {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--warn-soft);
+  font-size: var(--text-sm);
+}
+
+.st-offline-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.st-offline-text strong {
+  flex: none;
+  color: var(--text);
+  font-weight: 650;
+}
+
+.st-offline-detail {
+  min-width: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.st-offline-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .st-banner {
@@ -10826,6 +10877,13 @@ body.touch-cockpit-lock .ipad-floating-dock {
   gap: 2px;
 }
 
+.st-detail-quiet {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .st-detail-row code,
 .st-detail-pre {
   margin: 0;
@@ -11367,6 +11425,37 @@ body.touch-cockpit-lock .ipad-floating-dock {
   align-items: baseline;
   gap: 10px;
   font-size: var(--text-sm);
+}
+
+.st-ctx-line > .muted {
+  flex: none;
+}
+
+.st-speech-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.st-speech-phase strong {
+  font-weight: 650;
+}
+
+.st-speech-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-speech-counts strong {
+  color: var(--text);
+  font-weight: 650;
 }
 
 .st-ctx-list {

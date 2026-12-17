@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  apiRequest,
   chatStreaming,
   clearStreamingHistory,
   getStreamingContext,
@@ -15,6 +16,8 @@ import {
   type DashboardSnapshot,
   type DialogEntry,
   type LatencyPoint,
+  type SpeechPhase,
+  type SpeechStatusSnapshot,
   type StreamingConfig,
   type StreamingContextSnapshot,
   type StreamingModelOption,
@@ -45,6 +48,8 @@ interface StreamingTabProps {
   onViewChange: (view: StreamingView) => void;
   onStreamingChange: (next: StreamingStatusSnapshot) => void;
   onOpenSettings: () => void;
+  /** Opens the robot connection settings (pairing, reconnect). */
+  onOpenRobotSettings?: () => void;
   notify: (msg: string) => void;
 }
 
@@ -100,6 +105,53 @@ function phaseMeta(phase: StreamingPhase, hz: number, enabled: boolean): { label
     default:
       return { label: t("待命", "Idle"), tone: "neutral" };
   }
+}
+
+function speechPhaseMeta(phase: SpeechPhase): { label: string; tone: Tone } {
+  switch (phase) {
+    case "synthesizing":
+      return { label: t("合成中", "Synthesizing"), tone: "info" };
+    case "speaking":
+      return { label: t("播报中", "Speaking"), tone: "ok" };
+    case "cooldown":
+      return { label: t("冷却中", "Cooling down"), tone: "warn" };
+    default:
+      return { label: t("空闲", "Idle"), tone: "neutral" };
+  }
+}
+
+function formatSecs(ms: number): string {
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** Timing detail that goes with the speech phase: elapsed, cooldown left, or time since the last sentence. */
+function speechTimingText(speech: SpeechStatusSnapshot): string | null {
+  switch (speech.phase) {
+    case "synthesizing":
+    case "speaking":
+      return speech.elapsed_ms !== null ? fmt("已 {0}", "{0} in", formatSecs(speech.elapsed_ms)) : null;
+    case "cooldown":
+      return fmt("还需 {0}", "{0} left", formatSecs(speech.cooldown_remaining_ms));
+    default:
+      return speech.since_last_ms !== null
+        ? fmt("上一句在 {0} 前", "last sentence {0} ago", formatSecs(speech.since_last_ms))
+        : null;
+  }
+}
+
+/** Explains a tick's `speech_dropped` note (`"<reason>: <text>"`) in plain words. */
+function describeSpeechDropped(note: string): { reason: string; text: string } {
+  const sep = note.indexOf(": ");
+  const code = sep > 0 ? note.slice(0, sep) : "";
+  const text = sep > 0 ? note.slice(sep + 2) : note;
+  const reasons: Record<string, string> = {
+    busy: t("上一句还没说完", "the previous sentence was still playing"),
+    queued: t("已有一句在等待播报", "another sentence was already waiting"),
+    cooldown: t("刚说完话，仍在冷却", "Beni had only just finished speaking"),
+    duplicate: t("与刚说过的内容重复", "it repeated what was just said"),
+    offline: t("未连接机器人，已改为提示", "the robot is not connected"),
+  };
+  return { reason: reasons[code] ?? (code || t("已跳过", "skipped")), text };
 }
 
 function tickStatusMeta(status: StreamingTickStatus): { label: string; tone: Tone } {
@@ -278,6 +330,9 @@ const StreamingModelSelects: React.FC<{
 /** "Streaming mode" identity + live phase, shown next to the Agent title wherever streaming replaces Agent. */
 const StreamingModeBadge: React.FC<{ streaming: StreamingStatusSnapshot }> = ({ streaming }) => {
   const meta = phaseMeta(streaming.phase, streaming.stats.live_hz, streaming.config.enabled);
+  const speechPhase = streaming.speech?.phase;
+  const speechNote =
+    speechPhase === "speaking" || speechPhase === "synthesizing" ? speechPhaseMeta(speechPhase).label : null;
   return (
     <span
       className="st-mode"
@@ -294,6 +349,7 @@ const StreamingModeBadge: React.FC<{ streaming: StreamingStatusSnapshot }> = ({ 
         <StatusDot tone={meta.tone} />
         <span className="st-mode-phase-text">{meta.label}</span>
       </span>
+      {speechNote && <span className="st-mode-speech">{speechNote}</span>}
     </span>
   );
 };
@@ -502,6 +558,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   onViewChange: setFilter,
   onStreamingChange,
   onOpenSettings,
+  onOpenRobotSettings,
   notify,
 }) => {
   const cfg = streaming.config;
@@ -521,6 +578,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const [visual, setVisual] = useState<SidecarVisual>(demoMode ? "twin" : "camera");
   const [inputText, setInputText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [lightboxTick, setLightboxTick] = useState<StreamingTickRecord | null>(null);
   const [highlightedTickId, setHighlightedTickId] = useState<number | null>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
@@ -862,6 +920,22 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
   const mainFps = snap.video.main_fps;
 
   const pMeta = phaseMeta(streaming.phase, stats.live_hz, cfg.enabled);
+  const speech = streaming.speech;
+  const speechMeta = speechPhaseMeta(speech?.phase ?? "idle");
+  const speechTiming = speech ? speechTimingText(speech) : null;
+  const showOffline = !robotConnected && !demoMode;
+
+  const handleReconnect = async () => {
+    setConnecting(true);
+    try {
+      await apiRequest("/api/connect", { method: "POST", role, body: {} });
+      notify(t("已使用已保存凭据连接真机 Beni", "Connected to Beni using saved credentials"));
+    } catch (e) {
+      notify(fmt("连接失败: {0}", "Connection failed: {0}", (e as Error).message));
+    } finally {
+      setConnecting(false);
+    }
+  };
   const supersededTotal = stats.dropped_stale_req + stats.dropped_stale_epoch;
   const hasHistory =
     streaming.ticks.length > 0 ||
@@ -958,6 +1032,37 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
               </div>
             </div>
           </header>
+
+          {/* Robot link lost: say so plainly, with the two ways out */}
+          {showOffline && (
+            <div className="st-offline" role="status">
+              <StatusDot tone="warn" />
+              <div className="st-offline-text">
+                <strong>{t("未连接机器人", "Robot not connected")}</strong>
+                <span className="st-offline-detail">
+                  {snap.connection.last_error ||
+                    (hasGoal
+                      ? t("连接已断开，当前目标将被停止", "The link dropped, so the active goal is being stopped")
+                      : t("仍可对话，但无法执行运动指令", "You can still chat, but Beni cannot move"))}
+                </span>
+              </div>
+              <div className="st-offline-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={connecting}
+                  onClick={() => void handleReconnect()}
+                >
+                  {connecting ? t("连接中…", "Connecting…") : t("重新连接", "Reconnect")}
+                </button>
+                {onOpenRobotSettings && (
+                  <button type="button" className="btn btn-sm btn-subtle" onClick={onOpenRobotSettings}>
+                    {t("连接设置", "Connection settings")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Active goal / question / error strip */}
           {hasGoal || streaming.pending_question || streaming.last_error || pendingUsers.length > 0 ? (
@@ -1183,6 +1288,48 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 )}
               </section>
 
+              {speech && (
+                <section className="st-ctx-section">
+                  <div className="st-ctx-sec-head">
+                    <h3>{t("语音播报状态", "Speech status")}</h3>
+                    <span className={`st-speech-phase st-tone-${speechMeta.tone}`}>
+                      <StatusDot tone={speechMeta.tone} />
+                      <strong>{speechMeta.label}</strong>
+                      {speechTiming && <span className="muted">{speechTiming}</span>}
+                    </span>
+                  </div>
+                  {speech.current_text && (
+                    <div className="st-ctx-line">
+                      <span className="muted">{t("正在说", "Now")}</span>
+                      <span>{speech.current_text}</span>
+                    </div>
+                  )}
+                  {speech.queued_text && (
+                    <div className="st-ctx-line">
+                      <span className="muted">{t("等待中", "Waiting")}</span>
+                      <span>{speech.queued_text}</span>
+                    </div>
+                  )}
+                  {!speech.current_text && speech.last_text && (
+                    <div className="st-ctx-line">
+                      <span className="muted">{t("上一句", "Last")}</span>
+                      <span>{speech.last_text}</span>
+                    </div>
+                  )}
+                  <div className="st-speech-counts">
+                    <span>
+                      {t("跳过的闲聊", "Chatter skipped")} <strong>{speech.dropped_ambient}</strong>
+                    </span>
+                    <span>
+                      {t("过期未播", "Expired unsaid")} <strong>{speech.dropped_stale}</strong>
+                    </span>
+                    <span>
+                      {t("被新回复打断", "Cut off by a reply")} <strong>{speech.preempted}</strong>
+                    </span>
+                  </div>
+                </section>
+              )}
+
               <section className="st-ctx-section">
                 <div className="st-ctx-sec-head">
                   <h3>{fmt("对话记忆 DIALOG（{0}）", "Dialog memory, DIALOG ({0})", dialogEntries.length)}</h3>
@@ -1344,6 +1491,7 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                   const hasDetails =
                     Boolean(tk.telemetry_line) ||
                     tk.invalid_lines.length > 0 ||
+                    Boolean(tk.speech_dropped) ||
                     Boolean(tk.finish_reason) ||
                     hasExtraRaw ||
                     tk.status !== "inflight";
@@ -1442,6 +1590,18 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                                 <div className="st-detail-row">
                                   <span className="muted">{t("原始输出", "Raw output")}</span>
                                   <pre className="st-detail-pre mono">{rawTrim}</pre>
+                                </div>
+                              )}
+                              {tk.speech_dropped && (
+                                <div className="st-detail-row">
+                                  <span className="muted">
+                                    {fmt(
+                                      "未播报（{0}）",
+                                      "Not spoken ({0})",
+                                      describeSpeechDropped(tk.speech_dropped).reason,
+                                    )}
+                                  </span>
+                                  <span className="st-detail-quiet">{describeSpeechDropped(tk.speech_dropped).text}</span>
                                 </div>
                               )}
                               {tk.invalid_lines.length > 0 && (
@@ -1610,7 +1770,13 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
                 </div>
               )
             ) : (
-              <Beni3DViewport snap={snap} colorMode={colorMode} height={220} compact onOpenSettings={onOpenSettings} />
+              <Beni3DViewport
+                snap={snap}
+                colorMode={colorMode}
+                height={220}
+                compact
+                onOpenSettings={onOpenRobotSettings ?? onOpenSettings}
+              />
             )}
           </div>
 
@@ -1672,12 +1838,12 @@ export const StreamingTab: React.FC<StreamingTabProps> = ({
               <div className="dsh-sidecar-metrics">
                 <div>
                   <span className="text-sm muted">{t("姿态", "Posture")}</span>
-                  <strong>{isLocked ? t("趴下", "Folded") : t("站立", "Standing")}</strong>
+                  <strong>{!robotConnected ? "--" : isLocked ? t("趴下", "Folded") : t("站立", "Standing")}</strong>
                 </div>
                 <div>
                   <span className="text-sm muted">{t("速度", "Speed")}</span>
                   <strong className="mono">
-                    {Number.isFinite(velocityNum) ? `${(velocityNum / 100).toFixed(2)} m/s` : "--"}
+                    {robotConnected && Number.isFinite(velocityNum) ? `${(velocityNum / 100).toFixed(2)} m/s` : "--"}
                   </strong>
                 </div>
                 <div>

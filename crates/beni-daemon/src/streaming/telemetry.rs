@@ -71,6 +71,9 @@ pub struct StreamingTickRecord {
     pub user_prompt: String,
     pub image_count: u8,
     pub spoken: Option<String>,
+    /// `"<reason>: <text>"` when an `s` line was deliberately not spoken (busy / cooldown / ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_dropped: Option<String>,
     pub raw_output: String,
     pub commands: Vec<String>,
     pub invalid_lines: Vec<String>,
@@ -151,6 +154,8 @@ pub struct StreamingTelemetry {
     pub stuck_escalations: u64,
     next_tick_id: u64,
     next_dialog_id: u64,
+    /// `(task_id, req_id)` of the newest request already counted by `record_sample`.
+    last_recorded_req: Option<(String, u64)>,
     samples: VecDeque<StageTimingSample>,
     completed_stamps_ms: VecDeque<u64>,
     latency_points: VecDeque<LatencyPoint>,
@@ -171,6 +176,7 @@ impl StreamingTelemetry {
     pub fn reset_task_counters(&mut self) {
         self.samples.clear();
         self.completed_stamps_ms.clear();
+        self.last_recorded_req = None;
     }
 
     pub fn clear_history(&mut self) {
@@ -183,6 +189,7 @@ impl StreamingTelemetry {
         self.deduped_commands = 0;
         self.provider_errors = 0;
         self.stuck_escalations = 0;
+        self.last_recorded_req = None;
         self.samples.clear();
         self.completed_stamps_ms.clear();
         self.latency_points.clear();
@@ -400,7 +407,21 @@ impl StreamingTelemetry {
         self.latency_points.iter().cloned().collect()
     }
 
-    pub fn record_sample(&mut self, req_id: u64, sample: StageTimingSample, now_ms: u64) {
+    /// Count one completed tick. A request is counted at most once per task, however many of its
+    /// lines execute (a double count used to fake a ~10 Hz `live_hz` from a single tick).
+    pub fn record_sample(
+        &mut self,
+        task_id: &str,
+        req_id: u64,
+        sample: StageTimingSample,
+        now_ms: u64,
+    ) -> bool {
+        if let Some((last_task, last_req)) = &self.last_recorded_req {
+            if last_task == task_id && req_id <= *last_req {
+                return false;
+            }
+        }
+        self.last_recorded_req = Some((task_id.to_string(), req_id));
         self.ticks_completed += 1;
         if self.latency_points.len() >= MAX_LATENCY_POINTS {
             self.latency_points.pop_front();
@@ -419,6 +440,7 @@ impl StreamingTelemetry {
             self.completed_stamps_ms.pop_front();
         }
         self.completed_stamps_ms.push_back(now_ms);
+        true
     }
 
     pub fn push_message(
@@ -500,4 +522,28 @@ fn percentile(sorted: &[u64], pct: usize) -> u64 {
     }
     let idx = ((sorted.len() - 1) * pct) / 100;
     sorted[idx]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_sample_counts_each_request_once_per_task() {
+        let mut t = StreamingTelemetry::default();
+        assert!(t.record_sample("st-a", 1, StageTimingSample::default(), 1_000));
+        // The same request recorded again 102 ms later used to read as 9.8 Hz.
+        assert!(!t.record_sample("st-a", 1, StageTimingSample::default(), 1_102));
+        let snap = t.snapshot(1_200);
+        assert_eq!(snap.ticks_completed, 1);
+        assert_eq!(snap.live_hz, 0.0);
+
+        assert!(t.record_sample("st-a", 2, StageTimingSample::default(), 2_000));
+        assert_eq!(t.snapshot(2_100).live_hz, 1.0);
+        // Request ids restart with every task.
+        assert!(t.record_sample("st-b", 1, StageTimingSample::default(), 3_000));
+        assert_eq!(t.snapshot(3_100).ticks_completed, 3);
+        // Stale rate decays to zero once ticks stop arriving.
+        assert_eq!(t.snapshot(3_000 + 4_001).live_hz, 0.0);
+    }
 }

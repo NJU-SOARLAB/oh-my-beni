@@ -1696,12 +1696,14 @@ impl BeniCore {
         };
 
         // Beni robot closes TCP 1024 while a WebRTC session is active and re-opens it 1–4 s
-        // after the previous peer disconnects. Retry ConnectionRefused cleanly on reconnects.
-        let is_real_reconnect = had_session && !creds.local_ip.starts_with("127.");
-        if is_real_reconnect {
-            tokio::time::sleep(Duration::from_millis(600)).await;
+        // after the previous peer disconnects. Retry ConnectionRefused cleanly, both on
+        // in-process reconnects and on a cold start right after the previous daemon exited
+        // (a fresh process has no session yet, but the robot is still re-opening the port).
+        let (max_attempts, initial_delay, retry_delay) =
+            connect_retry_policy(&creds.local_ip, had_session);
+        if !initial_delay.is_zero() {
+            tokio::time::sleep(initial_delay).await;
         }
-        let max_attempts = if is_real_reconnect { 12 } else { 1 };
         let mut attempt = 0usize;
         let sess = loop {
             attempt += 1;
@@ -1709,13 +1711,9 @@ impl BeniCore {
                 Ok(s) => break Arc::new(s),
                 Err((e, failed_tl)) => {
                     let msg = format!("{e:#}");
-                    let transient = msg.contains("Connection refused")
-                        || msg.contains("os error 61")
-                        || msg.contains("timed out")
-                        || msg.contains("deadline has elapsed");
-                    if attempt < max_attempts && transient {
+                    if attempt < max_attempts && is_transient_connect_error(&msg, had_session) {
                         debug!(attempt, max_attempts, error = %msg, "Robot TCP 1024 still reopening after disconnect; retrying...");
-                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        tokio::time::sleep(retry_delay).await;
                         continue;
                     }
                     *self.timeline.write().await = failed_tl;
@@ -3174,6 +3172,18 @@ impl BeniCore {
             return;
         }
         *self.led_preset.write().await = preset.to_string();
+    }
+
+    /// Undo the `speaking_wave` override left behind when a `speak_now` future is dropped
+    /// mid-flight (cancelled streaming speech) and so never reaches its own LED restore.
+    pub(crate) async fn release_speaking_led(&self) {
+        if self.led_user_locked.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut preset = self.led_preset.write().await;
+        if *preset == "speaking_wave" {
+            *preset = "idle_breath".into();
+        }
     }
 
     /// Explicitly paint 14 RGBW LEDs and lock them against automatic voice-state overwrites
@@ -5853,6 +5863,51 @@ fn render_led_preset(preset: &str, phase: f32, voice_env: f32) -> [u32; 14] {
         _ => {}
     }
     out
+}
+
+/// `(max_attempts, delay before the first attempt, delay between attempts)` for the TLS-PSK
+/// dial on TCP 1024. Loopback (mock robot / offline tests) never retries.
+fn connect_retry_policy(local_ip: &str, had_session: bool) -> (usize, Duration, Duration) {
+    let ip = local_ip.trim();
+    let is_lan = !ip.is_empty() && !ip.starts_with("127.") && ip != "localhost";
+    if !is_lan {
+        (1, Duration::ZERO, Duration::ZERO)
+    } else if had_session {
+        // We just dropped our own session: the port is certainly closed for a moment.
+        (12, Duration::from_millis(600), Duration::from_millis(500))
+    } else {
+        // Cold start: dial immediately, and only wait if the robot is still re-opening the port.
+        (10, Duration::ZERO, Duration::from_millis(450))
+    }
+}
+
+/// A refused dial means the robot is reachable but still re-opening TCP 1024. Timeouts are only
+/// retried on in-process reconnects, so a cold start with the robot powered off fails fast.
+fn is_transient_connect_error(msg: &str, had_session: bool) -> bool {
+    let refused = msg.contains("Connection refused") || msg.contains("os error 61");
+    let timed_out = msg.contains("timed out") || msg.contains("deadline has elapsed");
+    refused || (had_session && timed_out)
+}
+
+#[cfg(test)]
+mod connect_retry_tests {
+    use super::*;
+
+    #[test]
+    fn cold_start_retries_refused_lan_dial_but_loopback_stays_single_shot() {
+        let (attempts, initial, retry) = connect_retry_policy("192.168.31.141", false);
+        assert_eq!((attempts, initial, retry), (10, Duration::ZERO, Duration::from_millis(450)));
+        assert_eq!(connect_retry_policy("192.168.31.141", true).0, 12);
+        for loopback in ["127.0.0.1", "localhost", ""] {
+            assert_eq!(connect_retry_policy(loopback, false).0, 1);
+            assert_eq!(connect_retry_policy(loopback, true).0, 1);
+        }
+        let refused = "TCP connect to 192.168.31.141:1024 failed: Connection refused (os error 61)";
+        assert!(is_transient_connect_error(refused, false));
+        assert!(!is_transient_connect_error("TCP connect timed out", false));
+        assert!(is_transient_connect_error("TCP connect timed out", true));
+        assert!(!is_transient_connect_error("PSK handshake rejected", true));
+    }
 }
 
 #[cfg(test)]

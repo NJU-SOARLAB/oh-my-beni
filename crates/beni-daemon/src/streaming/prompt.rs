@@ -1,9 +1,11 @@
 //! Compact, token-efficient system & per-frame prompts for exclusive streaming direct mode.
 
+use super::speech::{SpeechPhase, SpeechStatusSnapshot};
 use super::telemetry::{DialogEntry, MemoryEntry};
 use serde_json::Value;
 
 const MAX_SOUL_EXCERPT_CHARS: usize = 320;
+const MAX_SPEECH_SNIPPET_CHARS: usize = 40;
 
 const DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = r#"You are {ROBOT_NAME}, a small, low-energy wheel-legged companion robot with built-in obstacle avoidance.
 You are in exclusive streaming mode: you directly see the live camera, maintain continuous rolling context (MEMORY, DIALOG, PREV), move Beni, and speak directly to the user. There is NO separate agent in front of you.
@@ -25,7 +27,7 @@ dn                  sit/fold down
 g <kind>            nod | shake_head | tilt_curious | happy_wiggle | crouch_shy (pauses wheels ~1s)
 l <preset>          idle_breath | listening_cyan | thinking_amber | happy_rainbow | off
 trk <id|off>        onboard visual follow
-w <ms>              brief wait (50..5000)
+w <ms>              brief wait while watching (50..2000; ignored in MODE=active)
 s <text>            speak directly to the user (1-2 warm, natural, concise sentences)
 goal <text|clear>   set/update the active physical goal, or clear it to return to watching
 note <msg>          save one short observation to MEMORY (ONLY when something genuinely changes)
@@ -34,11 +36,12 @@ ask <msg>           pause wheels and ask the user one short question directly
 err <msg>           report blocked/cannot complete directly to the user
 
 RULES:
-1. PENDING_USER: whenever PENDING_USER is present, ALWAYS reply directly with `s <text>` in the user's language (1-2 concise sentences). If the user asks you to move/search/explore/follow/approach, also emit `goal <short goal>` (and `up`/`d` if ready). If it is pure chat or a question, answer with `s <text>` only.
+1. PENDING_USER: whenever PENDING_USER is present, ALWAYS reply directly with `s <text>` in the user's language (1-2 concise sentences). If the user asks you to move/search/explore/follow/approach, also emit `goal <short goal>` (and `up`/`d` if ready) unless `conn=no` (rule 6). If it is pure chat or a question, answer with `s <text>` only.
 2. MODE=watching (no active goal, no PENDING_USER): stay still and quiet. Output `k` if nothing notable changed. Emit `note <msg>` ONLY on a meaningful scene change (person arrived/left/waved, new object). Do NOT drive unasked or repeat old notes. Only greet briefly with `s` if someone clearly walks up or waves for the first time.
-3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving `d` in the same frame (gestures stop the wheels).
-4. Speech discipline: never repeat what you already said in DIALOG, and avoid stacking a new `s` while `spk=yes` unless answering a brand-new PENDING_USER.
-5. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance."#;
+3. MODE=active (working on GOAL): emit 1-2 short lines per frame for lowest latency, with AT MOST ONE steering update (`d`, `h` or `k`) per frame. A fresh frame arrives every few hundred ms, so never script ahead: do NOT emit `w <ms>` or multi-step sequences such as `d ...` / `w 900` / `d ...`. Do NOT emit `note` every frame; only note real milestones or scene changes. Do NOT pair `g <kind>` with a moving `d` in the same frame (gestures stop the wheels).
+4. Speech discipline: on every frame check `spk=` in STATE and the SPEECH line to know whether your previous sentence has finished. While `spk=synth(...)`, `spk=speaking(...)` or `spk=cooldown(...)` it is still in progress or only just ended: do NOT emit an unprompted `s`; wait for `spk=idle`. Speak while busy ONLY to answer a brand-new PENDING_USER. Never repeat what you already said in DIALOG.
+5. Prefer smooth progress; minor bumps are fine since Beni is tiny and has onboard avoidance.
+6. Connection: `conn=no` in STATE means the robot body is NOT connected. Then NEVER emit `goal`, `d`, `h`, `k`, `up`, `dn`, `g` or `trk`; answer PENDING_USER with one `s` saying the robot is not connected yet and asking the user to reconnect it."#;
 
 fn summarize_soul(raw: Option<&str>) -> String {
     let Some(text) = raw else {
@@ -90,7 +93,72 @@ pub fn load_system_prompt(robot_name: &str, soul_markdown: Option<&str>) -> Stri
         .replace("{SOUL_BLOCK}", &soul_block)
 }
 
-pub fn format_telemetry_line(telem: &Value, frame_age_ms: Option<u64>, odom_delta_cm: i64) -> String {
+fn round_secs(ms: u64) -> u64 {
+    (ms + 500) / 1000
+}
+
+/// Compact `spk=` value: `synth(1s)` | `speaking(3s)` | `cooldown(2s,last=2s)` | `idle(last=14s)` | `idle`.
+pub fn format_speech_token(speech: &SpeechStatusSnapshot) -> String {
+    let elapsed = || match speech.elapsed_ms {
+        Some(ms) => format!("({}s)", round_secs(ms)),
+        None => String::new(),
+    };
+    match speech.phase {
+        SpeechPhase::Synthesizing => format!("synth{}", elapsed()),
+        SpeechPhase::Speaking => format!("speaking{}", elapsed()),
+        SpeechPhase::Cooldown => format!(
+            "cooldown({}s,last={}s)",
+            speech.cooldown_remaining_ms.div_ceil(1000),
+            round_secs(speech.since_last_ms.unwrap_or(0)),
+        ),
+        SpeechPhase::Idle => match speech.since_last_ms {
+            Some(ms) => format!("idle(last={}s)", round_secs(ms)),
+            None => "idle".into(),
+        },
+    }
+}
+
+fn speech_snippet(text: &str) -> String {
+    let flat = text.replace(['\n', '"'], " ");
+    let flat = flat.trim();
+    if flat.chars().count() <= MAX_SPEECH_SNIPPET_CHARS {
+        flat.to_string()
+    } else {
+        format!("{}…", flat.chars().take(MAX_SPEECH_SNIPPET_CHARS).collect::<String>())
+    }
+}
+
+/// `SPEECH:` line shown only while a sentence is being synthesized / spoken or is waiting.
+fn format_speech_line(speech: &SpeechStatusSnapshot) -> Option<String> {
+    if speech.current_text.is_none() && speech.queued_text.is_none() {
+        return None;
+    }
+    let mut line = format!("SPEECH: {}", format_speech_token(speech));
+    if let Some(cur) = speech.current_text.as_deref() {
+        line.push_str(&format!(" \"{}\"", speech_snippet(cur)));
+    }
+    if let Some(queued) = speech.queued_text.as_deref() {
+        line.push_str(&format!(" queued=\"{}\"", speech_snippet(queued)));
+    }
+    Some(line)
+}
+
+/// `assume_connected` is set when the manager does not require a live robot link (offline tests),
+/// so the prompt stays realistic instead of always reading `conn=no`.
+pub fn format_telemetry_line(
+    telem: &Value,
+    frame_age_ms: Option<u64>,
+    odom_delta_cm: i64,
+    speech: &SpeechStatusSnapshot,
+    assume_connected: bool,
+) -> String {
+    let conn = if assume_connected
+        || telem.get("connected").and_then(Value::as_bool).unwrap_or(false)
+    {
+        "yes"
+    } else {
+        "no"
+    };
     let posture = if telem.get("is_locked").and_then(Value::as_u64).unwrap_or(1) == 0 {
         "stand"
     } else {
@@ -112,11 +180,7 @@ pub fn format_telemetry_line(telem: &Value, frame_age_ms: Option<u64>, odom_delt
         .and_then(Value::as_u64)
         .map(|v| format!("{v}%"))
         .unwrap_or_else(|| "-".into());
-    let spk = if telem.get("speaking").and_then(Value::as_bool).unwrap_or(false) {
-        "yes"
-    } else {
-        "no"
-    };
+    let spk = format_speech_token(speech);
     let lease = match telem.get("lease").and_then(Value::as_object) {
         Some(l) => format!(
             "({:.2},{:.2},{:.2},{:.2})",
@@ -132,7 +196,7 @@ pub fn format_telemetry_line(telem: &Value, frame_age_ms: Option<u64>, odom_delt
         None => "no_frame".into(),
     };
     let mut line = format!(
-        "pos={posture} v={vel}cm/s yaw={yaw:.0} p={pitch:.0} g={gim:.0} obs={obs} bat={batt} spk={spk} dOdom={odom_delta_cm}cm lease={lease} age={age_str}"
+        "conn={conn} pos={posture} v={vel}cm/s yaw={yaw:.0} p={pitch:.0} g={gim:.0} obs={obs} bat={batt} spk={spk} dOdom={odom_delta_cm}cm lease={lease} age={age_str}"
     );
     if let Some(arr) = telem.get("targets").and_then(Value::as_array) {
         if !arr.is_empty() {
@@ -216,6 +280,7 @@ pub fn build_user_prompt(
     memory: &[MemoryEntry],
     dialog: &[DialogEntry],
     pending_user: &[DialogEntry],
+    speech: &SpeechStatusSnapshot,
     include_history: bool,
     image_count: u8,
     now_ms: u64,
@@ -229,6 +294,10 @@ pub fn build_user_prompt(
         0 => out.push_str("IMG: none attached (camera unavailable or offline).\n"),
         2 => out.push_str("IMG: 2 frames attached (previous, latest).\n"),
         _ => {}
+    }
+    if let Some(line) = format_speech_line(speech) {
+        out.push_str(&line);
+        out.push('\n');
     }
 
     if !memory.is_empty() {
@@ -292,4 +361,80 @@ pub fn build_user_prompt(
         out.push_str("Respond with the single best next command (or s/ok/ask/err).\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn speech(phase: SpeechPhase) -> SpeechStatusSnapshot {
+        SpeechStatusSnapshot {
+            phase,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn telemetry_line_reports_connection_and_rich_speech_state() {
+        let telem = json!({ "connected": false, "is_locked": 0 });
+        let idle = format_telemetry_line(&telem, None, 0, &speech(SpeechPhase::Idle), false);
+        assert!(idle.starts_with("conn=no pos=stand "), "{idle}");
+        assert!(idle.contains(" spk=idle "), "{idle}");
+        assert!(format_telemetry_line(&telem, None, 0, &speech(SpeechPhase::Idle), true).starts_with("conn=yes "));
+        let live = json!({ "connected": true });
+        assert!(format_telemetry_line(&live, Some(80), 0, &speech(SpeechPhase::Idle), false).starts_with("conn=yes "));
+
+        let mut s = speech(SpeechPhase::Synthesizing);
+        s.elapsed_ms = Some(1_200);
+        assert_eq!(format_speech_token(&s), "synth(1s)");
+        s.phase = SpeechPhase::Speaking;
+        s.elapsed_ms = Some(3_100);
+        assert_eq!(format_speech_token(&s), "speaking(3s)");
+        let cooling = SpeechStatusSnapshot {
+            phase: SpeechPhase::Cooldown,
+            since_last_ms: Some(2_300),
+            cooldown_remaining_ms: 2_200,
+            ..Default::default()
+        };
+        assert_eq!(format_speech_token(&cooling), "cooldown(3s,last=2s)");
+        let rested = SpeechStatusSnapshot {
+            since_last_ms: Some(14_000),
+            ..Default::default()
+        };
+        assert_eq!(format_speech_token(&rested), "idle(last=14s)");
+    }
+
+    #[test]
+    fn speech_line_appears_only_while_a_sentence_is_in_flight() {
+        let build = |sp: &SpeechStatusSnapshot| {
+            build_user_prompt("active", Some("找人"), None, "conn=yes", &[], &[], &[], &[], sp, true, 1, 0)
+        };
+        assert!(!build(&speech(SpeechPhase::Idle)).contains("SPEECH:"));
+
+        let long = "前".repeat(60);
+        let busy = SpeechStatusSnapshot {
+            phase: SpeechPhase::Speaking,
+            elapsed_ms: Some(3_000),
+            current_text: Some("前面桌边坐着位朋友，我过去打个招呼哈。".into()),
+            queued_text: Some(long),
+            ..Default::default()
+        };
+        let prompt = build(&busy);
+        let line = prompt.lines().find(|l| l.starts_with("SPEECH:")).unwrap();
+        assert!(line.starts_with("SPEECH: speaking(3s) \"前面桌边坐着位朋友，我过去打个招呼哈。\" queued=\""), "{line}");
+        assert!(line.ends_with("…\""), "{line}");
+        // STATE comes first, SPEECH right after it.
+        assert_eq!(prompt.lines().nth(2), Some("STATE: conn=yes"));
+        assert_eq!(prompt.lines().nth(3), Some(line));
+    }
+
+    #[test]
+    fn system_prompt_teaches_speech_queue_and_connection_rules() {
+        let sys = load_system_prompt("Beni", None);
+        for needle in ["spk=idle", "SPEECH", "AT MOST ONE steering update", "conn=no"] {
+            assert!(sys.contains(needle), "missing `{needle}`");
+        }
+        assert!(!sys.contains("spk=yes"));
+    }
 }

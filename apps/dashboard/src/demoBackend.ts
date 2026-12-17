@@ -238,6 +238,18 @@ class BrowserDemoEngine {
     last_error: string | null;
     pending_question: string | null;
     yield_source: string | null;
+    speech: {
+      phase: string;
+      current_text: string | null;
+      queued_text: string | null;
+      last_text: string | null;
+      elapsed_ms: number | null;
+      since_last_ms: number | null;
+      cooldown_remaining_ms: number;
+      dropped_ambient: number;
+      dropped_stale: number;
+      preempted: number;
+    };
     server_now_ms: number;
     lease: null;
     stats: Record<string, unknown>;
@@ -283,6 +295,18 @@ class BrowserDemoEngine {
     last_error: null,
     pending_question: null,
     yield_source: null,
+    speech: {
+      phase: "idle",
+      current_text: null,
+      queued_text: null,
+      last_text: null,
+      elapsed_ms: null,
+      since_last_ms: null,
+      cooldown_remaining_ms: 0,
+      dropped_ambient: 0,
+      dropped_stale: 0,
+      preempted: 0,
+    },
     server_now_ms: Date.now(),
     lease: null,
     stats: {

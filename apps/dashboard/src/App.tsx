@@ -1061,6 +1061,7 @@ export const App: React.FC = () => {
                 onViewChange={setStreamingView}
                 onStreamingChange={setStreaming}
                 onOpenSettings={() => openSettings("dsh")}
+                onOpenRobotSettings={() => openSettings("robot")}
                 notify={notify}
               />
             )}

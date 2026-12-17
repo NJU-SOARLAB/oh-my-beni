@@ -74,6 +74,25 @@ impl StreamCommand {
         }
     }
 
+    /// Velocity-lease writes: only meaningful for the frame they were decided on.
+    pub fn is_steering(&self) -> bool {
+        matches!(self, Self::Drive { .. } | Self::Head { .. } | Self::Keep)
+    }
+
+    /// Commands that physically move Beni (or commit it to moving) and so need a live robot link.
+    pub fn requires_robot(&self) -> bool {
+        matches!(
+            self,
+            Self::Goal { text: Some(_) }
+                | Self::Drive { .. }
+                | Self::Head { .. }
+                | Self::Stand
+                | Self::Sit
+                | Self::Gesture { .. }
+                | Self::Track { .. }
+        )
+    }
+
     /// Deduplication key for discrete commands (suppressed within a short window).
     pub fn dedupe_key(&self) -> Option<String> {
         match self {

@@ -1285,6 +1285,8 @@ export interface StreamingTickRecord {
   user_prompt: string;
   image_count: number;
   spoken: string | null;
+  /** `"<reason>: <text>"` when an `s` line was deliberately not spoken (busy, cooldown, …). */
+  speech_dropped?: string | null;
   raw_output: string;
   commands: string[];
   invalid_lines: string[];
@@ -1339,6 +1341,22 @@ export interface StreamingContextSnapshot {
   estimated_tokens: number;
 }
 
+export type SpeechPhase = "idle" | "synthesizing" | "speaking" | "cooldown";
+
+/** Live state of the streaming loop's single-slot speech coordinator. */
+export interface SpeechStatusSnapshot {
+  phase: SpeechPhase;
+  current_text: string | null;
+  queued_text: string | null;
+  last_text: string | null;
+  elapsed_ms: number | null;
+  since_last_ms: number | null;
+  cooldown_remaining_ms: number;
+  dropped_ambient: number;
+  dropped_stale: number;
+  preempted: number;
+}
+
 export interface StreamingStatusSnapshot {
   server_now_ms: number;
   config: StreamingConfig;
@@ -1355,6 +1373,7 @@ export interface StreamingStatusSnapshot {
   last_error: string | null;
   pending_question: string | null;
   yield_source: string | null;
+  speech?: SpeechStatusSnapshot;
   stats: StreamingStatsSnapshot;
   messages: AgentCommEntry[];
   ticks: StreamingTickRecord[];

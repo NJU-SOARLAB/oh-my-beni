@@ -8,6 +8,7 @@ pub mod commands;
 pub mod pipeline;
 pub mod prompt;
 pub mod providers;
+pub mod speech;
 pub mod telemetry;
 
 use crate::core::{BeniCore, StreamLeaseSnapshot, StreamSignal};
@@ -18,6 +19,7 @@ use pipeline::TaskControl;
 use providers::{LiveVisionStreamBrain, StreamingModelOption, VisionStreamBrain};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use speech::{SpeechCoordinator, SpeechStatusSnapshot};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -176,6 +178,7 @@ pub struct StreamingStatusSnapshot {
     pub last_error: Option<String>,
     pub pending_question: Option<String>,
     pub yield_source: Option<String>,
+    pub speech: SpeechStatusSnapshot,
     pub stats: StreamingStatsSnapshot,
     pub messages: Vec<AgentCommEntry>,
     pub ticks: Vec<StreamingTickRecord>,
@@ -201,6 +204,8 @@ pub(crate) struct StreamingInner {
     pub ctrl_tx: Option<mpsc::UnboundedSender<TaskControl>>,
     pub task_handle: Option<JoinHandle<()>>,
     pub telemetry: StreamingTelemetry,
+    /// Live speech state; every snapshot reads it fresh.
+    pub speech: SpeechCoordinator,
 }
 
 impl StreamingInner {
@@ -221,6 +226,7 @@ impl StreamingInner {
             last_error: self.last_error.clone(),
             pending_question: self.pending_question.clone(),
             yield_source: self.yield_source.clone(),
+            speech: self.speech.snapshot(),
             stats: self.telemetry.snapshot(ts_ms),
             messages: self.telemetry.recent_messages(),
             ticks: self.telemetry.recent_ticks(),
@@ -237,7 +243,13 @@ pub struct StreamingManager {
     dsh: Arc<DshManager>,
     brain: Arc<dyn VisionStreamBrain>,
     inner: Arc<Mutex<StreamingInner>>,
+    speech: SpeechCoordinator,
+    speech_worker: JoinHandle<()>,
+    /// Refuse goals / motion while no robot session is up (off only for offline unit tests).
+    require_connected: bool,
 }
+
+const ERR_START_OFFLINE: &str = "尚未连接机器人，请先连接真机再启动流式任务";
 
 impl StreamingManager {
     pub fn load(
@@ -247,15 +259,38 @@ impl StreamingManager {
         dsh: Arc<DshManager>,
     ) -> Arc<Self> {
         let brain = Arc::new(LiveVisionStreamBrain::new(omni.clone(), dsh.clone()));
-        Self::with_brain(config_path, core, omni, dsh, brain)
+        Self::build(config_path, core, omni, dsh, brain, true)
     }
 
+    /// Scripted-brain constructor that does not need a robot session (offline tests).
     pub fn with_brain(
         config_path: impl AsRef<Path>,
         core: Arc<BeniCore>,
         omni: Arc<OmniRealtimeManager>,
         dsh: Arc<DshManager>,
         brain: Arc<dyn VisionStreamBrain>,
+    ) -> Arc<Self> {
+        Self::build(config_path, core, omni, dsh, brain, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_brain_require_connected(
+        config_path: impl AsRef<Path>,
+        core: Arc<BeniCore>,
+        omni: Arc<OmniRealtimeManager>,
+        dsh: Arc<DshManager>,
+        brain: Arc<dyn VisionStreamBrain>,
+    ) -> Arc<Self> {
+        Self::build(config_path, core, omni, dsh, brain, true)
+    }
+
+    fn build(
+        config_path: impl AsRef<Path>,
+        core: Arc<BeniCore>,
+        omni: Arc<OmniRealtimeManager>,
+        dsh: Arc<DshManager>,
+        brain: Arc<dyn VisionStreamBrain>,
+        require_connected: bool,
     ) -> Arc<Self> {
         let path = config_path.as_ref().to_path_buf();
         let mut config = std::fs::read_to_string(&path)
@@ -269,6 +304,12 @@ impl StreamingManager {
         if start_enabled {
             core.set_streaming_exclusive(true);
         }
+
+        let speech = SpeechCoordinator::new({
+            let audio = core.audio.clone();
+            move || audio.is_speaking()
+        });
+        let speech_worker = speech.spawn_worker(core.clone());
 
         let inner = Arc::new(Mutex::new(StreamingInner {
             config,
@@ -288,6 +329,7 @@ impl StreamingManager {
             ctrl_tx: None,
             task_handle: None,
             telemetry: StreamingTelemetry::default(),
+            speech: speech.clone(),
         }));
 
         let mgr = Arc::new(Self {
@@ -297,6 +339,9 @@ impl StreamingManager {
             dsh,
             brain,
             inner,
+            speech,
+            speech_worker,
+            require_connected,
         });
 
         if start_enabled {
@@ -556,6 +601,8 @@ impl StreamingManager {
         let ctx_c = context.clone();
         let sys_c = system_prompt.clone();
         let name_c = robot_name.clone();
+        let speech_c = self.speech.clone();
+        let require_connected = self.require_connected;
         let initial_phase = if initial_goal.is_some() {
             StreamingPhase::Running
         } else {
@@ -583,7 +630,18 @@ impl StreamingManager {
             }
             let handle = tokio::spawn(async move {
                 pipeline::run_streaming_task(
-                    core_c, brain_c, inner_c, tid_c, goal_c, mode, ctx_c, name_c, sys_c, ctrl_rx,
+                    core_c,
+                    brain_c,
+                    inner_c,
+                    speech_c,
+                    require_connected,
+                    tid_c,
+                    goal_c,
+                    mode,
+                    ctx_c,
+                    name_c,
+                    sys_c,
+                    ctrl_rx,
                 )
                 .await;
             });
@@ -606,6 +664,9 @@ impl StreamingManager {
         if !self.inner.lock().await.config.enabled {
             bail!("流式处理模式尚未开启，请先打开顶栏或设置中的「流式」开关");
         }
+        if !self.robot_link_ok().await {
+            bail!(ERR_START_OFFLINE);
+        }
 
         let (robot_name, sys_prompt) = self.build_live_system_prompt().await;
         let _ = self
@@ -616,6 +677,11 @@ impl StreamingManager {
         self.core
             .broadcast_ws(json!({ "type": "streaming", "data": &snap }));
         Ok(snap)
+    }
+
+    /// True when motion may be commanded: a robot session is up, or this manager does not need one.
+    async fn robot_link_ok(&self) -> bool {
+        !self.require_connected || self.core.is_connected().await
     }
 
     pub async fn handle_user_message(
@@ -629,6 +695,8 @@ impl StreamingManager {
         if clean.is_empty() {
             bail!("消息内容不能为空");
         }
+        // Offline the message is still answered as chat, but it can never become a motion goal.
+        let replace_goal = replace_goal && self.robot_link_ok().await;
         let cfg = self.inner.lock().await.config.clone();
         if !cfg.enabled {
             bail!("流式处理模式尚未开启，请先打开顶栏或设置中的「流式」开关");
@@ -702,6 +770,7 @@ impl StreamingManager {
             let g = self.inner.lock().await;
             (g.config.enabled, g.config.continuous_watch, g.ctrl_tx.clone())
         };
+        self.speech.cancel_all();
         let _ = self.core.audio.cancel(None).await;
         if enabled && continuous_watch {
             if let Some(tx) = tx {
@@ -744,6 +813,9 @@ impl StreamingManager {
         if let Some(h) = handle {
             let _ = tokio::time::timeout(std::time::Duration::from_millis(250), h).await;
         }
+        // Nothing may keep talking once the loop is gone (no zombie playback after stop/disable).
+        self.speech.cancel_all();
+        let _ = self.core.audio.cancel(None).await;
         self.core.clear_stream_lease(false).await;
         self.core.set_stream_task_goal(None).await;
         let snap = {
@@ -808,6 +880,7 @@ impl StreamingManager {
     pub async fn shutdown(&self) {
         self.core.set_streaming_exclusive(false);
         let _ = self.stop_loop("daemon shutdown", false).await;
+        self.speech_worker.abort();
     }
 }
 
@@ -867,6 +940,13 @@ mod tests {
     fn make_test_mgr(
         scripts: Vec<Vec<(u64, String)>>,
     ) -> (Arc<BeniCore>, Arc<StreamingManager>, PathBuf) {
+        make_test_mgr_with(scripts, false)
+    }
+
+    fn make_test_mgr_with(
+        scripts: Vec<Vec<(u64, String)>>,
+        require_connected: bool,
+    ) -> (Arc<BeniCore>, Arc<StreamingManager>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("omb-stream-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = DaemonConfig::default();
@@ -884,8 +964,48 @@ mod tests {
             omni_bridge_token: "test-token".into(),
         });
         let brain = Arc::new(ScriptedBrain::new(scripts));
-        let mgr = StreamingManager::with_brain(dir.join("streaming.json"), core.clone(), omni, dsh, brain);
+        let path = dir.join("streaming.json");
+        let mgr = if require_connected {
+            StreamingManager::with_brain_require_connected(path, core.clone(), omni, dsh, brain)
+        } else {
+            StreamingManager::with_brain(path, core.clone(), omni, dsh, brain)
+        };
         (core, mgr, dir)
+    }
+
+    async fn enable_watching(mgr: &StreamingManager) {
+        mgr.update_config(StreamingConfigPatch {
+            enabled: Some(true),
+            continuous_watch: Some(true),
+            watch_tick_ms: Some(5000),
+            pipeline_depth: Some(1),
+            target_tick_ms: Some(120),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Poll `status()` until `done` holds (or ~2 s pass) and return the last snapshot.
+    async fn wait_status(
+        mgr: &StreamingManager,
+        done: impl Fn(&StreamingStatusSnapshot) -> bool,
+    ) -> StreamingStatusSnapshot {
+        for _ in 0..80 {
+            let st = mgr.status().await;
+            if done(&st) {
+                return st;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        mgr.status().await
+    }
+
+    fn assistant_said(st: &StreamingStatusSnapshot, needle: &str) -> bool {
+        st.context
+            .dialog
+            .iter()
+            .any(|d| d.role == "assistant" && d.text.contains(needle))
     }
 
     #[tokio::test]
@@ -1203,6 +1323,124 @@ mod tests {
         assert!(st.goal.is_none());
         let obs_count = st.context.memory.iter().filter(|m| m.kind == "obs").count();
         assert_eq!(obs_count, 1, "similar obs notes within 8s should be deduplicated");
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn one_tick_with_speech_goal_and_stand_is_counted_once() {
+        // Live trace: `goal` flushed this request's own state, then `up` (a later chunk of the
+        // SAME request) recreated it and recorded a second sample 102 ms later => "9.8 Hz".
+        let (_core, mgr, _dir) = make_test_mgr(vec![vec![
+            (10, "s 好呀，我这就起来转一圈\ngoal 在屋里转一圈\n".into()),
+            (100, "up\n".into()),
+        ]]);
+        enable_watching(&mgr).await;
+        mgr.handle_user_message("起来转一圈吧".into(), None, "ui", false)
+            .await
+            .unwrap();
+
+        let st = wait_status(&mgr, |st| {
+            st.ticks.last().is_some_and(|t| t.commands.iter().any(|c| c == "up"))
+        })
+        .await;
+        let tick = st.ticks.last().unwrap();
+        assert_eq!(tick.commands, ["s 好呀，我这就起来转一圈", "goal 在屋里转一圈", "up"]);
+        assert_eq!(st.phase, StreamingPhase::Running);
+        assert_eq!(st.stats.ticks_dispatched, 1);
+        assert_eq!(st.stats.ticks_completed, 1, "one request must never be counted twice");
+        assert_eq!(st.stats.live_hz, 0.0);
+        assert_eq!(st.latency_history.len(), 1);
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn disconnected_robot_still_chats_but_refuses_goal_and_motion() {
+        let (core, mgr, _dir) = make_test_mgr_with(
+            vec![vec![(10, "goal 在屋里转一圈\nup\nd 0.4 0\ns 好呀，我这就出发\n".into())]],
+            true,
+        );
+        enable_watching(&mgr).await;
+        assert!(!core.is_connected().await);
+
+        let err = mgr
+            .start_task("巡逻".into(), StreamingMode::Continuous, None, "ui")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("尚未连接机器人"), "{err}");
+
+        // Even an explicit "replace goal" message is only answered as chat while offline.
+        mgr.handle_user_message("起来转一圈吧".into(), None, "ui", true)
+            .await
+            .unwrap();
+        let st = wait_status(&mgr, |st| {
+            st.context.pending_user.is_empty() && st.ticks.last().is_some_and(|t| t.finished_ms.is_some())
+        })
+        .await;
+
+        assert_eq!(st.phase, StreamingPhase::Watching, "must never enter running offline");
+        assert!(st.goal.is_none());
+        assert_eq!(st.last_error.as_deref(), Some("未连接机器人，无法执行运动指令"));
+        assert!(!core.has_active_stream_motion());
+        assert_eq!(st.stats.ticks_completed, 0);
+
+        let tick = st.ticks.last().unwrap();
+        assert!(tick.telemetry_line.starts_with("conn=no "), "{}", tick.telemetry_line);
+        assert!(tick.user_prompt.contains("STATE: conn=no "));
+        assert!(tick.commands.is_empty(), "{:?}", tick.commands);
+        let tick_err = tick.error.as_deref().unwrap_or_default();
+        for refused in ["goal 在屋里转一圈", "up", "d 0.40 0.00"] {
+            assert!(tick_err.contains(refused), "{tick_err}");
+        }
+        // Beni tells the user once, and does not also claim to be on its way.
+        assert!(assistant_said(&st, "还没连上机器人"));
+        assert!(!assistant_said(&st, "我这就出发"));
+        assert_eq!(tick.speech_dropped.as_deref(), Some("offline: 好呀，我这就出发"));
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn running_ignores_wait_and_only_replies_bypass_the_speech_cooldown() {
+        let (core, mgr, _dir) = make_test_mgr(vec![
+            vec![(10, "s 你好呀\n".into())],
+            vec![(10, "s 好的，这就出发\ngoal 巡逻\nw 900\n".into())],
+            vec![(10, "s 我在路上啦\nd 0.4 0\nk\n".into())],
+        ]);
+        enable_watching(&mgr).await;
+
+        mgr.handle_user_message("你好".into(), None, "ui", false).await.unwrap();
+        let st = wait_status(&mgr, |st| assistant_said(st, "你好呀")).await;
+        assert!(assistant_said(&st, "你好呀"));
+        // Offline the sentence "plays" instantly, so Beni is now cooling down.
+        let st = wait_status(&mgr, |st| st.speech.phase == speech::SpeechPhase::Cooldown).await;
+        assert_eq!(st.speech.phase, speech::SpeechPhase::Cooldown);
+        assert_eq!(st.speech.last_text.as_deref(), Some("你好呀"));
+
+        // A reply to a new user turn preempts: it is spoken despite the cooldown.
+        mgr.handle_user_message("去巡逻吧".into(), None, "ui", false).await.unwrap();
+        let st = wait_status(&mgr, |st| st.phase == StreamingPhase::Running).await;
+        assert_eq!(st.phase, StreamingPhase::Running);
+        assert!(assistant_said(&st, "好的，这就出发"));
+        let goal_tick = st.ticks.last().unwrap();
+        assert_eq!(goal_tick.commands, ["s 好的，这就出发", "goal 巡逻"], "`w` is skipped while running");
+
+        // `w 900` must not hold back the next frame: it is dispatched well inside 900 ms.
+        let running_at = std::time::Instant::now();
+        core.video_decoder
+            .inject_decoded_jpeg(VideoTrackKind::Main, make_fake_jpeg(), Some(320), Some(240))
+            .await;
+        let st = wait_status(&mgr, |st| st.last_command.as_deref() == Some("d 0.40 0.00")).await;
+        assert_eq!(st.last_command.as_deref(), Some("d 0.40 0.00"));
+        assert!(running_at.elapsed() < std::time::Duration::from_millis(800), "{:?}", running_at.elapsed());
+
+        // The unprompted `s` of the driving tick is dropped, and DIALOG stays truthful.
+        let drive_tick = st.ticks.iter().find(|t| t.commands.iter().any(|c| c.starts_with("d "))).unwrap();
+        assert_eq!(drive_tick.commands, ["d 0.40 0.00"], "ambient `s` and trailing `k` are skipped");
+        let dropped = drive_tick.speech_dropped.as_deref().unwrap_or_default();
+        assert!(dropped.ends_with(": 我在路上啦"), "{dropped}");
+        assert!(drive_tick.spoken.is_none());
+        assert!(!assistant_said(&st, "我在路上啦"));
+        assert!(!st.messages.iter().any(|m| m.text.contains("我在路上啦")));
+        assert_eq!(st.speech.dropped_ambient, 1);
         mgr.shutdown().await;
     }
 }
